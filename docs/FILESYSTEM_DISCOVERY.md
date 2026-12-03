@@ -1,0 +1,29 @@
+# Filesystem discovery
+
+The independent `recalldesk-indexer` crate provides a synchronous, read-only discovery API. No scan runs automatically, and the desktop application does not yet invoke it. Callers must supply explicit absolute directory roots and obtain any necessary user authorization first.
+
+```rust
+use recalldesk_indexer::{scan, CancellationToken, ScanConfig, ScanEvent};
+use std::path::PathBuf;
+
+let config = ScanConfig::new(vec![PathBuf::from(r"C:\Example")]);
+let token = CancellationToken::default();
+let _summary = scan(&config, &token, |event| {
+    if let ScanEvent::File(metadata) = event {
+        // Process metadata immediately rather than retaining all results.
+        let _ = metadata;
+    }
+});
+```
+
+`FileMetadata` holds native `PathBuf` and `OsString` values, the canonical origin root, parent, extension, size, regular file kind, hidden and read-only attributes, and optional creation, modification and access `SystemTime` timestamps. Unsupported timestamps are `None`; timestamp precision and semantics depend on the filesystem. There is no content hash or file identity. Metadata is a point-in-time observation and may become stale immediately.
+
+Each file, skipped entry, error, and progress update is delivered synchronously via `ScanEvent`. Slow callbacks apply backpressure. The final progress event and return value carry counts, total bytes, elapsed time and completed or cancelled state. `files_skipped` counts skipped entries, including directories whose unvisited contents are unknown; it is not a count of all files under those directories. Errors identify path, operation and `io::Error`. Errors do not abort remaining roots. Directory enumeration order and therefore error order depend on the filesystem. Callback code must avoid accumulating unbounded events. The scanner retains roots and at most 257 open directory iterators (maximum depth 256); OS iterator buffering and root configuration consume additional memory. No worker threads or queues are created.
+
+`ScanConfig` sets exclusions by absolute path or root-relative path, directory name, extension without a leading dot, hidden attribute, and maximum depth (root is depth zero; default 64, maximum 256). Absolute existing exclusions are canonicalized; root-relative exclusions must not contain `..`. Matching is component-based, with ASCII case-insensitive comparisons on Windows and native case-sensitive comparisons elsewhere; Windows Unicode case folding and filesystem-specific case sensitivity are not fully modeled. The default list excludes Windows system locations, AppData (including browser profiles), credential directories, recycle bins, and common build and cache directory names. Defaults are deliberately broad; callers can disable them with `use_default_exclusions = false` and configure their own policy. Existing roots under AppData, including typical Windows temporary directories, are excluded by default. Exclusions are reported as `Skipped` events, without enumerating descendants. Symlinks, Windows reparse points, offline or recall-marked placeholders, and unsupported objects are always skipped.
+
+Cancellation is cooperative through a clonable thread-safe token, checked between filesystem operations; a blocked filesystem call or callback can delay cancellation. Metadata failures, missing roots, and enumeration errors are reported and scanning continues. Windows junction and symlink creation may require privileges or developer mode. Long paths depend on Windows, filesystem and process support. Network shares and cloud providers may block or alter behavior even on metadata calls; the scanner does not open file contents but cannot guarantee that a provider will never hydrate data.
+
+This is not a security sandbox. Metadata checks and opening directories are separate operations; a directory can be replaced by a link or reparse point in between. Root canonicalization may resolve links in ancestor components, and path checks alone do not prevent all races or enforce authorization. Do not use this API as a boundary against a hostile filesystem. The application must obtain user consent, choose roots and appropriate permissions, and avoid scanning protected or personal paths without authorization.
+
+For development, `cargo run --release -p recalldesk-indexer --example scan_benchmark -- "C:\TestFiles"` reports counts and throughput without printing file names. Use only an explicitly authorized directory; benchmark fixtures should be synthetic. No performance guarantee is implied.

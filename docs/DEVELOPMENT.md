@@ -5,3 +5,5 @@ Prerequisites: Windows 11 x64, Node.js and npm, stable Rust with the x86_64-pc-w
 Run `npm ci` and `npm run tauri dev`. Use `npm run build`, `npm run typecheck`, `npm run lint`, `npm run format`, `npm test`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked`. `npm run format:write` and `cargo fmt --all` apply formatting. Commit both lockfiles when dependencies change. CI builds on Windows. Review dependency licenses and redistribution terms before release.
 
 If a Rust build runs out of memory, limit parallel compilation with `cargo build --workspace --locked -j 1`. The same `-j 1` option can be used for Cargo tests and Clippy. CI uses the current stable Rust toolchain and Node 24; dependency lockfiles fix resolved package versions, but the toolchain and action tags can change over time.
+
+Run `cargo test -p recalldesk-indexer --locked -j 1` for the independent discovery crate. The benchmark accepts one explicit absolute directory; see [filesystem discovery](FILESYSTEM_DISCOVERY.md). Do not benchmark personal files without authorization.
