@@ -65,6 +65,9 @@ pub fn scan<F: FnMut(ScanEvent)>(
     let mut progress = ScanProgress::default();
     let mut normalized = config.clone();
     for path in &mut normalized.excluded_paths {
+        if cancel.is_cancelled() {
+            break;
+        }
         if path.is_absolute()
             && let Ok(resolved) = fs::canonicalize(&*path)
         {
@@ -198,7 +201,7 @@ fn walk<F: FnMut(ScanEvent)>(
             return;
         }
     };
-    progress.directories_visited += 1;
+    progress.directories_visited = progress.directories_visited.saturating_add(1);
     let mut stack = vec![(root.to_path_buf(), 0usize, reader)];
     while let Some((dir, depth, reader)) = stack.last_mut() {
         if cancel.is_cancelled() {
@@ -253,7 +256,7 @@ fn walk<F: FnMut(ScanEvent)>(
             }
             match fs::read_dir(&path) {
                 Ok(r) => {
-                    progress.directories_visited += 1;
+                    progress.directories_visited = progress.directories_visited.saturating_add(1);
                     stack.push((path, entry_depth, r));
                 }
                 Err(e) => error(&path, "read directory", e, progress, emit),

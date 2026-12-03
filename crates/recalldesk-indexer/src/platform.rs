@@ -38,11 +38,35 @@ pub fn hidden(name: &OsStr, metadata: &Metadata) -> bool {
 pub fn component_eq(a: &OsStr, b: &OsStr) -> bool {
     #[cfg(windows)]
     {
-        a.to_string_lossy()
-            .eq_ignore_ascii_case(&b.to_string_lossy())
+        use std::os::windows::ffi::OsStrExt;
+        fn fold_ascii(unit: u16) -> u16 {
+            if (u16::from(b'A')..=u16::from(b'Z')).contains(&unit) {
+                unit + u16::from(b'a' - b'A')
+            } else {
+                unit
+            }
+        }
+        a.encode_wide()
+            .map(fold_ascii)
+            .eq(b.encode_wide().map(fold_ascii))
     }
     #[cfg(not(windows))]
     {
         a == b
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+
+    #[test]
+    fn comparison_preserves_unpaired_surrogates() {
+        let a = OsString::from_wide(&[b'A' as u16, 0xd800]);
+        let b = OsString::from_wide(&[b'a' as u16, 0xd801]);
+        let same = OsString::from_wide(&[b'a' as u16, 0xd800]);
+        assert!(!component_eq(&a, &b));
+        assert!(component_eq(&a, &same));
     }
 }

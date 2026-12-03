@@ -278,3 +278,197 @@ fn symlink_loop_when_privilege_available() {
     assert!(saw_link);
     assert_eq!(p.directories_visited, 1);
 }
+
+#[cfg(windows)]
+fn junction(link: &std::path::Path, target: &std::path::Path) {
+    let status = std::process::Command::new("cmd.exe")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .expect("launch mklink");
+    assert!(
+        status.status.success(),
+        "junction creation failed: {}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn junction_to_outside_root_is_skipped() {
+    let fixture = tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let outside = fixture.path().join("outside");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("outside.txt"), b"private").unwrap();
+    junction(&root.join("external"), &outside);
+    let mut skipped = false;
+    let result = scan(&config(root), &CancellationToken::default(), |e| {
+        if matches!(
+            e,
+            ScanEvent::Skipped {
+                reason: ExclusionReason::LinkOrReparsePoint,
+                ..
+            }
+        ) {
+            skipped = true;
+        }
+    });
+    assert!(skipped);
+    assert_eq!(
+        (
+            result.files_discovered,
+            result.directories_visited,
+            result.errors
+        ),
+        (0, 1, 0)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn junction_recursive_loop_is_skipped() {
+    let fixture = tempdir().unwrap();
+    let root = fixture.path().join("root");
+    fs::create_dir(&root).unwrap();
+    junction(&root.join("loop"), &root);
+    let result = scan(&config(root), &CancellationToken::default(), |_| {});
+    assert_eq!(
+        (
+            result.files_discovered,
+            result.directories_visited,
+            result.files_skipped
+        ),
+        (0, 1, 1)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn junction_as_root_is_rejected() {
+    let fixture = tempdir().unwrap();
+    let target = fixture.path().join("target-dir");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("file"), b"x").unwrap();
+    let link = fixture.path().join("junction");
+    junction(&link, &target);
+    let mut skipped = false;
+    let result = scan(&config(link), &CancellationToken::default(), |e| {
+        if matches!(
+            e,
+            ScanEvent::Skipped {
+                reason: ExclusionReason::LinkOrReparsePoint,
+                ..
+            }
+        ) {
+            skipped = true;
+        }
+    });
+    assert!(skipped);
+    assert_eq!(
+        (result.directories_visited, result.files_discovered),
+        (0, 0)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn access_denied_is_reported_and_other_entries_continue() {
+    use std::process::Command;
+    struct RestoreAcl {
+        path: PathBuf,
+        principal: String,
+    }
+    impl Drop for RestoreAcl {
+        fn drop(&mut self) {
+            let result = Command::new("icacls.exe")
+                .arg(&self.path)
+                .args(["/remove:d", &self.principal])
+                .output();
+            if !result.is_ok_and(|output| output.status.success()) {
+                eprintln!("Failed to restore ACL on temporary test fixture");
+            }
+        }
+    }
+    let fixture = tempdir().unwrap();
+    let blocked = fixture.path().join("blocked");
+    fs::create_dir(&blocked).unwrap();
+    fs::write(blocked.join("inside"), b"private").unwrap();
+    fs::write(fixture.path().join("accessible"), b"ok").unwrap();
+    let who = Command::new("whoami.exe")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .expect("whoami");
+    assert!(who.status.success());
+    let text = String::from_utf8(who.stdout).unwrap();
+    let sid = text
+        .trim()
+        .trim_matches('"')
+        .split("\",\"")
+        .nth(1)
+        .expect("user SID");
+    let principal = format!("*{sid}");
+    let guard = RestoreAcl {
+        path: blocked.clone(),
+        principal: principal.clone(),
+    };
+    let output = Command::new("icacls.exe")
+        .arg(&blocked)
+        .args(["/deny", &format!("{principal}:(OI)(CI)(RX)")])
+        .output()
+        .expect("icacls");
+    assert!(output.status.success(), "could not apply fixture ACL");
+    let mut denied = false;
+    let result = scan(
+        &config(fixture.path().to_path_buf()),
+        &CancellationToken::default(),
+        |event| {
+            if let ScanEvent::Error(e) = event
+                && e.source.kind() == std::io::ErrorKind::PermissionDenied
+            {
+                denied = true;
+            }
+        },
+    );
+    let restored = Command::new("icacls.exe")
+        .arg(&blocked)
+        .args(["/remove:d", &principal])
+        .output()
+        .expect("restore fixture ACL");
+    drop(guard);
+    assert!(restored.status.success(), "could not restore fixture ACL");
+    assert!(denied, "permission denial was not observed");
+    assert_eq!(result.files_discovered, 1);
+    assert!(result.errors >= 1);
+}
+
+#[test]
+fn explicit_sensitive_root_remains_excluded_by_default() {
+    let fixture = tempdir().unwrap();
+    let sensitive = fixture.path().join("AppData");
+    fs::create_dir(&sensitive).unwrap();
+    fs::write(sensitive.join("secret"), b"x").unwrap();
+    let mut skipped = false;
+    let result = scan(
+        &ScanConfig::new(vec![sensitive]),
+        &CancellationToken::default(),
+        |event| {
+            if matches!(
+                event,
+                ScanEvent::Skipped {
+                    reason: ExclusionReason::Path,
+                    ..
+                }
+            ) {
+                skipped = true;
+            }
+        },
+    );
+    assert!(skipped);
+    assert_eq!(
+        (result.directories_visited, result.files_discovered),
+        (0, 0)
+    );
+}
