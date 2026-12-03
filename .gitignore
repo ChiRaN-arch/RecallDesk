@@ -31,3 +31,5 @@ models/
 Thumbs.db
 
 /discovery-benchmark-fixture/
+/benchmark-fixtures/
+**/.benchmark-fixture-*/
