@@ -1,0 +1,7 @@
+node_modules
+dist
+target
+src-tauri/gen
+Cargo.lock
+package-lock.json
+*.svg
