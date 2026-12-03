@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "No native permissions are needed by the welcome screen",
+  "windows": ["main"],
+  "permissions": []
+}
