@@ -29,3 +29,5 @@ models/
 *.swp
 .DS_Store
 Thumbs.db
+
+/discovery-benchmark-fixture/
