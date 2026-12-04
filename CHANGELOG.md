@@ -2,6 +2,10 @@
 
 ## 0.1.0-dev
 
+- Connect real discovery, SQLite metadata and filename search to a controlled Windows desktop prototype with native folder selection and explicit scans.
+- Add bounded application-worker scheduling, actual committed progress counters, search cancellation/request guards, authorization-generation invalidation and session-only memory storage.
+- Add search/folder/index/settings screens, metadata details, isolated synthetic demo, local themes, accessible keyboard controls and backend/frontend integration tests.
+
 - Add bounded filename/metadata search with authorization-filtered candidates, deterministic ranking, optional heuristic typo tolerance and migration-2 filename indexes.
 - Review M3 authorization and parsing; align parent filters before candidate limits, preserve dotted-stem priority, reduce repeated normalization and improve cancellation completion reporting.
 - Measure narrow SQLite candidate sorting and existing filename-index fallback; retain production B-trees after a documented synthetic FTS5 storage/performance evaluation.

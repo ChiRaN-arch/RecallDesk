@@ -1,6 +1,8 @@
 # Metadata database design
 
-`recalldesk-database` is a Tauri-independent SQLite library. No UI invokes it and no scan starts automatically. The application must explicitly obtain authorization and choose roots. `default_database_path()` returns a per-user data path; its caller must create the parent directory. Tests and developer tools may supply a separate absolute path. Do not store production databases in the source tree.
+`recalldesk-database` is a Tauri-independent SQLite library. M3.1 invokes it through a serial desktop service using only an in-memory database; no scan starts automatically. The application must explicitly obtain authorization and choose roots. `default_database_path()` returns a per-user data path for future persistence; its caller must provision private storage first. Tests and developer tools may supply a separate absolute path. Do not store production databases in the source tree.
+
+`open_in_memory` now explicitly sets SQLite `temp_store=MEMORY`. `open_in_memory_limited` additionally validates and sets a main-database page cap; M3.1 uses 32,768 pages. Temporary sorts and other allocations remain additional memory. `scan_session_with_commits` extends observation callbacks with actual previously committed batch counts while retaining the existing scan/session semantics. These changes need no schema migration and preserve migrations 1 and 2. See the [desktop prototype](DESKTOP_PROTOTYPE.md).
 
 ## Connection, durability and recovery
 

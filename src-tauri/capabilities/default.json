@@ -1,7 +1,23 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "No native permissions are needed by the welcome screen",
+  "description": "Local main window can call only the session-only prototype commands",
   "windows": ["main"],
-  "permissions": []
+  "permissions": [
+    "allow-app-status",
+    "allow-initialize-prototype",
+    "allow-select-folder",
+    "allow-list-roots",
+    "allow-set-root-enabled",
+    "allow-remove-root",
+    "allow-start-scan",
+    "allow-cancel-scan",
+    "allow-scan-status",
+    "allow-execute-search",
+    "allow-cancel-search",
+    "allow-get-file-metadata",
+    "allow-reset-index",
+    "allow-load-demo",
+    "allow-unload-demo"
+  ]
 }
