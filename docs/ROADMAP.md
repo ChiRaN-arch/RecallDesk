@@ -5,6 +5,7 @@
 - Milestone 2: independent local metadata persistence and bounded ingestion; missing-file reconciliation remains deferred.
 - M2 follow-up prerequisites: coverage evidence and stale-result semantics ([plan](RECONCILIATION_PLAN.md)); private managed-storage provisioning before production desktop integration ([design](STORAGE_SECURITY.md)).
 - Milestone 3: independent bounded filename and metadata search, with authorization-filtered historical results; no desktop search UI or automatic production indexing.
+- Milestone 3.1: controlled functional desktop search prototype, native folder selection, explicit manual scanning, session-only metadata, isolated synthetic demo, bounded search, metadata details and prototype settings. Permanent production persistence and automatic indexing remain deferred.
 - V0.1: discovery, metadata, filename and full-text search.
 - V0.2: local embeddings and hybrid retrieval.
 - V0.3: desktop UI, previews, shortcuts and background indexing.

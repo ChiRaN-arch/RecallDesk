@@ -1,5 +1,7 @@
 # Filename and metadata search
 
+M3.1 now integrates this unchanged search engine through a controlled, session-only [desktop prototype](DESKTOP_PROTOTYPE.md). The M3 architecture and historical review measurements below remain the backend reference; they are not measurements of desktop end-to-end latency.
+
 M3 adds `recalldesk-search`, an independent Rust library over the existing metadata database. It does not scan directories, inspect original files, extract contents, start services or add desktop screens. The database remains the source of truth and retains M2's stale-record and storage-security limitations.
 
 ## Architecture and migration

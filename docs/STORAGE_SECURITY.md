@@ -8,6 +8,8 @@ This is adequate for an explicitly provisioned private local directory and ordin
 
 ## Windows provisioning contract (not yet implemented)
 
+M3.1 avoids provisioning personal metadata files entirely: its desktop service uses a capped in-memory database with memory-only SQLite temporary work. This does not implement the persistent-storage contract below or encrypt RAM/paging/dumps. Only non-sensitive synthetic demo files use owned temporary directories. See the [prototype lifecycle and verification](DESKTOP_PROTOTYPE.md).
+
 1. Obtain the current process user SID and Windows LocalAppData known-folder location. Create only a dedicated RecallDesk data directory; do not grant administrator privileges or trust an unvalidated environment override as a permission boundary.
 2. For a new directory, supply its security descriptor at creation, using a protected DACL with inheritable object/container ACEs granting the current user and SYSTEM full control. Explicitly decide any administrator/backup access policy. Do not create a broadly accessible directory and repair it afterward, which leaves an exposure window.
 3. If the directory already exists, verify ownership, DACL, local filesystem support and every ancestor's reparse behavior. Refuse automatic adoption on ambiguity. A separately authorized migration/repair operation must preserve data and must never recurse into arbitrary user-selected folders.

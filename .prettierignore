@@ -5,3 +5,4 @@ src-tauri/gen
 Cargo.lock
 package-lock.json
 *.svg
+.desktop-review

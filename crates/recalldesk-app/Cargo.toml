@@ -1,0 +1,14 @@
+[package]
+name = "recalldesk-app"
+version = "0.1.0-dev"
+edition = "2024"
+license = "Apache-2.0"
+description = "Session-only desktop application services for RecallDesk"
+
+[dependencies]
+recalldesk-database = { path = "../recalldesk-database" }
+recalldesk-indexer = { path = "../recalldesk-indexer" }
+recalldesk-search = { path = "../recalldesk-search" }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["sync"] }
+tempfile = "3"

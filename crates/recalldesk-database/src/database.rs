@@ -183,7 +183,20 @@ impl Database {
     }
     pub fn open_in_memory(options: DatabaseOptions) -> Result<Self> {
         validate_options(&options)?;
-        Self::initialize(Connection::open_in_memory()?, None, options, false)
+        let conn = Connection::open_in_memory()?;
+        // In-memory callers must not spill metadata sorts into temporary files.
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        Self::initialize(conn, None, options, false)
+    }
+    /// Session-only storage with a bounded main database page count. SQLite
+    /// caches, temporary sorts and caller allocations are additional memory.
+    pub fn open_in_memory_limited(options: DatabaseOptions, pages: u32) -> Result<Self> {
+        if !(256..=262_144).contains(&pages) {
+            return Err(Error::InvalidInput("invalid in-memory page limit"));
+        }
+        let db = Self::open_in_memory(options)?;
+        db.conn.pragma_update(None, "max_page_count", pages)?;
+        Ok(db)
     }
     fn initialize(
         mut conn: Connection,
@@ -535,6 +548,15 @@ impl Database {
         cancel: &CancellationToken,
         mut observe: F,
     ) -> Result<ScanOutcome> {
+        self.scan_session_with_commits(session_id, cancel, |event, _| observe(event))
+    }
+    /// Reports actual committed batch counts alongside discovery events.
+    pub fn scan_session_with_commits<F: FnMut(&ScanEvent, u64)>(
+        &mut self,
+        session_id: i64,
+        cancel: &CancellationToken,
+        mut observe: F,
+    ) -> Result<ScanOutcome> {
         let session = self.session(session_id)?.ok_or(Error::InvalidTransition)?;
         if session.state != SessionState::Pending {
             return Err(Error::InvalidTransition);
@@ -569,11 +591,14 @@ impl Database {
             validate_directory_chain_with_cancel(&root.path, Some(cancel))
         };
         let progress = if let Err(source) = validation {
-            observe(&ScanEvent::Error(ScanError {
-                path: root.path.clone(),
-                operation: "validate root directory chain",
-                source,
-            }));
+            observe(
+                &ScanEvent::Error(ScanError {
+                    path: root.path.clone(),
+                    operation: "validate root directory chain",
+                    source,
+                }),
+                written,
+            );
             let progress = ScanProgress {
                 errors: 1,
                 elapsed: started.elapsed(),
@@ -584,7 +609,7 @@ impl Database {
                 },
                 ..ScanProgress::default()
             };
-            observe(&ScanEvent::Progress(progress.clone()));
+            observe(&ScanEvent::Progress(progress.clone()), written);
             progress
         } else {
             scan(&config, cancel, |event| {
@@ -597,7 +622,7 @@ impl Database {
                     cancel.cancel();
                     return;
                 }
-                observe(&event);
+                observe(&event, written);
                 if let ScanEvent::File(file) = event {
                     let bytes = metadata_bytes(&file);
                     if bytes > self.options.max_batch_bytes {
@@ -831,6 +856,32 @@ mod review_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prototype_database_keeps_temp_work_in_memory_and_caps_pages() {
+        let db = Database::open_in_memory_limited(DatabaseOptions::default(), 32_768).unwrap();
+        assert_eq!(
+            db.conn
+                .pragma_query_value(None, "temp_store", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            db.conn
+                .pragma_query_value(None, "max_page_count", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            32_768
+        );
+        let path: String = db
+            .conn
+            .query_row(
+                "SELECT file FROM pragma_database_list WHERE name='main'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(path.is_empty());
+    }
 
     #[test]
     fn failed_schema_transaction_rolls_back() {
