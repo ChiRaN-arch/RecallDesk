@@ -2,6 +2,8 @@
 
 ## 0.1.0-dev
 
+- Add M4.A extraction security foundation: reusable managed-storage provisioning, Windows protected-DACL/Unix private-mode verification, authorized read-only file identity checks, resource budgets and extraction threat documentation.
+
 - Connect real discovery, SQLite metadata and filename search to a controlled Windows desktop prototype with native folder selection and explicit scans.
 - Add bounded application-worker scheduling, actual committed progress counters, search cancellation/request guards, authorization-generation invalidation and session-only memory storage.
 - Add search/folder/index/settings screens, metadata details, isolated synthetic demo, local themes, accessible keyboard controls and backend/frontend integration tests.

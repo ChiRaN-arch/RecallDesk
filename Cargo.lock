@@ -2454,6 +2454,7 @@ dependencies = [
  "recalldesk-indexer",
  "rusqlite",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
