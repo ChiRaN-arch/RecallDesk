@@ -25,6 +25,12 @@ impl ParserRegistry {
     pub fn new() -> Self {
         Self::default()
     }
+    pub fn with_text_parsers() -> Self {
+        let mut registry = Self::new();
+        let _ = registry.register(Box::new(crate::text::PlainTextParser));
+        let _ = registry.register(Box::new(crate::text::SourceCodeParser));
+        registry
+    }
     pub fn register(&mut self, parser: Box<dyn Parser>) -> Result<(), &'static str> {
         let capabilities = parser.capabilities();
         if capabilities.name.is_empty() || capabilities.formats.is_empty() {
@@ -94,6 +100,7 @@ impl ParserRegistry {
                     elapsed_ms: 0,
                 },
                 failure: Some(crate::ExtractionFailure::UnsupportedFormat),
+                text_metadata: None,
             },
         }
     }
@@ -128,6 +135,7 @@ impl Parser for SyntheticEchoParser {
                     elapsed_ms: 0,
                 },
                 failure: Some(crate::ExtractionFailure::Cancelled),
+                text_metadata: None,
             };
         }
         if budget
@@ -146,6 +154,7 @@ impl Parser for SyntheticEchoParser {
                     elapsed_ms: 0,
                 },
                 failure: Some(crate::ExtractionFailure::ResourceLimitExceeded),
+                text_metadata: None,
             };
         }
         let text = String::from_utf8_lossy(&request.bytes).into_owned();
@@ -162,6 +171,7 @@ impl Parser for SyntheticEchoParser {
                     elapsed_ms: 0,
                 },
                 failure: Some(crate::ExtractionFailure::ResourceLimitExceeded),
+                text_metadata: None,
             };
         }
         let segment = TextSegment {
@@ -185,6 +195,7 @@ impl Parser for SyntheticEchoParser {
                 elapsed_ms: 0,
             },
             failure: None,
+            text_metadata: None,
         }
     }
 }

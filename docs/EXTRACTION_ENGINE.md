@@ -1,6 +1,6 @@
 # Extraction engine architecture
 
-M4.B provides an independent, in-memory extraction architecture without enabling personal extraction or document parsers.
+M4.B provides an independent, in-memory extraction architecture. M4.C adds synthetic-only text parsers within that architecture; no personal extraction is enabled.
 
 ## Crate boundaries
 
@@ -71,6 +71,8 @@ Frames add an eight-byte header outside the payload budget. JSON byte arrays and
 Queued requests are moved, not cloned, and their byte/name capacity is trimmed before retention. Every accepted job (queued, active or completed) counts toward `max_retained_results`; therefore outstanding jobs cannot grow without bound even if results are never consumed. At default caps, queued raw bytes are at most 16 times 4 MiB and retained serialized results at most 32 times 32 MiB, plus bounded active frames, decoded object overhead and thread/process overhead. These are ceilings, not preallocations or a promise that the machine can allocate them. Caller-held inputs and cloned `status()` snapshots are caller-owned memory; prefer `take_result` to transfer ownership. There is no exact parent process memory sandbox.
 
 Format-specific page, archive-entry, decompression, compression-ratio and nested-depth controls remain future parser controls. Their M4.A budget values are validated but cannot be enforced without format implementations.
+
+M4.C adds trusted plain-text and source-code adapters. They enforce input, decoded-text, output-text and segment-count limits through the shared budget. See [plain-text extraction](TEXT_EXTRACTION.md).
 
 ## Job lifecycle and shutdown
 

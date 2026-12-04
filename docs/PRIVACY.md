@@ -15,3 +15,5 @@ M3.1 connects these engines to a controlled desktop prototype with Rust-owned fo
 M4.A adds no content indexing or document reading UI. Future extraction must remain local, emit no extracted text in normal logs, never upload or send content to a remote parser, never execute embedded code and require explicit user opt-in. Sensitive folders and formats must be excludable. Access-controlled storage is not encryption. OS paging, crash dumps, snapshots, backups and forensic deletion limits apply to metadata and extracted content.
 
 M4.B creates synthetic in-memory extraction data only. It does not read personal files, persist extracted text, send bytes to a network service or expose extraction through Tauri. Subprocess logging is disabled and protocol payloads are bounded.
+
+M4.C adds synthetic-only text adapters. Future personal extraction must be explicitly opt-in and exclude credential files, private keys, environment files and sensitive folders; permanent extracted-text storage remains disabled.

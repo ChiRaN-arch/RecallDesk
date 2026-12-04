@@ -17,6 +17,8 @@ pub struct ResourceBudgetLimits {
     pub max_worker_memory_bytes: u64,
     pub max_ipc_request_bytes: u32,
     pub max_ipc_response_bytes: u32,
+    pub max_decoded_text_bytes: u64,
+    pub max_segments: u32,
 }
 
 impl Default for ResourceBudgetLimits {
@@ -36,6 +38,8 @@ impl Default for ResourceBudgetLimits {
             max_worker_memory_bytes: 256 * 1024 * 1024,
             max_ipc_request_bytes: 4 * 1024 * 1024,
             max_ipc_response_bytes: 32 * 1024 * 1024,
+            max_decoded_text_bytes: 32 * 1024 * 1024,
+            max_segments: 4096,
         }
     }
 }
@@ -89,6 +93,12 @@ impl ResourceBudget {
         }
         if !(1024..=64 * 1024 * 1024).contains(&l.max_ipc_response_bytes) {
             return Err(Error::InvalidInput("invalid maximum IPC response bytes"));
+        }
+        if !(1024..=256 * 1024 * 1024).contains(&l.max_decoded_text_bytes) {
+            return Err(Error::InvalidInput("invalid maximum decoded text bytes"));
+        }
+        if !(1..=100_000).contains(&l.max_segments) {
+            return Err(Error::InvalidInput("invalid maximum segment count"));
         }
         Ok(())
     }

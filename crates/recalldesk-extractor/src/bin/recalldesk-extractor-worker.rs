@@ -20,6 +20,10 @@ fn main() {
             }
             "--input-limit" => budget.limits.max_input_bytes = pair[1].parse().unwrap_or(0),
             "--output-limit" => budget.limits.max_output_text_bytes = pair[1].parse().unwrap_or(0),
+            "--decoded-text-limit" => {
+                budget.limits.max_decoded_text_bytes = pair[1].parse().unwrap_or(0)
+            }
+            "--segment-limit" => budget.limits.max_segments = pair[1].parse().unwrap_or(0),
             _ => {}
         }
     }

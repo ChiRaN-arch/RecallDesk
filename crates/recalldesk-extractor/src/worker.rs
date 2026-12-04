@@ -128,6 +128,10 @@ impl SpawnedWorker {
             &budget.limits.max_input_bytes.to_string(),
             "--output-limit",
             &budget.limits.max_output_text_bytes.to_string(),
+            "--decoded-text-limit",
+            &budget.limits.max_decoded_text_bytes.to_string(),
+            "--segment-limit",
+            &budget.limits.max_segments.to_string(),
         ]);
         let mut child = command.spawn().map_err(|_| IpcError::Io)?;
         // Trusted worker startup only waits for stdin. No request bytes are sent
@@ -342,7 +346,7 @@ impl Drop for SpawnedWorker {
     }
 }
 
-pub(crate) fn validate_result(
+pub fn validate_result(
     request: &ExtractionRequest,
     result: &ExtractionResult,
     budget: &ResourceBudget,
@@ -381,7 +385,7 @@ pub(crate) fn validate_result(
     if result.failure != expected_failure {
         return Err(ExtractionFailure::IpcProtocol);
     }
-    if result.segments.len() > 4096 || result.warnings.len() > 64 {
+    if result.segments.len() > budget.limits.max_segments as usize || result.warnings.len() > 64 {
         return Err(ExtractionFailure::ResourceLimitExceeded);
     }
     let output = result
@@ -393,6 +397,54 @@ pub(crate) fn validate_result(
         .ok_or(ExtractionFailure::ResourceLimitExceeded)?;
     if output > budget.limits.max_output_text_bytes {
         return Err(ExtractionFailure::ResourceLimitExceeded);
+    }
+    if output > budget.limits.max_decoded_text_bytes {
+        return Err(ExtractionFailure::ResourceLimitExceeded);
+    }
+    for segment in &result.segments {
+        match &segment.location {
+            crate::SourceLocation::Line {
+                number,
+                start_byte,
+                end_byte,
+            } => {
+                if *number == 0 || *start_byte > *end_byte || *end_byte > request.bytes.len() as u64
+                {
+                    return Err(ExtractionFailure::IpcProtocol);
+                }
+            }
+            crate::SourceLocation::LineRange { start, end } => {
+                if *start == 0 || *start > *end {
+                    return Err(ExtractionFailure::IpcProtocol);
+                }
+            }
+            crate::SourceLocation::ByteRange { start, end }
+                if *start > *end || *end > request.bytes.len() as u64 =>
+            {
+                return Err(ExtractionFailure::IpcProtocol);
+            }
+            crate::SourceLocation::ByteRange { .. } => {}
+            _ => {}
+        }
+    }
+    if let Some(metadata) = &result.text_metadata {
+        if metadata.encoding == crate::DetectedEncoding::Unsupported {
+            return Err(ExtractionFailure::IpcProtocol);
+        }
+        if result.state == ExtractionState::Completed
+            && metadata.encoding == crate::DetectedEncoding::Ascii
+            && result
+                .segments
+                .iter()
+                .any(|segment| segment.text.as_bytes().iter().any(|b| !b.is_ascii()))
+        {
+            return Err(ExtractionFailure::IpcProtocol);
+        }
+    } else if matches!(
+        request.format_hint,
+        crate::DocumentFormat::PlainText | crate::DocumentFormat::SourceCode
+    ) {
+        return Err(ExtractionFailure::IpcProtocol);
     }
     if result.statistics.output_text_bytes != output
         || result.statistics.segment_count as usize != result.segments.len()
@@ -452,6 +504,7 @@ pub fn run_synthetic_worker<R: Read, W: Write>(
                     elapsed_ms: 0,
                 },
                 failure: Some(ExtractionFailure::EncryptedDocument),
+                text_metadata: None,
             }
         } else if data.contains("unsupported") {
             ExtractionResult {
@@ -466,6 +519,7 @@ pub fn run_synthetic_worker<R: Read, W: Write>(
                     elapsed_ms: 0,
                 },
                 failure: Some(ExtractionFailure::UnsupportedFormat),
+                text_metadata: None,
             }
         } else if data.contains("partial") {
             let mut result = synthetic_result(request, budget);
@@ -476,7 +530,24 @@ pub fn run_synthetic_worker<R: Read, W: Write>(
             });
             result
         } else {
-            synthetic_result(request, budget)
+            let mut request = request;
+            if request.format_hint == crate::DocumentFormat::Unknown
+                || request.format_hint == crate::DocumentFormat::Synthetic
+            {
+                let inferred = crate::text::identify_format(request.filename_hint.as_deref());
+                if inferred != crate::DocumentFormat::Unknown {
+                    request.format_hint = inferred;
+                }
+            }
+            if matches!(
+                request.format_hint,
+                crate::DocumentFormat::PlainText | crate::DocumentFormat::SourceCode
+            ) {
+                let registry = crate::ParserRegistry::with_text_parsers();
+                registry.extract(&request, budget, &crate::Cancellation::default())
+            } else {
+                synthetic_result(request, budget)
+            }
         };
         let frame = crate::ipc::encode_message(
             &IpcMessage::Result(result),

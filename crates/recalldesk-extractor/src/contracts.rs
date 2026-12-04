@@ -68,14 +68,41 @@ pub enum SegmentKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SourceLocation {
-    LineRange { start: u32, end: u32 },
-    Page { number: u32 },
-    Paragraph { index: u32 },
-    Section { name: String, index: u32 },
-    Sheet { name: String, row: u32, column: u32 },
-    Cell { row: u32, column: u32 },
-    Slide { number: u32 },
-    ByteRange { start: u64, end: u64 },
+    LineRange {
+        start: u32,
+        end: u32,
+    },
+    Line {
+        number: u32,
+        start_byte: u64,
+        end_byte: u64,
+    },
+    Page {
+        number: u32,
+    },
+    Paragraph {
+        index: u32,
+    },
+    Section {
+        name: String,
+        index: u32,
+    },
+    Sheet {
+        name: String,
+        row: u32,
+        column: u32,
+    },
+    Cell {
+        row: u32,
+        column: u32,
+    },
+    Slide {
+        number: u32,
+    },
+    ByteRange {
+        start: u64,
+        end: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +133,55 @@ pub enum ExtractionWarningKind {
     IgnoredEmbeddedObject,
     ReplacementDetected,
     HeuristicFormat,
+    UnsupportedEncoding,
+    BinaryHeuristic,
+    MalformedEncoding,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DetectedEncoding {
+    Utf8,
+    Utf8Bom,
+    Utf16LeBom,
+    Utf16BeBom,
+    Ascii,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SourceLanguage {
+    PlainText,
+    Markdown,
+    RestructuredText,
+    Csv,
+    Tsv,
+    Config,
+    Python,
+    Java,
+    C,
+    Cpp,
+    Rust,
+    Go,
+    JavaScript,
+    TypeScript,
+    Html,
+    Css,
+    Sql,
+    PowerShell,
+    Shell,
+    Batch,
+    Json,
+    Xml,
+    Yaml,
+    Toml,
+    Ini,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextMetadata {
+    pub encoding: DetectedEncoding,
+    pub language: SourceLanguage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,4 +222,5 @@ pub struct ExtractionResult {
     pub warnings: Vec<ExtractionWarning>,
     pub statistics: ExtractionStatistics,
     pub failure: Option<ExtractionFailure>,
+    pub text_metadata: Option<TextMetadata>,
 }

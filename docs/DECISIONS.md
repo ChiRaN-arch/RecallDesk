@@ -41,3 +41,9 @@ Use a separate `recalldesk-extractor` crate with no Tauri or UI dependency. Reus
 Use deterministic parser registration and explicit parser versions. Keep real document parsers outside M4.B. Use a versioned bounded IPC frame and a synthetic worker executable for lifecycle testing. Parent scheduling owns deadlines and cancellation. IPC and subprocess separation are not OS sandboxing. The targeted M4.B review implements Windows Job Object resource containment now: kill-on-close, one active process and configurable process/job committed-memory limits. Assignment must succeed before delivery of untrusted bytes. Filesystem/network sandboxing and release executable trust remain production gates. Reserve bounded terminal slots at submission and expose consuming result retrieval; never retain unbounded job or thread history.
 
 The review reuses the existing `windows-sys` 0.61.2 package with JobObjects and synchronous-I/O cancellation features; no new third-party package version is added. Cargo metadata reports MIT OR Apache-2.0 for `windows-sys`, `windows-link`, `serde`, `serde_json` and the test-only `tempfile`. Preserve applicable license texts and notices in redistribution; metadata inspection is not a complete packaged-release license audit.
+
+## M4.C text extraction
+
+Use one bounded decoder and conservative binary detector for trusted plain-text and source-code adapters. Support only UTF-8/BOM and UTF-16 BOM encodings; never guess legacy encodings or silently replace malformed data.
+
+Preserve original line and accurate byte locations. Reuse M4.B IPC, worker validation and resource budgets. Do not add AST parsing, source execution, document rendering or project intelligence.

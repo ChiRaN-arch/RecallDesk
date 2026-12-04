@@ -2,12 +2,14 @@ pub mod contracts;
 pub mod ipc;
 pub mod job;
 pub mod registry;
+pub mod text;
 pub mod worker;
 
 pub use contracts::{
-    AuthorizedSourceIdentity, Cancellation, DocumentFormat, ExtractionFailure, ExtractionRequest,
-    ExtractionResult, ExtractionState, ExtractionStatistics, ExtractionWarning,
-    ExtractionWarningKind, JobId, ParserCapabilities, SegmentKind, SourceLocation, TextSegment,
+    AuthorizedSourceIdentity, Cancellation, DetectedEncoding, DocumentFormat, ExtractionFailure,
+    ExtractionRequest, ExtractionResult, ExtractionState, ExtractionStatistics, ExtractionWarning,
+    ExtractionWarningKind, JobId, ParserCapabilities, SegmentKind, SourceLanguage, SourceLocation,
+    TextMetadata, TextSegment,
 };
 pub use ipc::{IpcEnvelope, IpcError, IpcMessage, PROTOCOL_VERSION};
 pub use job::{JobManager, JobRecord, JobStatus};

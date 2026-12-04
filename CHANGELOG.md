@@ -2,6 +2,8 @@
 
 ## 0.1.0-dev
 
+- Add M4.C plain-text and source-code extraction with bounded UTF-8/UTF-16 decoding, binary detection, line locations and segment/resource limits.
+
 - Harden M4.B blocked-IPC cancellation/deadlines, bounded result retention and consuming retrieval, response validation, panic/ID handling and Windows Job Object resource containment with synthetic subprocess regressions.
 
 - Add M4.B extraction architecture: independent extractor crate, typed content/contracts, deterministic synthetic parser registry, bounded versioned IPC, synthetic subprocess lifecycle and bounded job/cancellation scheduling.

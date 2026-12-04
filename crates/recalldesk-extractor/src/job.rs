@@ -372,6 +372,7 @@ pub(crate) fn extraction_failure(id: crate::JobId, failure: ExtractionFailure) -
             elapsed_ms: 0,
         },
         failure: Some(failure),
+        text_metadata: None,
     }
 }
 
