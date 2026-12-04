@@ -19,6 +19,15 @@ src-tauri/gen/
 *.db-*
 *.sqlite-*
 *.sqlite3-*
+*.sqlite.lock
+*.sqlite3.lock
+*.db.lock
+*.sqlite.bak
+*.sqlite3.bak
+*.db.bak
+*.sqlite.backup
+*.sqlite3.backup
+*.db.backup
 models/
 *.onnx
 *.gguf
@@ -33,3 +42,4 @@ Thumbs.db
 /discovery-benchmark-fixture/
 /benchmark-fixtures/
 **/.benchmark-fixture-*/
+**/.database-test-*/

@@ -1,0 +1,13 @@
+[package]
+name = "recalldesk-database"
+version = "0.1.0-dev"
+edition = "2024"
+license = "Apache-2.0"
+description = "Local SQLite metadata storage for RecallDesk"
+
+[dependencies]
+recalldesk-indexer = { path = "../recalldesk-indexer" }
+rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
+
+[dev-dependencies]
+tempfile = "3"

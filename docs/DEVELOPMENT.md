@@ -7,3 +7,7 @@ Run `npm ci` and `npm run tauri dev`. Use `npm run build`, `npm run typecheck`, 
 If a Rust build runs out of memory, limit parallel compilation with `cargo build --workspace --locked -j 1`. The same `-j 1` option can be used for Cargo tests and Clippy. CI uses the current stable Rust toolchain and Node 24; dependency lockfiles fix resolved package versions, but the toolchain and action tags can change over time.
 
 Run `cargo test -p recalldesk-indexer --locked -j 1` for the independent discovery crate. The benchmark accepts one explicit absolute directory; see [filesystem discovery](FILESYSTEM_DISCOVERY.md). Do not benchmark personal files without authorization.
+
+Run `cargo test -p recalldesk-database --locked -j 1` for the metadata store. Its synthetic database benchmark and security assumptions are documented in [database design](DATABASE_DESIGN.md). Test databases are temporary; production callers must use a private per-user directory and must not store databases in the repository.
+
+The ordinary database suite includes a subprocess recovery test; its ignored `recovery_worker` is launched by the parent test and must not be run independently. The parent only kills the worker it spawned and uses a bounded readiness wait. Failure tests use SQLite page limits rather than filling the disk. For a small 10,000-record/500-record-batch benchmark, set the command-local `RECALLDESK_BENCH_SMALL=1` environment variable before the documented release benchmark. Do not run the million-record workload on a disk with limited space.
