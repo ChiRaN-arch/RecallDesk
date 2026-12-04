@@ -2438,6 +2438,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "recalldesk-search"
+version = "0.1.0-dev"
+dependencies = [
+ "recalldesk-database",
+ "recalldesk-indexer",
+ "rusqlite",
+ "tempfile",
+ "time",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"

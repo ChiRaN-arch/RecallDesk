@@ -1,0 +1,15 @@
+[package]
+name = "recalldesk-search"
+version = "0.1.0-dev"
+edition = "2024"
+license = "Apache-2.0"
+description = "Bounded local filename and metadata search for RecallDesk"
+
+[dependencies]
+recalldesk-database = { path = "../recalldesk-database" }
+recalldesk-indexer = { path = "../recalldesk-indexer" }
+time = { version = "0.3.55", features = ["parsing"] }
+
+[dev-dependencies]
+tempfile = "3"
+rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }

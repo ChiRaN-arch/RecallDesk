@@ -7,3 +7,7 @@ The independent `recalldesk-database` crate persists scanner metadata in SQLite 
 See [filesystem discovery](FILESYSTEM_DISCOVERY.md) for the API, exclusions, limits, and filesystem race conditions.
 
 The M2 review adds an application-format identifier, root-chain revalidation, root/session ownership constraints and durable batch statistics. Reconciliation remains disabled pending the [coverage plan](RECONCILIATION_PLAN.md). Desktop persistence must implement the [managed-storage security contract](STORAGE_SECURITY.md) before provisioning production databases.
+
+`recalldesk-search` provides typed parsing, bounded candidate matching/ranking and offset pagination over last-observed metadata. A narrow database query API enforces enabled-root membership in a single read snapshot on the existing database owner. Migration 2 adds authoritative filename B-tree indexes; no shadow FTS table is used. See [search design and measurements](SEARCH_ENGINE.md). There is no production desktop search UI or automatic background indexing.
+
+The final M3 review aligns SQL and Rust parent-path matching before limits, retains exact/stem relevance priority, and sorts bounded file/root IDs before decoding wide metadata. Query normalization is shared across candidates; cancellation is checked after bounded sorting. FTS5 is evaluated only in automatically cleaned synthetic fixtures and remains outside the production schema. Future Tauri integration needs request ownership, safe error/result serialization and managed private storage provisioning.

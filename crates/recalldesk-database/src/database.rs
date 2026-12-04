@@ -64,7 +64,7 @@ pub enum SessionState {
     Interrupted,
 }
 impl SessionState {
-    fn parse(s: &str) -> Result<Self> {
+    pub(crate) fn parse(s: &str) -> Result<Self> {
         match s {
             "pending" => Ok(Self::Pending),
             "running" => Ok(Self::Running),
@@ -114,7 +114,7 @@ pub struct ScanOutcome {
 
 /// Owns the connection and an exclusive advisory lock for this database lifetime.
 pub struct Database {
-    conn: Connection,
+    pub(crate) conn: Connection,
     _lock: Option<File>,
     options: DatabaseOptions,
 }
@@ -194,13 +194,13 @@ impl Database {
         conn.busy_timeout(options.busy_timeout)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version != 0 && version != 1 {
+        if !(0..=2).contains(&version) {
             return Err(Error::UnsupportedSchema(version));
         }
         let application_id: i64 =
             conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
         if (version == 0 && application_id != 0)
-            || (version == 1 && application_id != APPLICATION_ID)
+            || (version >= 1 && application_id != APPLICATION_ID)
         {
             return Err(Error::InvalidInput(
                 "database application identity does not match RecallDesk",
@@ -216,7 +216,7 @@ impl Database {
                 return Err(Error::InvalidInput("unrecognized non-empty database"));
             }
         }
-        if version == 1 {
+        if version >= 1 {
             let migration_present: bool = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=1)",
                 [],
@@ -224,6 +224,15 @@ impl Database {
             )?;
             if !migration_present {
                 return Err(Error::InvalidInput("schema migration record is missing"));
+            }
+            if version == 2
+                && !conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=2)",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
+                return Err(Error::InvalidInput("search migration record is missing"));
             }
         }
         if persistent {
@@ -248,9 +257,11 @@ impl Database {
                 tx.pragma_update(None, "application_id", APPLICATION_ID)?;
                 tx.commit()?;
             }
-            1 => {}
+            1 | 2 => {}
             v => return Err(Error::UnsupportedSchema(v)),
         }
+        crate::migrations::migrate_search(&mut conn)?;
+        crate::query::register_functions(&conn)?;
         // The lock ensures another instance using this API cannot own a live session.
         conn.execute(
             "UPDATE sessions SET state='interrupted', ended_ms=?1 WHERE state='running'",
@@ -764,7 +775,7 @@ fn validate_root_options(options: RootOptions) -> Result<()> {
 fn to_i64(n: u64) -> Result<i64> {
     i64::try_from(n).map_err(|_| Error::NumericRange)
 }
-fn now_ms() -> Result<i64> {
+pub(crate) fn now_ms() -> Result<i64> {
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Error::NumericRange)?
@@ -799,7 +810,10 @@ fn timestamp(t: Option<SystemTime>) -> Result<(Option<i64>, Option<i64>)> {
         }
     }
 }
-fn decode_timestamp(seconds: Option<i64>, nanos: Option<i64>) -> Result<Option<(i64, u32)>> {
+pub(crate) fn decode_timestamp(
+    seconds: Option<i64>,
+    nanos: Option<i64>,
+) -> Result<Option<(i64, u32)>> {
     match (seconds, nanos) {
         (None, None) => Ok(None),
         (Some(s), Some(n)) if (0..1_000_000_000).contains(&n) => Ok(Some((

@@ -43,3 +43,4 @@ Thumbs.db
 /benchmark-fixtures/
 **/.benchmark-fixture-*/
 **/.database-test-*/
+**/.search-test-*/

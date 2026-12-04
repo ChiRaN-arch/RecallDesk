@@ -2,13 +2,19 @@
 mod authorization;
 mod database;
 mod error;
+mod migrations;
 mod path;
+mod query;
 
 pub use database::{
     Database, DatabaseOptions, Root, RootOptions, ScanOutcome, Session, SessionState, StoredFile,
 };
 pub use error::{Error, Result};
 pub use path::{decode_native_path, encode_native_path};
+pub use query::{
+    Candidate, CandidateBatch, CandidateRequest, CandidateSort, CandidateStage, MetadataFilters,
+    RootObservation, SqliteCapabilities, sqlite_capabilities,
+};
 
 /// Returns the intended per-user location. The caller creates the parent directory explicitly.
 pub fn default_database_path() -> Result<std::path::PathBuf> {
