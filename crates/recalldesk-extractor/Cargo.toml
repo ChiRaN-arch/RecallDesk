@@ -10,6 +10,8 @@ recalldesk-database = { path = "../recalldesk-database" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 lopdf = { version = "0.48.0", default-features = false }
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+quick-xml = { version = "=0.42.0", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"

@@ -89,6 +89,7 @@ impl SpawnedWorker {
             "truncated",
             "invalid-version",
             "child-attempt",
+            "office-package",
         ]
         .contains(&mode)
         {
@@ -144,6 +145,24 @@ impl SpawnedWorker {
             &budget.limits.max_decompressed_bytes.to_string(),
             "--pdf-compression-ratio-limit",
             &budget.limits.max_compression_ratio.to_string(),
+            "--archive-entry-limit",
+            &budget.limits.max_archive_entry_bytes.to_string(),
+            "--archive-entry-count-limit",
+            &budget.limits.max_archive_entries.to_string(),
+            "--xml-depth-limit",
+            &budget.limits.max_xml_depth.to_string(),
+            "--xml-event-limit",
+            &budget.limits.max_xml_events.to_string(),
+            "--xml-token-limit",
+            &budget.limits.max_xml_token_bytes.to_string(),
+            "--xml-attribute-limit",
+            &budget.limits.max_xml_attributes.to_string(),
+            "--relationship-limit",
+            &budget.limits.max_relationships.to_string(),
+            "--relationship-depth-limit",
+            &budget.limits.max_relationship_depth.to_string(),
+            "--parsing-duration-ns",
+            &budget.limits.parsing_duration.as_nanos().to_string(),
         ]);
         let mut child = command.spawn().map_err(|_| IpcError::Io)?;
         // Trusted worker startup only waits for stdin. No request bytes are sent
@@ -624,6 +643,15 @@ pub fn run_synthetic_worker<R: Read, W: Write>(
         )?;
         crate::ipc::write_frame(&mut output, &frame, budget.limits.max_ipc_response_bytes)?;
     }
+}
+
+/// Controlled native fixture only; never registered for Office extraction.
+#[doc(hidden)]
+pub fn probe_synthetic_office_package(
+    request: &ExtractionRequest,
+    budget: &ResourceBudget,
+) -> ExtractionResult {
+    crate::office::probe(request, budget, &crate::Cancellation::default())
 }
 
 fn synthetic_result(request: ExtractionRequest, budget: &ResourceBudget) -> ExtractionResult {

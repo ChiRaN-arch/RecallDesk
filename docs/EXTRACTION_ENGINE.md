@@ -20,7 +20,7 @@ Future database integration must continue to obtain bytes through `Database::rea
 
 ## Structured content
 
-Segments use line, page, paragraph, section, sheet, cell, slide and source-range kinds. Locations preserve future highlighting and citation coordinates. No document parser is implemented.
+Segments use line, page, paragraph, section, sheet, cell, slide and source-range kinds. Locations preserve future highlighting and citation coordinates. M4.C/D implement synthetic-only text/PDF adapters; Office segments remain deferred.
 
 ## Parser registry
 
@@ -35,7 +35,7 @@ Each frame is 8-byte little-endian header:
 1. Payload length in bytes.
 2. Protocol version.
 
-The JSON envelope contains only the protocol version and exactly one request or result. Protocol 1 rejects malformed JSON, invalid versions, wrong message combinations and oversized payloads.
+The JSON envelope contains only the protocol version and exactly one request or result. The current protocol is version 2 and rejects malformed JSON, invalid versions, wrong message combinations and oversized payloads.
 
 The parent owns:
 
@@ -49,6 +49,8 @@ The parent owns:
 Synthetic worker modes cover normal, partial, timeout, crash and unsupported/encrypted responses. No arbitrary executable is selected by a frontend or IPC caller.
 
 ## Resource enforcement
+
+M4.E.1 keeps Office support internal: the native `office-package` fixture validates packages and returns no text. It reuses this worker and IPC version 2, transmitting new ZIP/XML/relationship caps as numeric startup arguments. Office is not added to the document registry. See [Office budgets and actual enforcement](OFFICE_EXTRACTION.md).
 
 All sizes below are bytes (MiB = 1,048,576 bytes). `ResourceBudget::validate` accepts configurable values within these ceilings. Invalid budgets fail before scheduling or spawning.
 

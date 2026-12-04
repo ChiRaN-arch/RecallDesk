@@ -10,6 +10,8 @@
 - M4.B: independent extraction contracts, synthetic parsers, bounded IPC, subprocess lifecycle and job scheduling; personal extraction and content indexing remain deferred.
 - M4.C: real synthetic-only plain-text/source-code decoding and source locations; personal extraction remains deferred.
 - M4.D: synthetic-only lopdf PDF text extraction and page locations; OCR, personal extraction and persistence remain deferred.
+- M4.E.1: synthetic-only shared Office ZIP32/XML security foundation, DOCX/XLSX/PPTX identification and bounded internal relationship graphs; full format parsers, binary media, personal extraction and persistence remain deferred. See [Office foundation](OFFICE_EXTRACTION.md).
+- M4.E.2: future synthetic DOCX adapter over the shared bounded foundation; requires a separate milestone request and format-specific security review.
 - V0.1: discovery, metadata, filename and full-text search.
 - V0.2: local embeddings and hybrid retrieval.
 - V0.3: desktop UI, previews, shortcuts and background indexing.

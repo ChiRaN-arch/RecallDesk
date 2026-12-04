@@ -1,6 +1,7 @@
 pub mod contracts;
 pub mod ipc;
 pub mod job;
+mod office;
 pub mod pdf;
 pub mod registry;
 pub mod text;

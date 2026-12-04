@@ -2,6 +2,8 @@
 
 ## 0.1.0-dev
 
+- Add M4.E.1 secure Office package/XML foundation: bounded ZIP32/UTF-8 validation, structural DOCX/XLSX/PPTX identification, internal relationship graph checks and synthetic contained-worker budget tests. Office text extraction, binary media, personal extraction and persistence remain disabled.
+
 - Add M4.D PDF extraction: lopdf digital text, page metadata, PDF object/stream budgets, encrypted-document handling and synthetic worker fixtures.
 
 - Add M4.C plain-text and source-code extraction with bounded UTF-8/UTF-16 decoding, binary detection, line locations and segment/resource limits.

@@ -53,3 +53,9 @@ Preserve original line and accurate byte locations. Reuse M4.B IPC, worker valid
 Use lopdf 0.48.0 as the Rust-native digital-text PDF adapter. It provides bounded stream loading and page text extraction without a Pdfium runtime. Strict signature/loading checks, PDF object/stream budgets and page-level locations remain synthetic-only controls.
 
 Do not add OCR, PDF rendering, JavaScript execution or password cracking. Production activation remains blocked on a complete parser dependency, filesystem/network isolation and persistence review.
+
+## M4.E.1 Office package foundation
+
+Use exactly pinned MIT-licensed zip 9.9.0 with defaults disabled and only Deflate support, plus quick-xml 0.42.0 with defaults disabled. Defer calamine 0.39.0: its spreadsheet/compound-file/encoding layers exceed the shared package scope. Preflight ZIP32 directory structure before library allocation and count actual chunked decompression, including repeated reads. Use borrowed XML events with lexical token preflight, bounded namespace/attribute retention and no DTD, custom entity, XInclude or resource resolution.
+
+Identify transitional DOCX/XLSX/PPTX using package content types, root relationships and expanded main-root names. Reject macros, external relationships and all binary parts under this initial conservative policy. Keep graph metadata internal for future adapters, detect cycles and enforce aggregate relationship count/longest-path limits. Reuse IPC 2 and the Windows-contained worker through a controlled synthetic fixture without registering an Office extractor. See [versions, license obligations, budgets and limitations](OFFICE_EXTRACTION.md).

@@ -21,3 +21,5 @@ M4.B adds `recalldesk-extractor`, an independent synthetic extraction architectu
 M4.C adds trusted plain-text and source-code parsers to that registry. They decode supported encodings, preserve line/source locations and return structured binary, malformed-encoding and resource-limit outcomes. They do not execute source or alter the UI.
 
 M4.D adds a trusted synthetic-only PDF parser adapter using lopdf. It produces page-level segments and bounded extraction outcomes without OCR, rendering or persistence.
+
+M4.E.1 adds an internal shared Office ZIP/XML foundation: bounded in-memory ZIP32 reads, UTF-8 XML events, package identification and contained internal relationship resolution. Only a native synthetic worker fixture invokes identification; no Office parser is registered. See [Office limits, policies and future adapter interfaces](OFFICE_EXTRACTION.md).
