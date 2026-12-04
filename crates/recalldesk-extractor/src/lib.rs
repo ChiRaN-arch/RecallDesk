@@ -1,0 +1,19 @@
+pub mod contracts;
+pub mod ipc;
+pub mod job;
+pub mod registry;
+pub mod worker;
+
+pub use contracts::{
+    AuthorizedSourceIdentity, Cancellation, DocumentFormat, ExtractionFailure, ExtractionRequest,
+    ExtractionResult, ExtractionState, ExtractionStatistics, ExtractionWarning,
+    ExtractionWarningKind, JobId, ParserCapabilities, SegmentKind, SourceLocation, TextSegment,
+};
+pub use ipc::{IpcEnvelope, IpcError, IpcMessage, PROTOCOL_VERSION};
+pub use job::{JobManager, JobRecord, JobStatus};
+pub use recalldesk_database::ResourceBudget;
+pub use registry::{Parser, ParserRegistry, SyntheticEchoParser};
+pub use worker::{SpawnedWorker, SyntheticWorkerMode};
+
+#[cfg(windows)]
+mod windows_job;

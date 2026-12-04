@@ -1,0 +1,17 @@
+[package]
+name = "recalldesk-extractor"
+version = "0.1.0-dev"
+edition = "2024"
+license = "Apache-2.0"
+description = "Independent synthetic extraction architecture for RecallDesk"
+
+[dependencies]
+recalldesk-database = { path = "../recalldesk-database" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_IO"] }

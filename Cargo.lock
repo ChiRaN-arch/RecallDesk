@@ -2458,6 +2458,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "recalldesk-extractor"
+version = "0.1.0-dev"
+dependencies = [
+ "recalldesk-database",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "recalldesk-indexer"
 version = "0.1.0-dev"
 dependencies = [

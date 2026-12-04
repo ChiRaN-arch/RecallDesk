@@ -1,0 +1,127 @@
+use recalldesk_extractor::{
+    Cancellation, ExtractionState, IpcMessage, Parser, ResourceBudget, SyntheticEchoParser, ipc,
+    worker::run_synthetic_worker,
+};
+use std::{
+    io::{self, Write},
+    time::Duration,
+};
+fn main() {
+    let args: Vec<_> = std::env::args().collect();
+    if args.get(1).map(String::as_str) != Some("--recalldesk-extractor-worker") {
+        std::process::exit(2);
+    }
+    let mut budget = ResourceBudget::default();
+    for pair in args.windows(2) {
+        match pair[0].as_str() {
+            "--request-limit" => budget.limits.max_ipc_request_bytes = pair[1].parse().unwrap_or(0),
+            "--response-limit" => {
+                budget.limits.max_ipc_response_bytes = pair[1].parse().unwrap_or(0)
+            }
+            "--input-limit" => budget.limits.max_input_bytes = pair[1].parse().unwrap_or(0),
+            "--output-limit" => budget.limits.max_output_text_bytes = pair[1].parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+    if budget.validate().is_err() {
+        std::process::exit(2);
+    }
+    if args.get(2).map(String::as_str) == Some("--synthetic-fixture") {
+        if fixture(args.get(3).map(String::as_str).unwrap_or(""), &budget).is_err() {
+            std::process::exit(3);
+        }
+        return;
+    }
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    if run_synthetic_worker(stdin.lock(), stdout.lock(), &budget).is_err() {
+        std::process::exit(3);
+    }
+}
+// Explicit fault injection for native synthetic subprocess regressions only.
+fn fixture(mode: &str, budget: &ResourceBudget) -> Result<(), ()> {
+    if mode == "never-read" {
+        std::thread::sleep(Duration::from_secs(60));
+        return Ok(());
+    }
+    let frame = ipc::read_frame(&mut io::stdin().lock(), budget.limits.max_ipc_request_bytes)
+        .map_err(|_| ())?;
+    let IpcMessage::Request(request) =
+        ipc::decode_message(&frame, budget.limits.max_ipc_request_bytes).map_err(|_| ())?
+    else {
+        return Err(());
+    };
+    let mut result = SyntheticEchoParser.extract(&request, budget, &Cancellation::default());
+    let mut stdout = io::stdout().lock();
+    match mode {
+        "incomplete" | "truncated" => {
+            stdout.write_all(&100u32.to_le_bytes()).map_err(|_| ())?;
+            stdout
+                .write_all(&ipc::PROTOCOL_VERSION.to_le_bytes())
+                .map_err(|_| ())?;
+            stdout.write_all(b"{").map_err(|_| ())?;
+            stdout.flush().map_err(|_| ())?;
+            if mode == "incomplete" {
+                std::thread::sleep(Duration::from_secs(60));
+            }
+            return Ok(());
+        }
+        "oversized" | "invalid-version" => {
+            let length = if mode == "oversized" { u32::MAX } else { 1 };
+            let version = if mode == "invalid-version" {
+                99u32
+            } else {
+                ipc::PROTOCOL_VERSION
+            };
+            stdout.write_all(&length.to_le_bytes()).map_err(|_| ())?;
+            stdout.write_all(&version.to_le_bytes()).map_err(|_| ())?;
+            stdout.flush().map_err(|_| ())?;
+            std::thread::sleep(Duration::from_secs(60));
+            return Ok(());
+        }
+        "wrong-id" => result.job_id.0 += 1,
+        "bad-stats" => result.statistics.output_text_bytes += 1,
+        "bad-state" => result.state = ExtractionState::Running,
+        "large-text" => {
+            result.segments[0].text = "x".repeat(2048);
+            result.statistics.output_text_bytes = 2048;
+        }
+        "stderr" => {
+            io::stderr()
+                .write_all(&vec![b'x'; 128 * 1024])
+                .map_err(|_| ())?;
+        }
+        "child-attempt" => {
+            // Job active-process limit must reject this second synthetic process.
+            let child = std::process::Command::new(std::env::current_exe().map_err(|_| ())?)
+                .arg("--recalldesk-extractor-worker")
+                .arg("--synthetic-fixture")
+                .arg("never-read")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            match child {
+                Err(_) => {}
+                Ok(mut child) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(());
+                }
+            }
+        }
+        "hold-open" => {}
+        _ => return Err(()),
+    }
+    let frame = ipc::encode_message(
+        &IpcMessage::Result(result),
+        budget.limits.max_ipc_response_bytes,
+    )
+    .map_err(|_| ())?;
+    stdout.write_all(&frame).map_err(|_| ())?;
+    stdout.flush().map_err(|_| ())?;
+    if mode == "hold-open" {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+    Ok(())
+}

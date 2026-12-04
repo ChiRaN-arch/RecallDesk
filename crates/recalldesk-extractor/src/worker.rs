@@ -1,0 +1,492 @@
+use crate::registry::Parser;
+use crate::{
+    ExtractionFailure, ExtractionRequest, ExtractionResult, ExtractionState, ExtractionStatistics,
+    ExtractionWarning, ExtractionWarningKind, IpcError, IpcMessage, SyntheticEchoParser,
+};
+use recalldesk_database::ResourceBudget;
+use std::{
+    io::{Read, Write},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::mpsc,
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, Clone, Copy)]
+pub enum SyntheticWorkerMode {
+    Normal,
+    Crash,
+    Timeout,
+    Partial,
+}
+
+pub(crate) fn validate_executable(path: &std::path::Path) -> Result<(), IpcError> {
+    let expected = if cfg!(windows) {
+        "recalldesk-extractor-worker.exe"
+    } else {
+        "recalldesk-extractor-worker"
+    };
+    if !path.is_absolute() || path.file_name().and_then(|name| name.to_str()) != Some(expected) {
+        return Err(IpcError::Io);
+    }
+    let metadata = std::fs::symlink_metadata(path).map_err(|_| IpcError::Io)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(IpcError::Io);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err(IpcError::Io);
+        }
+    }
+    Ok(())
+}
+
+fn kill_failed_spawn(child: &mut Child) {
+    let _ = child.kill();
+    let until = Instant::now() + Duration::from_millis(250);
+    while child.try_wait().ok().flatten().is_none() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+pub struct SpawnedWorker {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: Option<ChildStdout>,
+    #[cfg(windows)]
+    job: crate::windows_job::WorkerJob,
+    io_threads: Vec<JoinHandle<()>>,
+}
+impl SpawnedWorker {
+    pub fn spawn(executable: &std::path::Path) -> Result<Self, IpcError> {
+        Self::spawn_with_budget(executable, &ResourceBudget::default())
+    }
+    pub fn spawn_with_budget(
+        executable: &std::path::Path,
+        budget: &ResourceBudget,
+    ) -> Result<Self, IpcError> {
+        Self::spawn_mode(executable, budget, None)
+    }
+    /// Internal synthetic harness only. No frontend or document controls this mode.
+    #[doc(hidden)]
+    pub fn spawn_synthetic_fixture(
+        executable: &std::path::Path,
+        budget: &ResourceBudget,
+        mode: &str,
+    ) -> Result<Self, IpcError> {
+        if ![
+            "never-read",
+            "incomplete",
+            "oversized",
+            "wrong-id",
+            "bad-stats",
+            "bad-state",
+            "large-text",
+            "hold-open",
+            "stderr",
+            "truncated",
+            "invalid-version",
+            "child-attempt",
+        ]
+        .contains(&mode)
+        {
+            return Err(IpcError::UnexpectedMessage);
+        }
+        Self::spawn_mode(executable, budget, Some(mode))
+    }
+    fn spawn_mode(
+        executable: &std::path::Path,
+        budget: &ResourceBudget,
+        mode: Option<&str>,
+    ) -> Result<Self, IpcError> {
+        budget.validate().map_err(|_| IpcError::OversizedMessage)?;
+        validate_executable(executable)?;
+        #[cfg(windows)]
+        let job = crate::windows_job::WorkerJob::new(budget.limits.max_worker_memory_bytes)?;
+        let mut command = Command::new(executable);
+        command
+            .arg("--recalldesk-extractor-worker")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000); // CREATE_NO_WINDOW; no breakaway flags.
+        }
+        if let Some(mode) = mode {
+            command.arg("--synthetic-fixture").arg(mode);
+        }
+        command.args([
+            "--request-limit",
+            &budget.limits.max_ipc_request_bytes.to_string(),
+            "--response-limit",
+            &budget.limits.max_ipc_response_bytes.to_string(),
+            "--input-limit",
+            &budget.limits.max_input_bytes.to_string(),
+            "--output-limit",
+            &budget.limits.max_output_text_bytes.to_string(),
+        ]);
+        let mut child = command.spawn().map_err(|_| IpcError::Io)?;
+        // Trusted worker startup only waits for stdin. No request bytes are sent
+        // until assignment succeeds. Never retry without containment or break away.
+        #[cfg(windows)]
+        if job.assign(&child).is_err() {
+            kill_failed_spawn(&mut child);
+            return Err(IpcError::Io);
+        }
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take();
+        if stdin.is_none() || stdout.is_none() {
+            kill_failed_spawn(&mut child);
+            return Err(IpcError::Io);
+        }
+        Ok(Self {
+            child,
+            stdin,
+            stdout,
+            #[cfg(windows)]
+            job,
+            io_threads: Vec::new(),
+        })
+    }
+    pub fn send_request(
+        &mut self,
+        request: &ExtractionRequest,
+        budget: &ResourceBudget,
+        cancellation: &crate::Cancellation,
+        deadline: Duration,
+    ) -> Result<ExtractionResult, ExtractionFailure> {
+        let started = Instant::now();
+        let result = self.exchange(
+            request,
+            budget,
+            cancellation,
+            deadline.min(budget.limits.parsing_duration),
+            started,
+        );
+        // One worker per request; terminate even after a valid response. Never
+        // wait for EOF or a cooperative worker exit.
+        if !self.shutdown() {
+            return Err(ExtractionFailure::WorkerCleanupFailed);
+        }
+        result
+    }
+    fn exchange(
+        &mut self,
+        request: &ExtractionRequest,
+        budget: &ResourceBudget,
+        cancellation: &crate::Cancellation,
+        deadline: Duration,
+        started: Instant,
+    ) -> Result<ExtractionResult, ExtractionFailure> {
+        budget
+            .reject_input_size(request.bytes.len() as u64)
+            .map_err(|_| ExtractionFailure::ResourceLimitExceeded)?;
+        if cancellation.is_cancelled() {
+            return Err(ExtractionFailure::Cancelled);
+        }
+        let frame = crate::ipc::encode_request(request, budget.limits.max_ipc_request_bytes)
+            .map_err(|_| ExtractionFailure::ResourceLimitExceeded)?;
+        if started.elapsed() >= deadline {
+            return Err(ExtractionFailure::TimedOut);
+        }
+        let mut stdin = self.stdin.take().ok_or(ExtractionFailure::WorkerExited)?;
+        let mut stdout = self.stdout.take().ok_or(ExtractionFailure::WorkerExited)?;
+        let max_response = budget.limits.max_ipc_response_bytes;
+        let max_request = budget.limits.max_ipc_request_bytes;
+        let (tx, rx) = mpsc::sync_channel(1);
+        // Both operations occur off the supervisor thread. A worker which does
+        // not read stdin cannot stall the parent's cancellation/deadline loop.
+        let writer = std::thread::Builder::new()
+            .name("extractor-stdin".into())
+            .spawn(move || {
+                let _ = crate::ipc::write_frame(&mut stdin, &frame, max_request);
+            })
+            .map_err(|_| ExtractionFailure::WorkerExited)?;
+        self.io_threads.push(writer);
+        let reader = std::thread::Builder::new()
+            .name("extractor-stdout".into())
+            .spawn(move || {
+                let result = crate::ipc::read_frame(&mut stdout, max_response);
+                let _ = tx.send(result);
+            })
+            .map_err(|_| ExtractionFailure::WorkerExited)?;
+        self.io_threads.push(reader);
+        loop {
+            if cancellation.is_cancelled() {
+                return Err(ExtractionFailure::Cancelled);
+            }
+            if started.elapsed() >= deadline {
+                return Err(ExtractionFailure::TimedOut);
+            }
+            match rx.recv_timeout(
+                Duration::from_millis(5).min(deadline.saturating_sub(started.elapsed())),
+            ) {
+                Ok(Ok(frame)) => {
+                    let message =
+                        crate::ipc::decode_message(&frame, max_response).map_err(|error| {
+                            match error {
+                                IpcError::OversizedMessage => {
+                                    ExtractionFailure::ResourceLimitExceeded
+                                }
+                                IpcError::MalformedMessage | IpcError::Io => {
+                                    ExtractionFailure::IpcMalformed
+                                }
+                                _ => ExtractionFailure::IpcProtocol,
+                            }
+                        })?;
+                    let IpcMessage::Result(mut result) = message else {
+                        return Err(ExtractionFailure::IpcProtocol);
+                    };
+                    validate_result(request, &result, budget)?;
+                    if matches!(result.failure, Some(ExtractionFailure::ParserFailed(_))) {
+                        result.failure = Some(ExtractionFailure::ParserFailed(
+                            "worker parser failure".into(),
+                        ));
+                    }
+                    if cancellation.is_cancelled() {
+                        return Err(ExtractionFailure::Cancelled);
+                    }
+                    if started.elapsed() >= deadline {
+                        return Err(ExtractionFailure::TimedOut);
+                    }
+                    return Ok(result);
+                }
+                Ok(Err(IpcError::OversizedMessage)) => {
+                    return Err(ExtractionFailure::ResourceLimitExceeded);
+                }
+                Ok(Err(IpcError::InvalidProtocolVersion | IpcError::UnexpectedMessage)) => {
+                    return Err(ExtractionFailure::IpcProtocol);
+                }
+                Ok(Err(IpcError::MalformedMessage)) => return Err(ExtractionFailure::IpcMalformed),
+                Ok(Err(IpcError::Io)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    // Pipe EOF can race process exit. Give the already-exiting
+                    // worker a small bounded interval to publish its exit status.
+                    let until = Instant::now() + Duration::from_millis(20);
+                    loop {
+                        if let Some(status) = self.try_wait() {
+                            return Err(if status.success() {
+                                ExtractionFailure::WorkerExited
+                            } else {
+                                ExtractionFailure::WorkerCrashed
+                            });
+                        }
+                        if Instant::now() >= until {
+                            return Err(ExtractionFailure::IpcMalformed);
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+    pub fn process_id(&self) -> u32 {
+        self.child.id()
+    }
+    pub fn cancel(&mut self) {
+        let _ = self.shutdown();
+    }
+    pub fn try_wait(&mut self) -> Option<std::process::ExitStatus> {
+        self.child.try_wait().ok().flatten()
+    }
+    pub fn shutdown(&mut self) -> bool {
+        #[cfg(windows)]
+        self.job.terminate();
+        let _ = self.child.kill();
+        drop(self.stdin.take());
+        drop(self.stdout.take());
+        // No unbounded wait/join: ordinary killed workers are reaped, while OS
+        // failure to terminate remains a reported operational limitation.
+        let until = Instant::now() + Duration::from_millis(250);
+        loop {
+            #[cfg(windows)]
+            {
+                use std::os::windows::io::AsRawHandle;
+                for handle in &self.io_threads {
+                    if !handle.is_finished() {
+                        // SAFETY: JoinHandle owns a live thread handle; cancellation
+                        // never destroys it. Repeat to cover gaps between I/O calls.
+                        unsafe {
+                            windows_sys::Win32::System::IO::CancelSynchronousIo(
+                                handle.as_raw_handle(),
+                            );
+                        }
+                    }
+                }
+            }
+            let mut index = 0;
+            while index < self.io_threads.len() {
+                if self.io_threads[index].is_finished() {
+                    let _ = self.io_threads.swap_remove(index).join();
+                } else {
+                    index += 1;
+                }
+            }
+            if self.child.try_wait().ok().flatten().is_some() && self.io_threads.is_empty() {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+impl Drop for SpawnedWorker {
+    fn drop(&mut self) {
+        let _ = self.shutdown();
+    }
+}
+
+pub(crate) fn validate_result(
+    request: &ExtractionRequest,
+    result: &ExtractionResult,
+    budget: &ResourceBudget,
+) -> Result<(), ExtractionFailure> {
+    if result.job_id != request.job_id {
+        return Err(ExtractionFailure::IpcProtocol);
+    }
+    let expected_failure = match result.state {
+        ExtractionState::Queued | ExtractionState::Running => {
+            return Err(ExtractionFailure::IpcProtocol);
+        }
+        ExtractionState::Completed | ExtractionState::Partial => None,
+        ExtractionState::Unsupported => Some(ExtractionFailure::UnsupportedFormat),
+        ExtractionState::Encrypted => Some(ExtractionFailure::EncryptedDocument),
+        ExtractionState::Cancelled => Some(ExtractionFailure::Cancelled),
+        ExtractionState::TimedOut => Some(ExtractionFailure::TimedOut),
+        ExtractionState::ResourceLimitExceeded => Some(ExtractionFailure::ResourceLimitExceeded),
+        ExtractionState::SourceChanged => Some(ExtractionFailure::SourceChanged),
+        ExtractionState::ParserFailed => {
+            if !matches!(
+                result.failure,
+                Some(
+                    ExtractionFailure::ParserFailed(_)
+                        | ExtractionFailure::IpcProtocol
+                        | ExtractionFailure::IpcMalformed
+                        | ExtractionFailure::WorkerCrashed
+                        | ExtractionFailure::WorkerExited
+                        | ExtractionFailure::WorkerCleanupFailed
+                )
+            ) {
+                return Err(ExtractionFailure::IpcProtocol);
+            }
+            result.failure.clone()
+        }
+    };
+    if result.failure != expected_failure {
+        return Err(ExtractionFailure::IpcProtocol);
+    }
+    if result.segments.len() > 4096 || result.warnings.len() > 64 {
+        return Err(ExtractionFailure::ResourceLimitExceeded);
+    }
+    let output = result
+        .segments
+        .iter()
+        .try_fold(0u64, |sum, segment| {
+            sum.checked_add(segment.text.len() as u64)
+        })
+        .ok_or(ExtractionFailure::ResourceLimitExceeded)?;
+    if output > budget.limits.max_output_text_bytes {
+        return Err(ExtractionFailure::ResourceLimitExceeded);
+    }
+    if result.statistics.output_text_bytes != output
+        || result.statistics.segment_count as usize != result.segments.len()
+        || (result.statistics.input_bytes != request.bytes.len() as u64
+            && !(result.failure.is_some() && result.statistics.input_bytes == 0))
+    {
+        return Err(ExtractionFailure::IpcProtocol);
+    }
+    if result.failure.is_some() && !result.segments.is_empty() {
+        return Err(ExtractionFailure::IpcProtocol);
+    }
+    crate::ipc::encode_result(result, budget.limits.max_ipc_response_bytes)
+        .map_err(|_| ExtractionFailure::ResourceLimitExceeded)?;
+    Ok(())
+}
+
+pub fn run_synthetic_worker<R: Read, W: Write>(
+    mut input: R,
+    mut output: W,
+    budget: &ResourceBudget,
+) -> Result<(), IpcError> {
+    loop {
+        let mut first = [0u8; 1];
+        match input.read(&mut first) {
+            Ok(0) => return Ok(()),
+            Ok(_) => {}
+            Err(_) => return Err(IpcError::Io),
+        }
+        let mut framed_input = std::io::Cursor::new(first).chain(&mut input);
+        let frame =
+            match crate::ipc::read_frame(&mut framed_input, budget.limits.max_ipc_request_bytes) {
+                Ok(frame) => frame,
+                Err(IpcError::Io) => return Err(IpcError::MalformedMessage),
+                Err(error) => return Err(error),
+            };
+        let message = crate::ipc::decode_message(&frame, budget.limits.max_ipc_request_bytes)?;
+        let request = match message {
+            IpcMessage::Request(request) => request,
+            IpcMessage::Result(_) => return Err(IpcError::UnexpectedMessage),
+        };
+        let data = String::from_utf8_lossy(&request.bytes).into_owned();
+        let result = if data.contains("crash") {
+            std::process::exit(9);
+        } else if data.contains("timeout") {
+            std::thread::sleep(Duration::from_secs(5));
+            synthetic_result(request, budget)
+        } else if data.contains("encrypted") {
+            ExtractionResult {
+                job_id: request.job_id,
+                state: ExtractionState::Encrypted,
+                segments: Vec::new(),
+                warnings: Vec::new(),
+                statistics: ExtractionStatistics {
+                    input_bytes: request.bytes.len() as u64,
+                    output_text_bytes: 0,
+                    segment_count: 0,
+                    elapsed_ms: 0,
+                },
+                failure: Some(ExtractionFailure::EncryptedDocument),
+            }
+        } else if data.contains("unsupported") {
+            ExtractionResult {
+                job_id: request.job_id,
+                state: ExtractionState::Unsupported,
+                segments: Vec::new(),
+                warnings: Vec::new(),
+                statistics: ExtractionStatistics {
+                    input_bytes: request.bytes.len() as u64,
+                    output_text_bytes: 0,
+                    segment_count: 0,
+                    elapsed_ms: 0,
+                },
+                failure: Some(ExtractionFailure::UnsupportedFormat),
+            }
+        } else if data.contains("partial") {
+            let mut result = synthetic_result(request, budget);
+            result.state = ExtractionState::Partial;
+            result.warnings.push(ExtractionWarning {
+                kind: ExtractionWarningKind::Truncated,
+                message: "synthetic partial result".into(),
+            });
+            result
+        } else {
+            synthetic_result(request, budget)
+        };
+        let frame = crate::ipc::encode_message(
+            &IpcMessage::Result(result),
+            budget.limits.max_ipc_response_bytes,
+        )?;
+        crate::ipc::write_frame(&mut output, &frame, budget.limits.max_ipc_response_bytes)?;
+    }
+}
+
+fn synthetic_result(request: ExtractionRequest, budget: &ResourceBudget) -> ExtractionResult {
+    let cancellation = crate::Cancellation::default();
+    SyntheticEchoParser.extract(&request, budget, &cancellation)
+}

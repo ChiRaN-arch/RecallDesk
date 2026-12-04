@@ -2,6 +2,10 @@
 
 ## 0.1.0-dev
 
+- Harden M4.B blocked-IPC cancellation/deadlines, bounded result retention and consuming retrieval, response validation, panic/ID handling and Windows Job Object resource containment with synthetic subprocess regressions.
+
+- Add M4.B extraction architecture: independent extractor crate, typed content/contracts, deterministic synthetic parser registry, bounded versioned IPC, synthetic subprocess lifecycle and bounded job/cancellation scheduling.
+
 - Add M4.A extraction security foundation: reusable managed-storage provisioning, Windows protected-DACL/Unix private-mode verification, authorized read-only file identity checks, resource budgets and extraction threat documentation.
 
 - Connect real discovery, SQLite metadata and filename search to a controlled Windows desktop prototype with native folder selection and explicit scans.

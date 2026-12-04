@@ -7,7 +7,7 @@
 - Milestone 3: independent bounded filename and metadata search, with authorization-filtered historical results; no desktop search UI or automatic production indexing.
 - Milestone 3.1: controlled functional desktop search prototype, native folder selection, explicit manual scanning, session-only metadata, isolated synthetic demo, bounded search, metadata details and prototype settings. Permanent production persistence and automatic indexing remain deferred.
 - M4.A: managed-storage security foundation, extraction threat model, resource-budget contract and authorized read-only file-reading foundation. Personal persistence and document extraction remain disabled.
-- M4.B: local document extraction engines and explicit opt-in content indexing only after storage, parser isolation and privacy approvals.
+- M4.B: independent extraction contracts, synthetic parsers, bounded IPC, subprocess lifecycle and job scheduling; personal extraction and content indexing remain deferred.
 - V0.1: discovery, metadata, filename and full-text search.
 - V0.2: local embeddings and hybrid retrieval.
 - V0.3: desktop UI, previews, shortcuts and background indexing.

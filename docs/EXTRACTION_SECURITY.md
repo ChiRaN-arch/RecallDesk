@@ -19,24 +19,24 @@ These checks are best-effort and are not a hostile-filesystem or same-user malwa
 
 ## Threat classification
 
-| Severity | Threat                                            | Mitigation or status                                                                                         |
-| -------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| Critical | Malicious documents crash or exploit a parser     | Planned parser-worker process, OS sandbox and crash isolation; no parser exists in M4.A                      |
-| Critical | Memory exhaustion or decompression bombs          | Enforce input/decompressed/output budgets and compression ratios; planned worker hard limits                 |
-| Critical | Unauthorized extracted-content disclosure         | No production extraction UI/API and no persistent content; future access checks and private storage required |
-| High     | Infinite or expensive parsing                     | Cooperative cancellation and duration budgets; future hard process timeout                                   |
-| High     | Archive entries, nesting or oversized documents   | Archive/page/entry/depth limits planned in extractor contract                                                |
-| High     | Executable objects or macros                      | Reject or disable embedded executable/macro behavior; never execute document content                         |
-| High     | External references or network access             | Future parsers must disable networking and external-resource resolution                                      |
-| High     | Password-protected documents                      | Fail closed or explicitly unsupported; never prompt for credentials automatically                            |
-| High     | File replacement or modification                  | Revalidate metadata around read; TOCTOU remains possible                                                     |
-| High     | Symbolic links and reparse points                 | Reject before and around reads; handle replacement races remain                                              |
-| High     | Hardlink aliases                                  | Native path plus metadata checks where supported; no complete hardlink identity proof                        |
-| High     | Offline cloud placeholders                        | Reject offline/reparse attributes where Windows exposes them                                                 |
-| High     | Content in logs, caches or crash dumps            | Future content must be omitted from normal logs/errors; separate dump and paging controls are OS-dependent   |
-| Medium   | Access-controlled storage mistaken for encryption | Storage remains unencrypted metadata/content unless separate encryption is approved                          |
-| Medium   | Database and temporary leakage                    | Private directory, SQLite sidecar handling and memory/temp controls; no permanent content yet                |
-| Medium   | Files changing during extraction                  | Detect pre/post reads; future extraction can retain a bounded snapshot only through a separate secure design |
+| Severity | Threat                                            | Mitigation or status                                                                                               |
+| -------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Critical | Malicious documents crash or exploit a parser     | M4.B synthetic worker crash/resource containment; real parser filesystem/network sandbox planned                   |
+| Critical | Memory exhaustion or decompression bombs          | Input/output and Windows worker commit limits implemented for synthetic jobs; decompression/ratio controls planned |
+| Critical | Unauthorized extracted-content disclosure         | No production extraction UI/API and no persistent content; future access checks and private storage required       |
+| High     | Infinite or expensive parsing                     | In-process cooperative budgets; M4.B subprocess deadline monitoring and termination implemented                    |
+| High     | Archive entries, nesting or oversized documents   | Archive/page/entry/depth limits planned in extractor contract                                                      |
+| High     | Executable objects or macros                      | Reject or disable embedded executable/macro behavior; never execute document content                               |
+| High     | External references or network access             | Future parsers must disable networking and external-resource resolution                                            |
+| High     | Password-protected documents                      | Fail closed or explicitly unsupported; never prompt for credentials automatically                                  |
+| High     | File replacement or modification                  | Revalidate metadata around read; TOCTOU remains possible                                                           |
+| High     | Symbolic links and reparse points                 | Reject before and around reads; handle replacement races remain                                                    |
+| High     | Hardlink aliases                                  | Native path plus metadata checks where supported; no complete hardlink identity proof                              |
+| High     | Offline cloud placeholders                        | Reject offline/reparse attributes where Windows exposes them                                                       |
+| High     | Content in logs, caches or crash dumps            | Future content must be omitted from normal logs/errors; separate dump and paging controls are OS-dependent         |
+| Medium   | Access-controlled storage mistaken for encryption | Storage remains unencrypted metadata/content unless separate encryption is approved                                |
+| Medium   | Database and temporary leakage                    | Private directory, SQLite sidecar handling and memory/temp controls; no permanent content yet                      |
+| Medium   | Files changing during extraction                  | Detect pre/post reads; future extraction can retain a bounded snapshot only through a separate secure design       |
 
 ## M4.B architecture proposal
 
@@ -50,3 +50,5 @@ Future content extraction should use:
 6. Explicit user opt-in, format/folder exclusions and in-memory text until persistent storage approval.
 
 Cooperative cancellation is not an enforceable timeout. A process cannot be guaranteed to interrupt an unsafe in-process parser. Hard isolation requires a worker process and OS limits.
+
+M4.B implements a bounded synthetic subprocess and parent-controlled queue. The targeted engineering review adds Windows Job Objects for kill-on-close, committed-memory and one-process limits, with assignment required before request delivery. This is resource containment, not filesystem/network sandboxing. Independent parent response validation, bounded serialization, result consumption and cancellation/deadline monitoring cover the IPC prototype. Real personal source integration and document persistence remain disabled. The worker still has its normal account's filesystem/network privileges; the absence of a network feature is not OS-enforced network denial. See [engine limits and residual risks](EXTRACTION_ENGINE.md).

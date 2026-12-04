@@ -13,6 +13,10 @@ pub struct ResourceBudgetLimits {
     pub parsing_duration: Duration,
     pub max_concurrent_jobs: u16,
     pub max_queued_jobs: u16,
+    pub max_retained_results: u16,
+    pub max_worker_memory_bytes: u64,
+    pub max_ipc_request_bytes: u32,
+    pub max_ipc_response_bytes: u32,
 }
 
 impl Default for ResourceBudgetLimits {
@@ -28,6 +32,10 @@ impl Default for ResourceBudgetLimits {
             parsing_duration: Duration::from_secs(30),
             max_concurrent_jobs: 2,
             max_queued_jobs: 16,
+            max_retained_results: 32,
+            max_worker_memory_bytes: 256 * 1024 * 1024,
+            max_ipc_request_bytes: 4 * 1024 * 1024,
+            max_ipc_response_bytes: 32 * 1024 * 1024,
         }
     }
 }
@@ -69,6 +77,18 @@ impl ResourceBudget {
         }
         if !(1..=64).contains(&l.max_queued_jobs) {
             return Err(Error::InvalidInput("invalid maximum queued jobs"));
+        }
+        if !(1..=128).contains(&l.max_retained_results) {
+            return Err(Error::InvalidInput("invalid retained result limit"));
+        }
+        if !(32 * 1024 * 1024..=1024 * 1024 * 1024).contains(&l.max_worker_memory_bytes) {
+            return Err(Error::InvalidInput("invalid worker memory limit"));
+        }
+        if !(1024..=16 * 1024 * 1024).contains(&l.max_ipc_request_bytes) {
+            return Err(Error::InvalidInput("invalid maximum IPC request bytes"));
+        }
+        if !(1024..=64 * 1024 * 1024).contains(&l.max_ipc_response_bytes) {
+            return Err(Error::InvalidInput("invalid maximum IPC response bytes"));
         }
         Ok(())
     }
