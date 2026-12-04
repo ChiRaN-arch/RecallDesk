@@ -134,13 +134,16 @@ fn every_applicable_archive_and_xml_limit_reaches_actual_worker() {
     }
 }
 #[test]
-fn office_is_not_registered_for_extraction() {
+fn docx_admission_is_registered_without_native_fallback() {
     let result = ParserRegistry::with_document_parsers().extract(
         &request(fixtures::stored(&fixtures::parts("docx")), "synthetic.docx"),
         &ResourceBudget::default(),
         &Cancellation::default(),
     );
-    assert_eq!(result.state, ExtractionState::Unsupported);
+    assert_eq!(
+        result.failure,
+        Some(recalldesk_extractor::ExtractionFailure::WorkerExited)
+    );
 }
 #[test]
 fn invalid_numeric_worker_arguments_fail_before_reading() {

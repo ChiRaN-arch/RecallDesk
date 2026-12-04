@@ -51,7 +51,10 @@ fn kill_failed_spawn(child: &mut Child) {
     }
 }
 
+mod docx_validation;
+
 pub struct SpawnedWorker {
+    office_probe: bool,
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: Option<ChildStdout>,
@@ -179,6 +182,7 @@ impl SpawnedWorker {
             return Err(IpcError::Io);
         }
         Ok(Self {
+            office_probe: mode == Some("office-package"),
             child,
             stdin,
             stdout,
@@ -276,7 +280,7 @@ impl SpawnedWorker {
                     let IpcMessage::Result(mut result) = message else {
                         return Err(ExtractionFailure::IpcProtocol);
                     };
-                    validate_result(request, &result, budget)?;
+                    validate_result_inner(request, &result, budget, self.office_probe)?;
                     if matches!(result.failure, Some(ExtractionFailure::ParserFailed(_))) {
                         result.failure = Some(ExtractionFailure::ParserFailed(
                             "worker parser failure".into(),
@@ -377,11 +381,37 @@ impl Drop for SpawnedWorker {
     }
 }
 
+fn is_docx_request(request: &ExtractionRequest) -> bool {
+    request.format_hint == crate::DocumentFormat::Office
+        || (request.format_hint == crate::DocumentFormat::Unknown
+            && request.bytes.starts_with(b"PK\x03\x04"))
+}
+
 pub fn validate_result(
     request: &ExtractionRequest,
     result: &ExtractionResult,
     budget: &ResourceBudget,
 ) -> Result<(), ExtractionFailure> {
+    validate_result_inner(request, result, budget, false)
+}
+
+fn validate_result_inner(
+    request: &ExtractionRequest,
+    result: &ExtractionResult,
+    budget: &ResourceBudget,
+    office_probe: bool,
+) -> Result<(), ExtractionFailure> {
+    if is_docx_request(request) && !office_probe {
+        docx_validation::validate(result, budget)?;
+    } else if result.parser_identity.is_some()
+        || !result.document_parts.is_empty()
+        || result
+            .segments
+            .iter()
+            .any(|s| matches!(s.location, crate::SourceLocation::DocumentPart { .. }))
+    {
+        return Err(ExtractionFailure::IpcProtocol);
+    }
     if result.job_id != request.job_id {
         return Err(ExtractionFailure::IpcProtocol);
     }
@@ -570,7 +600,9 @@ pub fn run_synthetic_worker<R: Read, W: Write>(
             IpcMessage::Result(_) => return Err(IpcError::UnexpectedMessage),
         };
         let data = String::from_utf8_lossy(&request.bytes).into_owned();
-        let result = if data.contains("crash") {
+        let result = if is_docx_request(&request) {
+            crate::office::docx::extract(&request, budget, &crate::Cancellation::default())
+        } else if data.contains("crash") {
             std::process::exit(9);
         } else if data.contains("timeout") {
             std::thread::sleep(Duration::from_secs(5));
@@ -590,6 +622,8 @@ pub fn run_synthetic_worker<R: Read, W: Write>(
                 failure: Some(ExtractionFailure::EncryptedDocument),
                 text_metadata: None,
                 pdf_metadata: None,
+                document_parts: vec![],
+                parser_identity: None,
             }
         } else if data.contains("unsupported") {
             ExtractionResult {
@@ -606,6 +640,8 @@ pub fn run_synthetic_worker<R: Read, W: Write>(
                 failure: Some(ExtractionFailure::UnsupportedFormat),
                 text_metadata: None,
                 pdf_metadata: None,
+                document_parts: vec![],
+                parser_identity: None,
             }
         } else if data.contains("partial") {
             let mut result = synthetic_result(request, budget);
@@ -652,6 +688,17 @@ pub fn probe_synthetic_office_package(
     budget: &ResourceBudget,
 ) -> ExtractionResult {
     crate::office::probe(request, budget, &crate::Cancellation::default())
+}
+
+/// Debug-only native regression harness; never used by registry dispatch.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn probe_synthetic_docx_core(
+    request: &ExtractionRequest,
+    budget: &ResourceBudget,
+    cancellation: &crate::Cancellation,
+) -> ExtractionResult {
+    crate::office::docx::extract(request, budget, cancellation)
 }
 
 fn synthetic_result(request: ExtractionRequest, budget: &ResourceBudget) -> ExtractionResult {

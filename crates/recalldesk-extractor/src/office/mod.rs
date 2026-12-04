@@ -1,4 +1,5 @@
 //! Shared synthetic-only Office foundation. No format parser is registered.
+pub(crate) mod docx;
 mod package;
 mod xml;
 
@@ -46,6 +47,7 @@ pub(crate) struct Identification {
     pub kind: OfficeKind,
     pub main_part: String,
     pub relationships: BTreeMap<String, Vec<Relationship>>,
+    pub content_types: BTreeMap<String, std::sync::Arc<str>>,
 }
 struct Work<'a> {
     budget: &'a ResourceBudget,
@@ -118,6 +120,15 @@ fn content_types(
                         return Err(OfficeError::Xml);
                     }
                     let ct = e.attribute("ContentType").ok_or(OfficeError::Xml)?;
+                    if ct.is_empty()
+                        || !ct.is_ascii()
+                        || ct.bytes().any(|b| b <= 32 || b == 127)
+                        || ct.matches('/').count() != 1
+                        || ct.starts_with('/')
+                        || ct.ends_with('/')
+                    {
+                        return Err(OfficeError::Xml);
+                    }
                     let lower = ct.to_ascii_lowercase();
                     if ["macro", "vba", "activex", "oleobject", "executable"]
                         .iter()
@@ -344,7 +355,26 @@ fn graph_height(
 }
 
 fn identify(bytes: &[u8], work: &mut Work<'_>) -> Result<Identification> {
+    identify_with_xml(bytes, work, |_, _| Ok(()))
+}
+
+// Deliver each validated XML event while the package is inspected. Consumers
+// must retain results only after identification and relationship validation
+// complete; callbacks can run before the main part has been identified.
+fn identify_with_xml(
+    bytes: &[u8],
+    work: &mut Work<'_>,
+    visit: impl FnMut(&str, &Node) -> Result<()>,
+) -> Result<Identification> {
     let mut package = Package::open(bytes, work)?;
+    identify_package_with_xml(&mut package, work, visit)
+}
+
+fn identify_package_with_xml(
+    package: &mut Package<'_>,
+    work: &mut Work<'_>,
+    mut visit: impl FnMut(&str, &Node) -> Result<()>,
+) -> Result<Identification> {
     let types = package.read("[Content_Types].xml", work)?;
     let (defaults, overrides) = content_types(&types, work)?;
     drop(types);
@@ -355,6 +385,9 @@ fn identify(bytes: &[u8], work: &mut Work<'_>) -> Result<Identification> {
     }
     let mut graph = BTreeMap::new();
     let mut roots = BTreeMap::new();
+    let mut part_types = BTreeMap::new();
+    let mut type_pool: BTreeMap<String, std::sync::Arc<str>> = BTreeMap::new();
+    let mut retained_bytes = 0u64;
     let mut total = 0;
     let names: Vec<_> = package.entries.keys().cloned().collect();
     for name in names {
@@ -382,6 +415,23 @@ fn identify(bytes: &[u8], work: &mut Work<'_>) -> Result<Identification> {
                     .and_then(|(_, ext)| defaults.get(&ext.to_ascii_lowercase()))
             })
             .ok_or(OfficeError::Missing)?;
+        add(
+            &mut retained_bytes,
+            name.len() as u64,
+            work.budget.limits.max_decoded_text_bytes,
+        )?;
+        if !type_pool.contains_key(ct) {
+            add(
+                &mut retained_bytes,
+                ct.len() as u64,
+                work.budget.limits.max_decoded_text_bytes,
+            )?;
+            type_pool.insert(ct.clone(), std::sync::Arc::from(ct.as_str()));
+        }
+        part_types.insert(
+            name.clone(),
+            type_pool.get(ct).ok_or(OfficeError::Xml)?.clone(),
+        );
         if name.ends_with(".rels") {
             if ct != "application/vnd.openxmlformats-package.relationships+xml" {
                 return Err(OfficeError::Unsupported);
@@ -410,11 +460,12 @@ fn identify(bytes: &[u8], work: &mut Work<'_>) -> Result<Identification> {
                 return Err(OfficeError::Unsupported);
             }
             xml::parse(&data, work, |node| {
-                if let Node::Start(e) = node
+                if let Node::Start(e) = &node
                     && e.depth == 1
                 {
-                    roots.insert(name.clone(), (e.namespace, e.local));
+                    roots.insert(name.clone(), (e.namespace.clone(), e.local.clone()));
                 }
+                visit(&name, &node)?;
                 Ok(())
             })?;
         }
@@ -456,6 +507,7 @@ fn identify(bytes: &[u8], work: &mut Work<'_>) -> Result<Identification> {
         kind,
         main_part: main.clone(),
         relationships: graph,
+        content_types: part_types,
     })
 }
 
@@ -522,6 +574,8 @@ pub(crate) fn probe(
         failure,
         text_metadata: None,
         pdf_metadata: None,
+        document_parts: vec![],
+        parser_identity: None,
     }
 }
 

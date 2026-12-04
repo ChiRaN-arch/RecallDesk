@@ -34,6 +34,7 @@ impl ParserRegistry {
     pub fn with_document_parsers() -> Self {
         let mut registry = Self::with_text_parsers();
         let _ = registry.register(Box::new(crate::pdf::PdfParser));
+        let _ = registry.register(Box::new(ContainedDocxParser));
         registry
     }
     pub fn register(&mut self, parser: Box<dyn Parser>) -> Result<(), &'static str> {
@@ -107,6 +108,8 @@ impl ParserRegistry {
                 failure: Some(crate::ExtractionFailure::UnsupportedFormat),
                 text_metadata: None,
                 pdf_metadata: None,
+                document_parts: vec![],
+                parser_identity: None,
             },
         }
     }
@@ -143,6 +146,8 @@ impl Parser for SyntheticEchoParser {
                 failure: Some(crate::ExtractionFailure::Cancelled),
                 text_metadata: None,
                 pdf_metadata: None,
+                document_parts: vec![],
+                parser_identity: None,
             };
         }
         if budget
@@ -163,6 +168,8 @@ impl Parser for SyntheticEchoParser {
                 failure: Some(crate::ExtractionFailure::ResourceLimitExceeded),
                 text_metadata: None,
                 pdf_metadata: None,
+                document_parts: vec![],
+                parser_identity: None,
             };
         }
         let text = String::from_utf8_lossy(&request.bytes).into_owned();
@@ -181,6 +188,8 @@ impl Parser for SyntheticEchoParser {
                 failure: Some(crate::ExtractionFailure::ResourceLimitExceeded),
                 text_metadata: None,
                 pdf_metadata: None,
+                document_parts: vec![],
+                parser_identity: None,
             };
         }
         let segment = TextSegment {
@@ -206,6 +215,28 @@ impl Parser for SyntheticEchoParser {
             failure: None,
             text_metadata: None,
             pdf_metadata: None,
+            document_parts: vec![],
+            parser_identity: None,
         }
+    }
+}
+
+/// Admission marker only: DOCX execution requires JobManager's contained worker.
+pub struct ContainedDocxParser;
+impl Parser for ContainedDocxParser {
+    fn capabilities(&self) -> ParserCapabilities {
+        ParserCapabilities {
+            name: "docx-core".into(),
+            version: 1,
+            formats: vec![DocumentFormat::Office],
+        }
+    }
+    fn extract(
+        &self,
+        request: &crate::ExtractionRequest,
+        _: &ResourceBudget,
+        _: &Cancellation,
+    ) -> ExtractionResult {
+        crate::job::extraction_failure(request.job_id, crate::ExtractionFailure::WorkerExited)
     }
 }

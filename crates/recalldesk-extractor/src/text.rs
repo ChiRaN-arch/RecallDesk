@@ -335,6 +335,8 @@ pub fn extract_text(
         failure: None,
         text_metadata: Some(metadata),
         pdf_metadata: None,
+        document_parts: vec![],
+        parser_identity: None,
     }
 }
 
@@ -586,5 +588,7 @@ fn terminal(
         failure: Some(failure),
         text_metadata,
         pdf_metadata: None,
+        document_parts: vec![],
+        parser_identity: None,
     }
 }

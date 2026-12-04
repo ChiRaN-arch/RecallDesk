@@ -384,6 +384,8 @@ pub fn extract_pdf(
                 language: SourceLanguage::Unknown,
             }),
             pdf_metadata,
+            document_parts: vec![],
+            parser_identity: None,
         };
     }
     ExtractionResult {
@@ -407,6 +409,8 @@ pub fn extract_pdf(
             language: SourceLanguage::Unknown,
         }),
         pdf_metadata,
+        document_parts: vec![],
+        parser_identity: None,
     }
 }
 
@@ -513,5 +517,7 @@ fn terminal(
         failure: Some(failure),
         text_metadata: None,
         pdf_metadata,
+        document_parts: vec![],
+        parser_identity: None,
     }
 }

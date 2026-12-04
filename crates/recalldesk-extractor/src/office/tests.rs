@@ -1,6 +1,6 @@
 use super::*;
 #[path = "../../tests/support/office.rs"]
-mod fixtures;
+pub(super) mod fixtures;
 
 fn inspect(bytes: &[u8], budget: &ResourceBudget) -> Result<Identification> {
     identify(bytes, &mut Work::new(budget, &Cancellation::default())?)
@@ -29,6 +29,66 @@ fn identifies_docx() {
     assert_eq!(info.kind, OfficeKind::Docx);
     assert_eq!(info.main_part, "word/document.xml");
     assert_eq!(info.relationships[""][0].id, "r1");
+}
+
+#[test]
+fn validated_content_type_resolution_and_ambiguity() {
+    let mut parts = fixtures::parts("docx");
+    parts.push(("word/other.xml".into(), b"<x/>".to_vec()));
+    let info = inspect(&fixtures::stored(&parts), &ResourceBudget::default()).unwrap();
+    assert_eq!(
+        info.content_types["word/other.xml"].as_ref(),
+        "application/xml"
+    );
+    assert_eq!(
+        info.content_types["word/document.xml"].as_ref(),
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+    );
+    assert!(!info.content_types.contains_key("missing.xml"));
+    let original = String::from_utf8(parts[0].1.clone()).unwrap();
+    for extra in [
+        "<Default Extension='XML' ContentType='application/xml'/>",
+        "<Override PartName='/word/document.xml' ContentType='application/xml'/>",
+        "<Default Extension='bad' ContentType='invalid'/>",
+    ] {
+        parts[0].1 = original
+            .replace("</Types>", &format!("{extra}</Types>"))
+            .into_bytes();
+        assert!(inspect(&fixtures::stored(&parts), &ResourceBudget::default()).is_err());
+    }
+    parts[0].1 = original
+        .replace(
+            "<Default Extension=\"xml\" ContentType=\"application/xml\"/>",
+            "",
+        )
+        .into_bytes();
+    assert!(inspect(&fixtures::stored(&parts), &ResourceBudget::default()).is_err());
+}
+
+#[test]
+fn identification_delivers_part_events_once_and_rejects_bad_relationships() {
+    let budget = ResourceBudget::default();
+    let cancellation = Cancellation::default();
+    let mut work = Work::new(&budget, &cancellation).unwrap();
+    let mut parts = fixtures::parts("docx");
+    parts[2].1 = br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>synthetic</w:t></w:r></w:p></w:body></w:document>"#.to_vec();
+    let bytes = fixtures::stored(&parts);
+    let mut texts = Vec::new();
+    let info = identify_with_xml(&bytes, &mut work, |name, node| {
+        if let Node::Text(value) = node {
+            texts.push((name.to_owned(), value.clone()));
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(info.kind, OfficeKind::Docx);
+    assert_eq!(
+        texts,
+        [("word/document.xml".to_owned(), "synthetic".to_owned())]
+    );
+    parts[1].1 = fixtures::rels(&[("r1", OFFICE_REL, "missing.xml")]);
+    let mut work = Work::new(&budget, &cancellation).unwrap();
+    assert!(identify_with_xml(&fixtures::stored(&parts), &mut work, |_, _| Ok(())).is_err());
 }
 #[test]
 fn identifies_xlsx() {

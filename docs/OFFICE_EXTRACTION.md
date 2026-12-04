@@ -1,5 +1,7 @@
 # Office package and XML foundation
 
+This document records the M4.E.1 foundation. M4.E.2 now adds contained DOCX extraction under protocol version 3; see [DOCX acceptance and limitations](DOCX_EXTRACTION.md). XLSX/PPTX remain identification-only.
+
 M4.E.1 implements reusable package validation and identification for generated synthetic Office packages. It does not extract DOCX paragraphs, XLSX cells or PPTX slides. Personal extraction, automatic extraction, Tauri extraction commands, content indexing and permanent persistence remain disabled.
 
 ## Architecture and future adapters
@@ -11,7 +13,7 @@ The private `recalldesk-extractor::office` module contains:
 - `Identification`: DOCX/XLSX/PPTX kind, main part and per-source relationships retaining relationship ID, type and resolved package target.
 - One request-scoped `Work`: cancellation, deadline and cumulative decompression/XML accounting shared by all parts and repeated reads.
 
-Future adapters can consume the validated main part, read explicitly selected parts using the same `Work`, and map XML events to existing typed segments. They must preserve aggregate counters, propagate partial/limited states and independently bound format-specific traversal and output. No Office parser is registered in `ParserRegistry::with_document_parsers`. The hidden native `office-package` synthetic worker fixture validates a package and returns zero text segments; its `Completed` means validation succeeded, not document extraction completed. This fixture does not grant authorization to read any path.
+Future adapters can consume the validated main part, read explicitly selected parts using the same `Work`, and map XML events to existing typed segments. They must preserve aggregate counters, propagate partial/limited states and independently bound format-specific traversal and output. At M4.E.1 no Office parser was registered; M4.E.2 registers a DOCX contained-worker admission marker in `ParserRegistry::with_document_parsers`, with no direct native parsing fallback. The hidden native `office-package` synthetic worker fixture validates a package and returns zero text segments; its `Completed` means validation succeeded, not document extraction completed. This fixture does not grant authorization to read any path.
 
 ## Libraries and dependency review
 

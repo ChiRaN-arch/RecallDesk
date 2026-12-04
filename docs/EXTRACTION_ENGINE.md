@@ -20,7 +20,7 @@ Future database integration must continue to obtain bytes through `Database::rea
 
 ## Structured content
 
-Segments use line, page, paragraph, section, sheet, cell, slide and source-range kinds. Locations preserve future highlighting and citation coordinates. M4.C/D implement synthetic-only text/PDF adapters; Office segments remain deferred.
+Segments use line, page, paragraph, section, sheet, cell, slide and source-range kinds. Locations preserve future highlighting and citation coordinates. M4.C/D implement text/PDF adapters; Task 5 adds contained DOCX extraction with shared header/footer metadata. Personal extraction remains disabled.
 
 ## Parser registry
 
@@ -35,7 +35,7 @@ Each frame is 8-byte little-endian header:
 1. Payload length in bytes.
 2. Protocol version.
 
-The JSON envelope contains only the protocol version and exactly one request or result. The current protocol is version 2 and rejects malformed JSON, invalid versions, wrong message combinations and oversized payloads.
+The JSON envelope contains only the protocol version and exactly one request or result. The current protocol is version 3 and rejects malformed JSON, invalid versions, wrong message combinations and oversized payloads.
 
 The parent owns:
 
@@ -107,3 +107,21 @@ The Windows review passed `cargo fmt --all --check`, `cargo clippy --workspace -
 Actual synthetic subprocess tests cover blocked stdin with cancellation/deadline, incomplete responses, valid responses with held-open stdout, stderr flooding, oversized frame headers and output text, forged job IDs/statistics/states, invalid versions, truncated responses, crashes, shutdown/submission races and termination/reaping. Windows tests read back configured memory/process/kill policies, exercise assignment failure on an exited process, verify kill-on-close, reject worker child creation, and terminate multiple synthetic members under a test-only two-process policy. Memory limits were queried without exhausting memory. A trusted, uncooperative in-process test parser also verifies bounded shutdown, then is released and joined.
 
 High-severity findings resolved: blocked write before deadline supervision, unbounded shutdown waits, missing parent response validation, unbounded result/thread history, lost cancellation and shutdown/dispatch races. Medium-severity findings resolved: wrapping IDs, panic-related lost slots, uncapped serialization/cloning and worker/default budget mismatch. No architecture replacement, document parser, frontend extraction API or persistence activation was introduced. Synthetic-fixture-only M4.C work can proceed within the documented limits; personal extraction and production-release approval remain blocked on the security gates above. No commit, push or merge was performed.
+
+## Synthetic DOCX part contract (Task 4B.3)
+
+`ExtractionResult.document_parts: Vec<DocumentPartMetadata>` shares canonical package identity, `DocumentPartId`, Header/Footer kind and direct `SectionAssociation` values once per result. `SourceLocation::DocumentPart` references that ID and a typed `DocumentPartLocation` (paragraph, heading or table paragraph). IDs are one-based first-reference ordinals; body locations stay unchanged. Empty metadata is omitted on the wire and defaults to empty when absent. The DOCX synthetic harness returns body first and unique parts next with aggregate statistics, and Task 5 registers a contained-worker admission marker.
+
+Publication charges fixed metadata/location representation sizes, canonical identity bytes, association elements and nested table ancestor tuples cumulatively against a separate allowance equal to the decoded-text limit. Existing Work and output limits remain active. See DOCX_EXTRACTION.md for the accounting formula and supported subset.
+
+Protocol version 3 now carries optional `parser_identity` (`docx-core/1` for DOCX). Frame and envelope versions must both match; older versions fail explicitly. The registry marker fails closed without a configured contained worker, while worker dispatch calls the existing bounded DOCX pipeline. Native DOCX probes are debug-only regression tools. No personal extraction is enabled.
+
+The independent parent validator checks DOCX parser identity, terminal states, recomputed text/count statistics, unique contiguous IDs, canonical package identities, direct association slot uniqueness, part references, body/part ordering, local ordinals, heading levels, table positions, stable nested ancestors and aggregate metadata/location allowances. Empty referenced parts are permitted. Other formats reject DOCX metadata. Failed DOCX extraction returns no staged text or parts. See DOCX_EXTRACTION.md for exact rules and the semantic properties that require original-package reparsing.
+
+All existing Windows Job Object protections, bounded IPC frames, memory caps, admission/queue limits, deadlines, cancellation and cleanup remain active. Existing numeric startup arguments transmit all applicable DOCX/Office resource limits; shared database resource-budget contracts are unchanged. The earlier M4.E.1 validation-only Office fixture remains isolated and does not implement XLSX/PPTX extraction.
+
+## M4.E.2 final engineering acceptance (2026-12-05)
+
+Task 6 fixed two reproduced medium-severity parent-validation defects: the supervisor-failure exception now rejects forged parser identities and text/PDF metadata, and the DOCX parent validator independently sums observed per-part table row/cell lower bounds against worker structural caps. Three additional synthetic regressions bring extractor acceptance to 155 passing, zero failed and one existing ignored helper. No parser feature, shared database contract or dependency changed. The release-only absence of the native DOCX probe was verified by an expected compile failure followed by a successful release library check.
+
+Separate decoded-work, retained-type metadata, published part metadata, output and IPC allowances are additive; they are not a global application RSS bound. Worker commit caps do not cover parent deserialization/validation, frame overlap, retained results, container overhead or concurrent queues. M4.G must measure and budget aggregate parent/worker memory and retention; no scheduler redesign is included here. M4.H must close packaging/trust, DLL loading, filesystem/network isolation, privacy/dumps, dependency review and personal-source authorization/lifecycle gates before production activation. See DOCX_EXTRACTION.md for accounting details, validation limits and acceptance evidence. Scoped engineering acceptance does not authorize personal extraction or production release.
