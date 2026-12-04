@@ -1,0 +1,33 @@
+//! Local, single-writer metadata storage. No file contents are read.
+mod authorization;
+mod database;
+mod error;
+mod path;
+
+pub use database::{
+    Database, DatabaseOptions, Root, RootOptions, ScanOutcome, Session, SessionState, StoredFile,
+};
+pub use error::{Error, Result};
+pub use path::{decode_native_path, encode_native_path};
+
+/// Returns the intended per-user location. The caller creates the parent directory explicitly.
+pub fn default_database_path() -> Result<std::path::PathBuf> {
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .ok_or(Error::InvalidInput("LOCALAPPDATA is unavailable"))?;
+    #[cfg(unix)]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .or_else(|| {
+            std::env::var_os("HOME").map(|p| {
+                std::path::PathBuf::from(p)
+                    .join(".local/share")
+                    .into_os_string()
+            })
+        })
+        .ok_or(Error::InvalidInput("user data directory is unavailable"))?;
+    let base = std::path::PathBuf::from(base);
+    if !base.is_absolute() {
+        return Err(Error::InvalidInput("user data directory must be absolute"));
+    }
+    Ok(base.join("RecallDesk").join("metadata.sqlite3"))
+}
