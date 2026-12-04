@@ -50,11 +50,11 @@ Encrypted PDFs return `Encrypted` and `EncryptedDocument`. No password is reques
 
 M4.D adds:
 
-| Limit | Default | Maximum |
-|---|---:|---:|
-| PDF objects | 100,000 | 1,000,000 |
-| Raw PDF stream bytes | 16 MiB | 256 MiB |
-| Decompressed stream bytes | 64 MiB | 512 MiB |
+| Limit                     | Default |   Maximum |
+| ------------------------- | ------: | --------: |
+| PDF objects               | 100,000 | 1,000,000 |
+| Raw PDF stream bytes      |  16 MiB |   256 MiB |
+| Decompressed stream bytes |  64 MiB |   512 MiB |
 
 Existing limits also apply:
 
