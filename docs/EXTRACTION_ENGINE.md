@@ -74,6 +74,8 @@ Format-specific page, archive-entry, decompression, compression-ratio and nested
 
 M4.C adds trusted plain-text and source-code adapters. They enforce input, decoded-text, output-text and segment-count limits through the shared budget. See [plain-text extraction](TEXT_EXTRACTION.md).
 
+M4.D adds a lopdf-backed PDF adapter with page-level locations and PDF object/stream budgets. See [PDF extraction](PDF_EXTRACTION.md).
+
 ## Job lifecycle and shutdown
 
 Queued cancellation removes and drops the input immediately and leaves a consumable terminal cancellation result. Active cancellation registers under the same lock as admission, so cancellation cannot race a missing token. Queued handoff preserves the original request/ID; there is no fallback to another request. IDs advance with checked addition and fail closed at exhaustion without wrapping or reusing an ID. Parser panics release active reservations and become structured failures; arbitrary in-process callbacks remain trusted code.

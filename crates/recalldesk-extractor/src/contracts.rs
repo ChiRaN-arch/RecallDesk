@@ -136,6 +136,18 @@ pub enum ExtractionWarningKind {
     UnsupportedEncoding,
     BinaryHeuristic,
     MalformedEncoding,
+    PossibleOcr,
+    UnsupportedPdfFeature,
+    EmptyPage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PdfMetadata {
+    pub total_pages: u32,
+    pub processed_pages: u32,
+    pub pages_with_text: u32,
+    pub pages_without_text: u32,
+    pub encrypted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,4 +235,5 @@ pub struct ExtractionResult {
     pub statistics: ExtractionStatistics,
     pub failure: Option<ExtractionFailure>,
     pub text_metadata: Option<TextMetadata>,
+    pub pdf_metadata: Option<PdfMetadata>,
 }

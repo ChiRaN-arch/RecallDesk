@@ -31,6 +31,11 @@ impl ParserRegistry {
         let _ = registry.register(Box::new(crate::text::SourceCodeParser));
         registry
     }
+    pub fn with_document_parsers() -> Self {
+        let mut registry = Self::with_text_parsers();
+        let _ = registry.register(Box::new(crate::pdf::PdfParser));
+        registry
+    }
     pub fn register(&mut self, parser: Box<dyn Parser>) -> Result<(), &'static str> {
         let capabilities = parser.capabilities();
         if capabilities.name.is_empty() || capabilities.formats.is_empty() {
@@ -101,6 +106,7 @@ impl ParserRegistry {
                 },
                 failure: Some(crate::ExtractionFailure::UnsupportedFormat),
                 text_metadata: None,
+                pdf_metadata: None,
             },
         }
     }
@@ -136,6 +142,7 @@ impl Parser for SyntheticEchoParser {
                 },
                 failure: Some(crate::ExtractionFailure::Cancelled),
                 text_metadata: None,
+                pdf_metadata: None,
             };
         }
         if budget
@@ -155,6 +162,7 @@ impl Parser for SyntheticEchoParser {
                 },
                 failure: Some(crate::ExtractionFailure::ResourceLimitExceeded),
                 text_metadata: None,
+                pdf_metadata: None,
             };
         }
         let text = String::from_utf8_lossy(&request.bytes).into_owned();
@@ -172,6 +180,7 @@ impl Parser for SyntheticEchoParser {
                 },
                 failure: Some(crate::ExtractionFailure::ResourceLimitExceeded),
                 text_metadata: None,
+                pdf_metadata: None,
             };
         }
         let segment = TextSegment {
@@ -196,6 +205,7 @@ impl Parser for SyntheticEchoParser {
             },
             failure: None,
             text_metadata: None,
+            pdf_metadata: None,
         }
     }
 }

@@ -24,6 +24,7 @@ pub fn identify_format(filename_hint: Option<&str>) -> DocumentFormat {
         .to_ascii_lowercase();
     let ext = lower.rsplit('.').next().unwrap_or("");
     match ext {
+        "pdf" => DocumentFormat::Pdf,
         "txt" | "log" | "md" | "markdown" | "rst" | "csv" | "tsv" | "cfg" | "conf"
         | "properties" | "env" | "ini" => DocumentFormat::PlainText,
         "py" | "java" | "c" | "h" | "cc" | "cpp" | "hpp" | "rs" | "go" | "js" | "jsx" | "ts"
@@ -333,6 +334,7 @@ pub fn extract_text(
         },
         failure: None,
         text_metadata: Some(metadata),
+        pdf_metadata: None,
     }
 }
 
@@ -583,5 +585,6 @@ fn terminal(
         },
         failure: Some(failure),
         text_metadata,
+        pdf_metadata: None,
     }
 }

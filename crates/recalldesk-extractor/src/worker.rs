@@ -132,6 +132,18 @@ impl SpawnedWorker {
             &budget.limits.max_decoded_text_bytes.to_string(),
             "--segment-limit",
             &budget.limits.max_segments.to_string(),
+            "--pdf-object-limit",
+            &budget.limits.max_pdf_objects.to_string(),
+            "--pdf-stream-limit",
+            &budget.limits.max_pdf_stream_bytes.to_string(),
+            "--pdf-decompressed-stream-limit",
+            &budget.limits.max_pdf_decompressed_stream_bytes.to_string(),
+            "--pdf-page-limit",
+            &budget.limits.max_document_pages.to_string(),
+            "--pdf-aggregate-limit",
+            &budget.limits.max_decompressed_bytes.to_string(),
+            "--pdf-compression-ratio-limit",
+            &budget.limits.max_compression_ratio.to_string(),
         ]);
         let mut child = command.spawn().map_err(|_| IpcError::Io)?;
         // Trusted worker startup only waits for stdin. No request bytes are sent
@@ -446,6 +458,59 @@ pub fn validate_result(
     ) {
         return Err(ExtractionFailure::IpcProtocol);
     }
+    if matches!(request.format_hint, crate::DocumentFormat::Pdf) {
+        if matches!(
+            result.state,
+            ExtractionState::Completed
+                | ExtractionState::Partial
+                | ExtractionState::ResourceLimitExceeded
+        ) {
+            let Some(pdf) = &result.pdf_metadata else {
+                return Err(ExtractionFailure::IpcProtocol);
+            };
+            if matches!(
+                result.state,
+                ExtractionState::Completed | ExtractionState::Partial
+            ) && result.text_metadata.as_ref().is_none_or(|metadata| {
+                matches!(metadata.encoding, crate::DetectedEncoding::Unsupported)
+            }) {
+                return Err(ExtractionFailure::IpcProtocol);
+            }
+            if pdf.processed_pages > pdf.total_pages
+                || pdf
+                    .pages_with_text
+                    .checked_add(pdf.pages_without_text)
+                    .is_none_or(|sum| sum > pdf.processed_pages)
+            {
+                return Err(ExtractionFailure::IpcProtocol);
+            }
+            let mut previous_page = 0u32;
+            for segment in &result.segments {
+                match segment.location {
+                    crate::SourceLocation::Page { number }
+                        if number == 0 || number > pdf.total_pages =>
+                    {
+                        return Err(ExtractionFailure::IpcProtocol);
+                    }
+                    crate::SourceLocation::Page { number } => {
+                        if number <= previous_page {
+                            return Err(ExtractionFailure::IpcProtocol);
+                        }
+                        previous_page = number;
+                    }
+                    _ => return Err(ExtractionFailure::IpcProtocol),
+                }
+            }
+        }
+        if result.state == ExtractionState::Encrypted {
+            match &result.pdf_metadata {
+                Some(pdf) if pdf.encrypted => {}
+                _ => return Err(ExtractionFailure::IpcProtocol),
+            }
+        }
+    } else if result.pdf_metadata.is_some() {
+        return Err(ExtractionFailure::IpcProtocol);
+    }
     if result.statistics.output_text_bytes != output
         || result.statistics.segment_count as usize != result.segments.len()
         || (result.statistics.input_bytes != request.bytes.len() as u64
@@ -505,6 +570,7 @@ pub fn run_synthetic_worker<R: Read, W: Write>(
                 },
                 failure: Some(ExtractionFailure::EncryptedDocument),
                 text_metadata: None,
+                pdf_metadata: None,
             }
         } else if data.contains("unsupported") {
             ExtractionResult {
@@ -520,6 +586,7 @@ pub fn run_synthetic_worker<R: Read, W: Write>(
                 },
                 failure: Some(ExtractionFailure::UnsupportedFormat),
                 text_metadata: None,
+                pdf_metadata: None,
             }
         } else if data.contains("partial") {
             let mut result = synthetic_result(request, budget);
@@ -541,9 +608,11 @@ pub fn run_synthetic_worker<R: Read, W: Write>(
             }
             if matches!(
                 request.format_hint,
-                crate::DocumentFormat::PlainText | crate::DocumentFormat::SourceCode
+                crate::DocumentFormat::PlainText
+                    | crate::DocumentFormat::SourceCode
+                    | crate::DocumentFormat::Pdf
             ) {
-                let registry = crate::ParserRegistry::with_text_parsers();
+                let registry = crate::ParserRegistry::with_document_parsers();
                 registry.extract(&request, budget, &crate::Cancellation::default())
             } else {
                 synthetic_result(request, budget)

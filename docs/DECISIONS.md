@@ -47,3 +47,9 @@ The review reuses the existing `windows-sys` 0.61.2 package with JobObjects and 
 Use one bounded decoder and conservative binary detector for trusted plain-text and source-code adapters. Support only UTF-8/BOM and UTF-16 BOM encodings; never guess legacy encodings or silently replace malformed data.
 
 Preserve original line and accurate byte locations. Reuse M4.B IPC, worker validation and resource budgets. Do not add AST parsing, source execution, document rendering or project intelligence.
+
+## M4.D PDF extraction
+
+Use lopdf 0.48.0 as the Rust-native digital-text PDF adapter. It provides bounded stream loading and page text extraction without a Pdfium runtime. Strict signature/loading checks, PDF object/stream budgets and page-level locations remain synthetic-only controls.
+
+Do not add OCR, PDF rendering, JavaScript execution or password cracking. Production activation remains blocked on a complete parser dependency, filesystem/network isolation and persistence review.

@@ -17,3 +17,5 @@ M4.A adds no content indexing or document reading UI. Future extraction must rem
 M4.B creates synthetic in-memory extraction data only. It does not read personal files, persist extracted text, send bytes to a network service or expose extraction through Tauri. Subprocess logging is disabled and protocol payloads are bounded.
 
 M4.C adds synthetic-only text adapters. Future personal extraction must be explicitly opt-in and exclude credential files, private keys, environment files and sensitive folders; permanent extracted-text storage remains disabled.
+
+M4.D processes only generated synthetic PDFs. It does not read personal PDFs, execute PDF actions, extract embedded files or persist text.

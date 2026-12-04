@@ -24,6 +24,20 @@ fn main() {
                 budget.limits.max_decoded_text_bytes = pair[1].parse().unwrap_or(0)
             }
             "--segment-limit" => budget.limits.max_segments = pair[1].parse().unwrap_or(0),
+            "--pdf-object-limit" => budget.limits.max_pdf_objects = pair[1].parse().unwrap_or(0),
+            "--pdf-stream-limit" => {
+                budget.limits.max_pdf_stream_bytes = pair[1].parse().unwrap_or(0)
+            }
+            "--pdf-decompressed-stream-limit" => {
+                budget.limits.max_pdf_decompressed_stream_bytes = pair[1].parse().unwrap_or(0)
+            }
+            "--pdf-page-limit" => budget.limits.max_document_pages = pair[1].parse().unwrap_or(0),
+            "--pdf-aggregate-limit" => {
+                budget.limits.max_decompressed_bytes = pair[1].parse().unwrap_or(0)
+            }
+            "--pdf-compression-ratio-limit" => {
+                budget.limits.max_compression_ratio = pair[1].parse().unwrap_or(0)
+            }
             _ => {}
         }
     }

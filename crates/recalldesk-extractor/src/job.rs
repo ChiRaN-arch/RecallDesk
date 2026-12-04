@@ -373,6 +373,7 @@ pub(crate) fn extraction_failure(id: crate::JobId, failure: ExtractionFailure) -
         },
         failure: Some(failure),
         text_metadata: None,
+        pdf_metadata: None,
     }
 }
 

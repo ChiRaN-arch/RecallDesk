@@ -9,6 +9,7 @@ description = "Independent synthetic extraction architecture for RecallDesk"
 recalldesk-database = { path = "../recalldesk-database" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+lopdf = { version = "0.48.0", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"

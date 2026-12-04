@@ -19,3 +19,5 @@ M4.A adds two Rust-only foundations: `ManagedStorage` for application-private di
 M4.B adds `recalldesk-extractor`, an independent synthetic extraction architecture. It owns typed extraction contracts, extensible content segments, parser selection, bounded IPC and a subprocess prototype. It reuses M4.A resource budgets and remains disconnected from Tauri and the UI. Personal persistence, real parsers and content indexing remain disabled. See [extraction engine architecture](EXTRACTION_ENGINE.md).
 
 M4.C adds trusted plain-text and source-code parsers to that registry. They decode supported encodings, preserve line/source locations and return structured binary, malformed-encoding and resource-limit outcomes. They do not execute source or alter the UI.
+
+M4.D adds a trusted synthetic-only PDF parser adapter using lopdf. It produces page-level segments and bounded extraction outcomes without OCR, rendering or persistence.

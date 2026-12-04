@@ -19,6 +19,9 @@ pub struct ResourceBudgetLimits {
     pub max_ipc_response_bytes: u32,
     pub max_decoded_text_bytes: u64,
     pub max_segments: u32,
+    pub max_pdf_objects: u32,
+    pub max_pdf_stream_bytes: u64,
+    pub max_pdf_decompressed_stream_bytes: u64,
 }
 
 impl Default for ResourceBudgetLimits {
@@ -40,6 +43,9 @@ impl Default for ResourceBudgetLimits {
             max_ipc_response_bytes: 32 * 1024 * 1024,
             max_decoded_text_bytes: 32 * 1024 * 1024,
             max_segments: 4096,
+            max_pdf_objects: 100_000,
+            max_pdf_stream_bytes: 16 * 1024 * 1024,
+            max_pdf_decompressed_stream_bytes: 64 * 1024 * 1024,
         }
     }
 }
@@ -99,6 +105,17 @@ impl ResourceBudget {
         }
         if !(1..=100_000).contains(&l.max_segments) {
             return Err(Error::InvalidInput("invalid maximum segment count"));
+        }
+        if !(1..=1_000_000).contains(&l.max_pdf_objects) {
+            return Err(Error::InvalidInput("invalid maximum PDF object count"));
+        }
+        if !(1024..=256 * 1024 * 1024).contains(&l.max_pdf_stream_bytes) {
+            return Err(Error::InvalidInput("invalid maximum PDF stream bytes"));
+        }
+        if !(1024..=512 * 1024 * 1024).contains(&l.max_pdf_decompressed_stream_bytes) {
+            return Err(Error::InvalidInput(
+                "invalid maximum PDF decompressed stream bytes",
+            ));
         }
         Ok(())
     }
