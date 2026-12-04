@@ -24,6 +24,27 @@ fn main() {
                 budget.limits.max_decoded_text_bytes = pair[1].parse().unwrap_or(0)
             }
             "--segment-limit" => budget.limits.max_segments = pair[1].parse().unwrap_or(0),
+            "--archive-entry-limit" => {
+                budget.limits.max_archive_entry_bytes = pair[1].parse().unwrap_or(0)
+            }
+            "--archive-entry-count-limit" => {
+                budget.limits.max_archive_entries = pair[1].parse().unwrap_or(0)
+            }
+            "--xml-depth-limit" => budget.limits.max_xml_depth = pair[1].parse().unwrap_or(0),
+            "--xml-event-limit" => budget.limits.max_xml_events = pair[1].parse().unwrap_or(0),
+            "--xml-token-limit" => budget.limits.max_xml_token_bytes = pair[1].parse().unwrap_or(0),
+            "--xml-attribute-limit" => {
+                budget.limits.max_xml_attributes = pair[1].parse().unwrap_or(0)
+            }
+            "--relationship-limit" => {
+                budget.limits.max_relationships = pair[1].parse().unwrap_or(0)
+            }
+            "--relationship-depth-limit" => {
+                budget.limits.max_relationship_depth = pair[1].parse().unwrap_or(0)
+            }
+            "--parsing-duration-ns" => {
+                budget.limits.parsing_duration = Duration::from_nanos(pair[1].parse().unwrap_or(0))
+            }
             "--pdf-object-limit" => budget.limits.max_pdf_objects = pair[1].parse().unwrap_or(0),
             "--pdf-stream-limit" => {
                 budget.limits.max_pdf_stream_bytes = pair[1].parse().unwrap_or(0)
@@ -69,7 +90,11 @@ fn fixture(mode: &str, budget: &ResourceBudget) -> Result<(), ()> {
     else {
         return Err(());
     };
-    let mut result = SyntheticEchoParser.extract(&request, budget, &Cancellation::default());
+    let mut result = if mode == "office-package" {
+        recalldesk_extractor::worker::probe_synthetic_office_package(&request, budget)
+    } else {
+        SyntheticEchoParser.extract(&request, budget, &Cancellation::default())
+    };
     let mut stdout = io::stdout().lock();
     match mode {
         "incomplete" | "truncated" => {
@@ -129,6 +154,7 @@ fn fixture(mode: &str, budget: &ResourceBudget) -> Result<(), ()> {
             }
         }
         "hold-open" => {}
+        "office-package" => {}
         _ => return Err(()),
     }
     let frame = ipc::encode_message(

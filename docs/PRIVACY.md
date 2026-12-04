@@ -19,3 +19,5 @@ M4.B creates synthetic in-memory extraction data only. It does not read personal
 M4.C adds synthetic-only text adapters. Future personal extraction must be explicitly opt-in and exclude credential files, private keys, environment files and sensitive folders; permanent extracted-text storage remains disabled.
 
 M4.D processes only generated synthetic PDFs. It does not read personal PDFs, execute PDF actions, extract embedded files or persist text.
+
+M4.E.1 validates generated synthetic Office ZIP/XML bytes entirely in memory. It never extracts ZIP entries to disk, follows external relationships, fetches resources or executes embedded content. Office text extraction, personal-source integration and permanent persistence remain disabled. See [Office security restrictions](OFFICE_EXTRACTION.md).

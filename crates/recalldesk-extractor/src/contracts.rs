@@ -66,8 +66,62 @@ pub enum SegmentKind {
     SourceRange,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct DocumentPartId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DocumentPartKind {
+    Header,
+    Footer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SectionReferenceType {
+    Default,
+    First,
+    Even,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SectionAssociation {
+    pub section: u32,
+    pub reference_type: SectionReferenceType,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentPartMetadata {
+    pub id: DocumentPartId,
+    pub kind: DocumentPartKind,
+    pub package_part: String,
+    pub associations: Vec<SectionAssociation>,
+}
+
+/// Logical ordinals local to the identified header/footer; never physical pages.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DocumentPartLocation {
+    Paragraph {
+        index: u32,
+    },
+    Heading {
+        index: u32,
+        level: u8,
+    },
+    TableParagraph {
+        table: u32,
+        row: u32,
+        cell: u32,
+        paragraph: u32,
+        heading_level: Option<u8>,
+        ancestors: Vec<(u32, u32, u32)>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SourceLocation {
+    DocumentPart {
+        part_id: DocumentPartId,
+        location: DocumentPartLocation,
+    },
     LineRange {
         start: u32,
         end: u32,
@@ -82,6 +136,18 @@ pub enum SourceLocation {
     },
     Paragraph {
         index: u32,
+    },
+    Heading {
+        index: u32,
+        level: u8,
+    },
+    TableParagraph {
+        table: u32,
+        row: u32,
+        cell: u32,
+        paragraph: u32,
+        heading_level: Option<u8>,
+        ancestors: Vec<(u32, u32, u32)>,
     },
     Section {
         name: String,
@@ -236,4 +302,8 @@ pub struct ExtractionResult {
     pub failure: Option<ExtractionFailure>,
     pub text_metadata: Option<TextMetadata>,
     pub pdf_metadata: Option<PdfMetadata>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub document_parts: Vec<DocumentPartMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parser_identity: Option<String>,
 }

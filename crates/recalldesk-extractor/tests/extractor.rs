@@ -395,14 +395,21 @@ fn concurrent_submit_cancel_and_shutdown_preserve_association() {
     let manager =
         JobManager::new(budget, ParserRegistry::new(), Some(worker_executable())).unwrap();
     let mut threads = Vec::new();
+    // Keep the first two workers active until every submit has been admitted;
+    // cancellation can otherwise publish completion before its thread exits,
+    // where bounded admission may legitimately reject a replacement thread.
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(13));
     for _ in 0..12 {
         let manager = manager.clone();
+        let barrier = barrier.clone();
         threads.push(std::thread::spawn(move || {
             let id = manager.submit(request(b"timeout")).unwrap();
+            barrier.wait();
             assert!(manager.cancel(id));
             id
         }));
     }
+    barrier.wait();
     let ids: std::collections::BTreeSet<_> = threads
         .into_iter()
         .map(|thread| thread.join().unwrap())

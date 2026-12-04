@@ -1,16 +1,18 @@
 pub mod contracts;
 pub mod ipc;
 pub mod job;
+mod office;
 pub mod pdf;
 pub mod registry;
 pub mod text;
 pub mod worker;
 
 pub use contracts::{
-    AuthorizedSourceIdentity, Cancellation, DetectedEncoding, DocumentFormat, ExtractionFailure,
+    AuthorizedSourceIdentity, Cancellation, DetectedEncoding, DocumentFormat, DocumentPartId,
+    DocumentPartKind, DocumentPartLocation, DocumentPartMetadata, ExtractionFailure,
     ExtractionRequest, ExtractionResult, ExtractionState, ExtractionStatistics, ExtractionWarning,
-    ExtractionWarningKind, JobId, ParserCapabilities, PdfMetadata, SegmentKind, SourceLanguage,
-    SourceLocation, TextMetadata, TextSegment,
+    ExtractionWarningKind, JobId, ParserCapabilities, PdfMetadata, SectionAssociation,
+    SectionReferenceType, SegmentKind, SourceLanguage, SourceLocation, TextMetadata, TextSegment,
 };
 pub use ipc::{IpcEnvelope, IpcError, IpcMessage, PROTOCOL_VERSION};
 pub use job::{JobManager, JobRecord, JobStatus};

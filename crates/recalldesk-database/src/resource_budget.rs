@@ -22,6 +22,13 @@ pub struct ResourceBudgetLimits {
     pub max_pdf_objects: u32,
     pub max_pdf_stream_bytes: u64,
     pub max_pdf_decompressed_stream_bytes: u64,
+    pub max_archive_entry_bytes: u64,
+    pub max_xml_depth: u16,
+    pub max_xml_events: u64,
+    pub max_xml_token_bytes: u32,
+    pub max_xml_attributes: u16,
+    pub max_relationships: u32,
+    pub max_relationship_depth: u16,
 }
 
 impl Default for ResourceBudgetLimits {
@@ -46,6 +53,13 @@ impl Default for ResourceBudgetLimits {
             max_pdf_objects: 100_000,
             max_pdf_stream_bytes: 16 * 1024 * 1024,
             max_pdf_decompressed_stream_bytes: 64 * 1024 * 1024,
+            max_archive_entry_bytes: 16 * 1024 * 1024,
+            max_xml_depth: 128,
+            max_xml_events: 1_000_000,
+            max_xml_token_bytes: 64 * 1024,
+            max_xml_attributes: 128,
+            max_relationships: 10_000,
+            max_relationship_depth: 64,
         }
     }
 }
@@ -116,6 +130,16 @@ impl ResourceBudget {
             return Err(Error::InvalidInput(
                 "invalid maximum PDF decompressed stream bytes",
             ));
+        }
+        if !(1024..=256 * 1024 * 1024).contains(&l.max_archive_entry_bytes)
+            || !(1..=256).contains(&l.max_xml_depth)
+            || !(1..=10_000_000).contains(&l.max_xml_events)
+            || !(64..=1024 * 1024).contains(&l.max_xml_token_bytes)
+            || !(1..=1024).contains(&l.max_xml_attributes)
+            || !(1..=100_000).contains(&l.max_relationships)
+            || !(1..=256).contains(&l.max_relationship_depth)
+        {
+            return Err(Error::InvalidInput("invalid Office package/XML limits"));
         }
         Ok(())
     }
