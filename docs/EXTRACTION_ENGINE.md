@@ -1,0 +1,107 @@
+# Extraction engine architecture
+
+M4.B provides an independent, in-memory extraction architecture. M4.C adds synthetic-only text parsers within that architecture; no personal extraction is enabled.
+
+## Crate boundaries
+
+`recalldesk-extractor` is independent of Tauri, React, indexing and AI. It reuses `recalldesk_database::ResourceBudget` so the M4.A input/output, queue, concurrency and deadline contract has one implementation. It does not read filesystem paths and accepts only synthetic bytes plus an internal authorized source identity.
+
+Future database integration must continue to obtain bytes through `Database::read_authorized_file`; extractor APIs must not become path or SQL surfaces.
+
+## Public contracts
+
+- `ExtractionRequest` carries a job ID, authorized root/file identity, format hint, optional filename hint and bounded bytes.
+- `JobId` is an application-owned monotonically assigned identifier.
+- `DocumentFormat` identifies formats while names and extensions remain hints.
+- `ParserCapabilities` declares parser name, explicit version and supported formats.
+- `TextSegment` carries deterministic text plus a typed source location.
+- `ExtractionResult` carries an explicit state, segments, warnings, statistics and structured failure.
+- States include completed, partial, unsupported, encrypted, cancelled, timed out, resource-limit exceeded, source changed and parser failed.
+
+## Structured content
+
+Segments use line, page, paragraph, section, sheet, cell, slide and source-range kinds. Locations preserve future highlighting and citation coordinates. No document parser is implemented.
+
+## Parser registry
+
+The registry rejects empty capabilities and duplicate name/version registrations. Selection is deterministic by format, parser name and descending explicit version. Unknown formats produce an unsupported result. The synthetic echo parser exists only to validate contracts and resource enforcement.
+
+## IPC and worker process
+
+The worker binary is `recalldesk-extractor-worker`. It accepts the `--recalldesk-extractor-worker` mode and communicates over stdin/stdout.
+
+Each frame is 8-byte little-endian header:
+
+1. Payload length in bytes.
+2. Protocol version.
+
+The JSON envelope contains only the protocol version and exactly one request or result. Protocol 1 rejects malformed JSON, invalid versions, wrong message combinations and oversized payloads.
+
+The parent owns:
+
+- Authorization and source identity.
+- Job scheduling.
+- Bounded queues and concurrency.
+- Deadline enforcement.
+- Cancellation.
+- Worker termination and reaping.
+
+Synthetic worker modes cover normal, partial, timeout, crash and unsupported/encrypted responses. No arbitrary executable is selected by a frontend or IPC caller.
+
+## Resource enforcement
+
+All sizes below are bytes (MiB = 1,048,576 bytes). `ResourceBudget::validate` accepts configurable values within these ceilings. Invalid budgets fail before scheduling or spawning.
+
+| Limit                           |               Default |     Maximum permitted | Enforcement                                                                            |
+| ------------------------------- | --------------------: | --------------------: | -------------------------------------------------------------------------------------- |
+| Input bytes                     |   67,108,864 (64 MiB) | 536,870,912 (512 MiB) | Parent admission, worker synthetic parser; serialized request cap can be tighter       |
+| Output text bytes               |   33,554,432 (32 MiB) | 268,435,456 (256 MiB) | Synthetic parser and independent parent sum of returned segment text                   |
+| IPC request payload             |     4,194,304 (4 MiB) |   16,777,216 (16 MiB) | Bounded serialization and header validation before read allocation                     |
+| IPC response payload            |   33,554,432 (32 MiB) |   67,108,864 (64 MiB) | Independent response cap and parent result validation                                  |
+| Queued jobs                     |                    16 |                    64 | Admission under one state mutex                                                        |
+| Concurrent jobs                 |                     2 |                    16 | Active reservations and cancellation tokens under the same mutex                       |
+| Retained results                |                    32 |                   128 | Each accepted job reserves a terminal slot; admission stops until results are consumed |
+| Parsing duration                |                  30 s |                 300 s | Parent monitors subprocess IPC every at most 5 ms; in-process parsing is cooperative   |
+| Windows worker committed memory | 268,435,456 (256 MiB) | 1,073,741,824 (1 GiB) | Job Object process and aggregate job commit limits                                     |
+
+Input/output sizes have a minimum of 1,024 bytes; IPC payload limits also have a minimum of 1,024 bytes. Duration must be positive. Queue, concurrency and retention counts have a minimum of one. Worker memory has a minimum of 33,554,432 bytes (32 MiB). Worker limits are passed through native-only numeric arguments, never document content or frontend values.
+
+Frames add an eight-byte header outside the payload budget. JSON byte arrays and escaped strings expand, so raw inputs below the input ceiling can still exceed IPC limits. Submission validates actual serialization before admission, allowing for the largest assigned ID. Serialization borrows payloads and grows only a capped frame buffer; no full cloned envelope or uncapped intermediate JSON string is created. Decoder allocation is bounded by the validated frame size and Rust/Serde representation overhead, rather than an exact parent RSS ceiling. The response frame cap includes warnings, location names, statistics and failures. Parent validation also caps results at 4,096 segments and 64 warnings, verifies IDs, terminal state/failure combinations and independently recomputes byte/count statistics. Worker parser-error strings are replaced by a fixed error message before returning to callers.
+
+Queued requests are moved, not cloned, and their byte/name capacity is trimmed before retention. Every accepted job (queued, active or completed) counts toward `max_retained_results`; therefore outstanding jobs cannot grow without bound even if results are never consumed. At default caps, queued raw bytes are at most 16 times 4 MiB and retained serialized results at most 32 times 32 MiB, plus bounded active frames, decoded object overhead and thread/process overhead. These are ceilings, not preallocations or a promise that the machine can allocate them. Caller-held inputs and cloned `status()` snapshots are caller-owned memory; prefer `take_result` to transfer ownership. There is no exact parent process memory sandbox.
+
+Format-specific page, archive-entry, decompression, compression-ratio and nested-depth controls remain future parser controls. Their M4.A budget values are validated but cannot be enforced without format implementations.
+
+M4.C adds trusted plain-text and source-code adapters. They enforce input, decoded-text, output-text and segment-count limits through the shared budget. See [plain-text extraction](TEXT_EXTRACTION.md).
+
+M4.D adds a lopdf-backed PDF adapter with page-level locations and PDF object/stream budgets. See [PDF extraction](PDF_EXTRACTION.md).
+
+## Job lifecycle and shutdown
+
+Queued cancellation removes and drops the input immediately and leaves a consumable terminal cancellation result. Active cancellation registers under the same lock as admission, so cancellation cannot race a missing token. Queued handoff preserves the original request/ID; there is no fallback to another request. IDs advance with checked addition and fail closed at exhaustion without wrapping or reusing an ID. Parser panics release active reservations and become structured failures; arbitrary in-process callbacks remain trusted code.
+
+`take_result(id)` moves a terminal result out and removes the record. It returns `None` for unknown, active or previously consumed jobs. Nothing silently evicts unconsumed results. Scheduling uses at most `max_concurrent_jobs` job thread handles, reaps completed handles and reuses a running thread for pending requests. Admission can temporarily report that a previous thread is still stopping; it never grows a history of handles. Mutex ordering is state then handles, and shutdown never holds state while waiting for threads. The registry is immutable and shared, so parsing does not hold a registry mutex or poison later scheduling after a panic.
+
+Each subprocess has one bounded response channel and two I/O threads. Both stdin writing and stdout reading run outside the supervisor, which monitors cancellation/deadline during blocked IPC. The reader only frames bytes; deserialization and result validation remain on the supervising job thread. Deadline accounting includes encoding and IPC; bounded parent serialization/deserialization and OS scheduling can add latency and are not hard real-time operations. Each worker serves one request. After any outcome, the parent terminates its owned job/process rather than waiting for EOF, then polls reaping and joins only finished I/O threads for at most 250 ms. Windows synchronous pipe I/O is repeatedly cancelled during that interval. Worker stderr is sent to the null device, never an undrained pipe or log.
+
+If cleanup cannot confirm both process reaping and I/O-thread completion within that interval, the request reports `WorkerCleanupFailed`; its manager stops admission and dispatch, cancels pending work and active tokens, and retains at most the existing bounded work. It does not keep launching workers over unresolved I/O threads. `Drop` repeats bounded cleanup, and closing the Job Object is the final Windows kill-on-close backstop. Exceptional OS failures may still prevent proving prompt process/thread reclamation.
+
+Manager shutdown closes admission, drains queued inputs and cancels active tokens, then waits up to one second for finished job threads. It never joins an unfinished thread. The last manager-owner drop initiates the same shutdown even when active threads still hold internal state. An uncooperative in-process callback can outlive shutdown and retain its bounded job state; production parsers must use process isolation. No claim is made that Rust can safely terminate arbitrary in-process code.
+
+## Windows containment and remaining production gates
+
+Windows workers use an unnamed, non-inheritable Job Object configured through `windows-sys` APIs with kill-on-job-close, a one-process active limit, process and job committed-memory limits, and no breakaway flags. The trusted worker executable starts by waiting for stdin; assignment must succeed before any request bytes are sent. Job creation, policy setup or assignment failure prevents extraction; no uncontained retry occurs. Existing job membership is handled by Windows nested-job rules; incompatible parent restrictions fail closed. This is assignment before untrusted input processing, not suspended process creation or proof that arbitrary executable startup is safe.
+
+The kill policy covers all job members. Production's one-process limit prevents worker child creation. Tests additionally exercise job-wide termination with two synthetic members under a test-only policy, without changing production limits. Policy readback verifies memory limits without deliberately exhausting memory. Not every external job hierarchy or Windows security product is covered.
+
+Job Objects do **not** restrict filesystem or network access, disable all executable behavior, encrypt memory or defend against same-user malware/administrators. Cross-platform process-tree and memory containment are not implemented or verified. The native-only worker path must be absolute, have the expected binary name and be a regular, non-reparse file; this is not an authenticity check. Native application code remains responsible for selecting the trusted bundled executable from a protected installation location; Cargo tests select the build artifact directly. No frontend or document can select it. Ancestor replacement and writable installation/DLL-search concerns still need release hardening.
+
+Personal document extraction, automatic extraction, frontend extraction APIs, permanent personal persistence and M4.C parsers remain disabled. Before personal extraction: approve executable packaging/trust, format-specific parser limits, filesystem/network isolation and dependency behavior, hostile-file authorization handling, privacy/log/dump policy and persistence provisioning as separate engineering gates.
+
+## Targeted review verification (2026-12-04)
+
+The Windows review passed `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -j 1 -- -D warnings`, `cargo test --workspace --locked -j 1`, `cargo build --workspace --locked -j 1` and `git diff --check`. The workspace ran 124 passing Rust tests with six expected ignored entries. Extractor coverage is 22 passing tests (the original seven plus 15 regressions), with one ignored synthetic child helper invoked by its parent tests. Large historical benchmarks were not run. Frontend files were unchanged and frontend checks were not rerun; the historical 18-test frontend result is not a new verification claim.
+
+Actual synthetic subprocess tests cover blocked stdin with cancellation/deadline, incomplete responses, valid responses with held-open stdout, stderr flooding, oversized frame headers and output text, forged job IDs/statistics/states, invalid versions, truncated responses, crashes, shutdown/submission races and termination/reaping. Windows tests read back configured memory/process/kill policies, exercise assignment failure on an exited process, verify kill-on-close, reject worker child creation, and terminate multiple synthetic members under a test-only two-process policy. Memory limits were queried without exhausting memory. A trusted, uncooperative in-process test parser also verifies bounded shutdown, then is released and joined.
+
+High-severity findings resolved: blocked write before deadline supervision, unbounded shutdown waits, missing parent response validation, unbounded result/thread history, lost cancellation and shutdown/dispatch races. Medium-severity findings resolved: wrapping IDs, panic-related lost slots, uncapped serialization/cloning and worker/default budget mismatch. No architecture replacement, document parser, frontend extraction API or persistence activation was introduced. Synthetic-fixture-only M4.C work can proceed within the documented limits; personal extraction and production-release approval remain blocked on the security gates above. No commit, push or merge was performed.

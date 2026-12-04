@@ -27,3 +27,29 @@ The M3 final review measured FTS5 trigram retrieval on the same synthetic distri
 Use an independent `recalldesk-app` service with one SQLite owner, a four-slot queue and asynchronous replies. Reuse the existing engines rather than duplicating discovery or ranking in React. Prefer a capped in-memory database with `temp_store=MEMORY` over storing personal metadata before managed ACL provisioning exists. Keep native folder authorization entirely in Rust; expose only typed ID-based operations to the local main window. Use request/generation guards, cooperative cancellation and a throttled status snapshot; pause search during scans rather than adding unsafe competing database owners.
 
 Keep synthetic demo and selected-folder modes isolated. Create only owned synthetic fixtures in the development working directory, preserving AppData and other default exclusions. Bundle local Lucide icons and the official Tauri JavaScript API; use Windows-only `rfd` without default features for the native chooser. No shell/filesystem plugin is required. See [desktop design, tests and remaining boundaries](DESKTOP_PROTOTYPE.md). Low-memory build overrides are process-local, not repository/global development restrictions.
+
+## M4.A storage and extraction foundation
+
+Keep permanent metadata persistence and document extraction opt-in and disabled until separate engineering approval. Use `ManagedStorage` for a Windows-first private directory and marker-controlled adoption. A new directory receives a protected DACL or Unix `0700`; existing directories are never recursively repaired or automatically adopted. Future database, WAL, SHM, lock, backup and temporary files must remain inside the verified boundary.
+
+Future extraction will consume internal file and root IDs, never frontend paths. It will use bounded read-only file access, revalidate authorization and metadata and reject links/reparse/offline placeholders. `ResourceBudget` is the common contract, while an isolated parser-worker process remains required for formats where strong crash and memory containment is necessary. These foundations do not implement parsers or activate content indexing.
+
+## M4.B extraction architecture
+
+Use a separate `recalldesk-extractor` crate with no Tauri or UI dependency. Reuse `recalldesk_database::ResourceBudget`; do not duplicate resource limits. Represent sources by internal authorized identities and bounded synthetic bytes, never unrestricted paths.
+
+Use deterministic parser registration and explicit parser versions. Keep real document parsers outside M4.B. Use a versioned bounded IPC frame and a synthetic worker executable for lifecycle testing. Parent scheduling owns deadlines and cancellation. IPC and subprocess separation are not OS sandboxing. The targeted M4.B review implements Windows Job Object resource containment now: kill-on-close, one active process and configurable process/job committed-memory limits. Assignment must succeed before delivery of untrusted bytes. Filesystem/network sandboxing and release executable trust remain production gates. Reserve bounded terminal slots at submission and expose consuming result retrieval; never retain unbounded job or thread history.
+
+The review reuses the existing `windows-sys` 0.61.2 package with JobObjects and synchronous-I/O cancellation features; no new third-party package version is added. Cargo metadata reports MIT OR Apache-2.0 for `windows-sys`, `windows-link`, `serde`, `serde_json` and the test-only `tempfile`. Preserve applicable license texts and notices in redistribution; metadata inspection is not a complete packaged-release license audit.
+
+## M4.C text extraction
+
+Use one bounded decoder and conservative binary detector for trusted plain-text and source-code adapters. Support only UTF-8/BOM and UTF-16 BOM encodings; never guess legacy encodings or silently replace malformed data.
+
+Preserve original line and accurate byte locations. Reuse M4.B IPC, worker validation and resource budgets. Do not add AST parsing, source execution, document rendering or project intelligence.
+
+## M4.D PDF extraction
+
+Use lopdf 0.48.0 as the Rust-native digital-text PDF adapter. It provides bounded stream loading and page text extraction without a Pdfium runtime. Strict signature/loading checks, PDF object/stream budgets and page-level locations remain synthetic-only controls.
+
+Do not add OCR, PDF rendering, JavaScript execution or password cracking. Production activation remains blocked on a complete parser dependency, filesystem/network isolation and persistence review.

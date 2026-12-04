@@ -1,20 +1,26 @@
 //! Local, single-writer metadata storage. No file contents are read.
 mod authorization;
+mod authorized_read;
 mod database;
 mod error;
+mod managed_storage;
 mod migrations;
 mod path;
 mod query;
+mod resource_budget;
 
+pub use authorized_read::{AuthorizedRead, AuthorizedReadMetadata};
 pub use database::{
     Database, DatabaseOptions, Root, RootOptions, ScanOutcome, Session, SessionState, StoredFile,
 };
 pub use error::{Error, Result};
+pub use managed_storage::{ManagedStorage, ManagedStorageReport};
 pub use path::{decode_native_path, encode_native_path};
 pub use query::{
     Candidate, CandidateBatch, CandidateRequest, CandidateSort, CandidateStage, MetadataFilters,
     RootObservation, SqliteCapabilities, sqlite_capabilities,
 };
+pub use resource_budget::{ResourceBudget, ResourceBudgetLimits};
 
 /// Returns the intended per-user location. The caller creates the parent directory explicitly.
 pub fn default_database_path() -> Result<std::path::PathBuf> {

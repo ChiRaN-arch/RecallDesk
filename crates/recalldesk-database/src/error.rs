@@ -10,6 +10,9 @@ pub enum Error {
     NumericRange,
     InvalidPathEncoding,
     UnauthorizedRoot,
+    Cancelled,
+    Security(&'static str),
+    ResourceLimit(&'static str),
 }
 pub type Result<T> = std::result::Result<T, Error>;
 impl fmt::Display for Error {
@@ -26,6 +29,9 @@ impl fmt::Display for Error {
                 f,
                 "root is not authorized or no longer matches its registered identity"
             ),
+            Self::Cancelled => write!(f, "operation cancelled"),
+            Self::Security(s) => write!(f, "managed security validation failed: {s}"),
+            Self::ResourceLimit(s) => write!(f, "resource limit exceeded: {s}"),
         }
     }
 }

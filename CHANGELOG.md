@@ -2,6 +2,16 @@
 
 ## 0.1.0-dev
 
+- Add M4.D PDF extraction: lopdf digital text, page metadata, PDF object/stream budgets, encrypted-document handling and synthetic worker fixtures.
+
+- Add M4.C plain-text and source-code extraction with bounded UTF-8/UTF-16 decoding, binary detection, line locations and segment/resource limits.
+
+- Harden M4.B blocked-IPC cancellation/deadlines, bounded result retention and consuming retrieval, response validation, panic/ID handling and Windows Job Object resource containment with synthetic subprocess regressions.
+
+- Add M4.B extraction architecture: independent extractor crate, typed content/contracts, deterministic synthetic parser registry, bounded versioned IPC, synthetic subprocess lifecycle and bounded job/cancellation scheduling.
+
+- Add M4.A extraction security foundation: reusable managed-storage provisioning, Windows protected-DACL/Unix private-mode verification, authorized read-only file identity checks, resource budgets and extraction threat documentation.
+
 - Connect real discovery, SQLite metadata and filename search to a controlled Windows desktop prototype with native folder selection and explicit scans.
 - Add bounded application-worker scheduling, actual committed progress counters, search cancellation/request guards, authorization-generation invalidation and session-only memory storage.
 - Add search/folder/index/settings screens, metadata details, isolated synthetic demo, local themes, accessible keyboard controls and backend/frontend integration tests.

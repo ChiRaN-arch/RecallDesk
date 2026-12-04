@@ -6,9 +6,11 @@
 
 This is adequate for an explicitly provisioned private local directory and ordinary cooperating use. Production desktop integration must provision and verify protected managed storage first. Do not automatically tighten permissions on existing or arbitrary caller-supplied directories.
 
-## Windows provisioning contract (not yet implemented)
+## Windows provisioning contract
 
-M3.1 avoids provisioning personal metadata files entirely: its desktop service uses a capped in-memory database with memory-only SQLite temporary work. This does not implement the persistent-storage contract below or encrypt RAM/paging/dumps. Only non-sensitive synthetic demo files use owned temporary directories. See the [prototype lifecycle and verification](DESKTOP_PROTOTYPE.md).
+M3.1 avoids provisioning personal metadata files entirely: its desktop service uses a capped in-memory database with memory-only SQLite temporary work. This does not activate persistent storage or encrypt RAM/paging/dumps. Only non-sensitive synthetic demo files use owned temporary directories. See the [prototype lifecycle and verification](DESKTOP_PROTOTYPE.md).
+
+M4.A adds a reusable `ManagedStorage` API for isolated provisioning. It validates application-specific absolute paths and ancestor chains, rejects reparse points and unknown existing directories, requires a private application marker, and fails closed. Windows provisioning creates a protected private DACL for the current user and SYSTEM. Unix provisioning creates mode `0700` storage and verifies existing mode `0700`-equivalent ownership. Existing storage is never broadened or recursively repaired. Production persistence remains disabled until separate approval.
 
 1. Obtain the current process user SID and Windows LocalAppData known-folder location. Create only a dedicated RecallDesk data directory; do not grant administrator privileges or trust an unvalidated environment override as a permission boundary.
 2. For a new directory, supply its security descriptor at creation, using a protected DACL with inheritable object/container ACEs granting the current user and SYSTEM full control. Explicitly decide any administrator/backup access policy. Do not create a broadly accessible directory and repair it afterward, which leaves an exposure window.
