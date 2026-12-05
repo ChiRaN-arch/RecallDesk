@@ -1,9 +1,41 @@
 # Semantic search architecture (M6.A)
 
-**Status: design only.** This document proposes the M6 architecture and verification
-contracts. It adds no runtime behavior, dependency, model artifact, database
-migration, personal indexing, or production activation. Model and performance
-choices below are recommendations to test, not results measured by RecallDesk.
+**Status: M6.B.1 contracts implemented; semantic search remains inactive.**
+This document proposes the M6 architecture and verification contracts. The
+independent `recalldesk-inference` crate contains bounded model and inference
+contracts plus a deterministic synthetic backend. It adds no model artifact,
+database migration, personal indexing, production activation, or external
+dependency. Model and performance choices below are recommendations to test,
+not results measured by RecallDesk.
+
+## M6.B.1 runtime foundation
+
+The independent crate validates a versioned model identity, trusted-manifest
+metadata, artifact names/sizes/SHA-256 fields, tokenizer revision and token cap,
+pooling/normalization/runtime versions, and output dimension. The manifest is
+metadata only: `ArtifactVerifier` is the future trusted byte-verification
+boundary; no artifact is read, hashed or loaded by this crate. A caller must
+authenticate the manifest source and implement exact-size/SHA-256 verification
+before a real loader can be added. Model license and notices remain subject to
+the pinned-artifact redistribution review.
+
+Requests are limited to eight nonempty sequences of at most 256 nonzero token
+IDs within the declared vocabulary size. Embedding results must match model identity, batch size and dimension,
+contain only finite values, and have a nonzero approximately unit L2 norm.
+The synthetic backend produces deterministic unit vectors for contract tests;
+it is not a semantic model or a relevance benchmark. Cooperative cancellation
+is checked before load, during each synthetic batch item and before return.
+`Unloaded`/`Ready`/`Busy` lifecycle states and structured errors cover invalid
+transitions. `ResourceAdmission` accepts a lease from the future shared
+aggregate ledger; `infer_admitted` reserves token and output payload bytes
+before inference and holds the lease until synchronous completion. Model
+weights, runtime memory, native worker lifetime and cleanup reservations must
+be owned by the future app/worker integration. This estimate is not an RSS cap.
+
+No Tauri command, frontend path, database migration, file read, independent
+resource ledger or native worker was added. Existing database authorization,
+single SQLite owner, worker containment and synthetic-fixture isolation remain
+the integration boundaries for later milestones.
 
 M6 is the V0.2 roadmap work for local embeddings and hybrid retrieval. It must
 reuse the existing extraction segments, database authorization boundary, SQLite

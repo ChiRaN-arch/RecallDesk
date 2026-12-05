@@ -2685,6 +2685,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "recalldesk-inference"
+version = "0.1.0"
+
+[[package]]
 name = "recalldesk-search"
 version = "0.1.0-dev"
 dependencies = [
