@@ -1387,6 +1387,7 @@ fn public_result(
         pdf_metadata: None,
         document_parts,
         parser_identity: Some("docx-core/1".into()),
+        worksheets: vec![],
     }
 }
 

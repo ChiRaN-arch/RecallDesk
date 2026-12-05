@@ -52,6 +52,7 @@ fn kill_failed_spawn(child: &mut Child) {
 }
 
 mod docx_validation;
+mod xlsx_validation;
 
 pub struct SpawnedWorker {
     office_probe: bool,
@@ -387,6 +388,10 @@ fn is_docx_request(request: &ExtractionRequest) -> bool {
             && request.bytes.starts_with(b"PK\x03\x04"))
 }
 
+fn is_xlsx_request(request: &ExtractionRequest) -> bool {
+    request.format_hint == crate::DocumentFormat::Spreadsheet
+}
+
 pub fn validate_result(
     request: &ExtractionRequest,
     result: &ExtractionResult,
@@ -401,14 +406,25 @@ fn validate_result_inner(
     budget: &ResourceBudget,
     office_probe: bool,
 ) -> Result<(), ExtractionFailure> {
-    if is_docx_request(request) && !office_probe {
-        docx_validation::validate(result, budget)?;
-    } else if result.parser_identity.is_some()
-        || !result.document_parts.is_empty()
+    if is_xlsx_request(request) {
+        xlsx_validation::validate(request, result, budget)?;
+    } else if !result.worksheets.is_empty()
         || result
             .segments
             .iter()
-            .any(|s| matches!(s.location, crate::SourceLocation::DocumentPart { .. }))
+            .any(|s| matches!(s.location, crate::SourceLocation::SpreadsheetCell { .. }))
+    {
+        return Err(ExtractionFailure::IpcProtocol);
+    }
+    if is_docx_request(request) && !office_probe {
+        docx_validation::validate(result, budget)?;
+    } else if !is_xlsx_request(request)
+        && (result.parser_identity.is_some()
+            || !result.document_parts.is_empty()
+            || result
+                .segments
+                .iter()
+                .any(|s| matches!(s.location, crate::SourceLocation::DocumentPart { .. })))
     {
         return Err(ExtractionFailure::IpcProtocol);
     }
@@ -602,6 +618,8 @@ pub fn run_synthetic_worker<R: Read, W: Write>(
         let data = String::from_utf8_lossy(&request.bytes).into_owned();
         let result = if is_docx_request(&request) {
             crate::office::docx::extract(&request, budget, &crate::Cancellation::default())
+        } else if is_xlsx_request(&request) {
+            crate::office::xlsx::extract(&request, budget, &crate::Cancellation::default())
         } else if data.contains("crash") {
             std::process::exit(9);
         } else if data.contains("timeout") {
@@ -624,6 +642,7 @@ pub fn run_synthetic_worker<R: Read, W: Write>(
                 pdf_metadata: None,
                 document_parts: vec![],
                 parser_identity: None,
+                worksheets: vec![],
             }
         } else if data.contains("unsupported") {
             ExtractionResult {
@@ -642,6 +661,7 @@ pub fn run_synthetic_worker<R: Read, W: Write>(
                 pdf_metadata: None,
                 document_parts: vec![],
                 parser_identity: None,
+                worksheets: vec![],
             }
         } else if data.contains("partial") {
             let mut result = synthetic_result(request, budget);

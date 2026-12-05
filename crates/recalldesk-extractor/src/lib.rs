@@ -12,7 +12,8 @@ pub use contracts::{
     DocumentPartKind, DocumentPartLocation, DocumentPartMetadata, ExtractionFailure,
     ExtractionRequest, ExtractionResult, ExtractionState, ExtractionStatistics, ExtractionWarning,
     ExtractionWarningKind, JobId, ParserCapabilities, PdfMetadata, SectionAssociation,
-    SectionReferenceType, SegmentKind, SourceLanguage, SourceLocation, TextMetadata, TextSegment,
+    SectionReferenceType, SegmentKind, SourceLanguage, SourceLocation, SpreadsheetContentRole,
+    SpreadsheetValueKind, TextMetadata, TextSegment, WorksheetId, WorksheetMetadata,
 };
 pub use ipc::{IpcEnvelope, IpcError, IpcMessage, PROTOCOL_VERSION};
 pub use job::{JobManager, JobRecord, JobStatus};

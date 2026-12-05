@@ -116,8 +116,47 @@ pub enum DocumentPartLocation {
     },
 }
 
+/// One-based logical ID among visible worksheets, in workbook order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct WorksheetId(pub u32);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorksheetMetadata {
+    pub id: WorksheetId,
+    pub name: String,
+    pub workbook_ordinal: u32,
+    pub package_part: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpreadsheetValueKind {
+    Empty,
+    Number,
+    SharedString,
+    InlineString,
+    Boolean,
+    Error,
+    Date,
+    StoredString,
+    Formula,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpreadsheetContentRole {
+    Value,
+    FormulaText,
+    CachedResult,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SourceLocation {
+    SpreadsheetCell {
+        worksheet_id: WorksheetId,
+        row: u32,
+        column: u32,
+        value_kind: SpreadsheetValueKind,
+        role: SpreadsheetContentRole,
+    },
     DocumentPart {
         part_id: DocumentPartId,
         location: DocumentPartLocation,
@@ -306,4 +345,6 @@ pub struct ExtractionResult {
     pub document_parts: Vec<DocumentPartMetadata>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parser_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worksheets: Vec<WorksheetMetadata>,
 }

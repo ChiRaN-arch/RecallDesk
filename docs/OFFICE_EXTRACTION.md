@@ -1,6 +1,6 @@
 # Office package and XML foundation
 
-This document records the M4.E.1 foundation. M4.E.2 now adds contained DOCX extraction under protocol version 3; see [DOCX acceptance and limitations](DOCX_EXTRACTION.md). XLSX/PPTX remain identification-only.
+This document records the Office package foundation and subsequent contained parser milestones. M4.E.2 added contained DOCX extraction; M4.E.3.E adds contained XLSX extraction over protocol version 4. See [DOCX acceptance and limitations](DOCX_EXTRACTION.md) and [XLSX extraction](XLSX_EXTRACTION.md). PPTX remains identification-only.
 
 M4.E.1 implements reusable package validation and identification for generated synthetic Office packages. It does not extract DOCX paragraphs, XLSX cells or PPTX slides. Personal extraction, automatic extraction, Tauri extraction commands, content indexing and permanent persistence remain disabled.
 
@@ -210,3 +210,9 @@ Review covered the complete uncommitted patch on `feature/document-extraction`, 
 Additional regressions exercise valid distinct local headers with overlapping ranges, malformed offsets/comments, ZIP64 locators in directory comments, encryption/alias extras, namespace spoofing, disconnected cycles and memoized longest-path enforcement. An actual contained child receives a one-nanosecond deadline while its parent uses a generous deadline; the child reports `TimedOut` and is reaped. Existing memory-policy, cancellation and termination regressions remain passing.
 
 No public resource-limit values, dependencies or IPC frame fields changed during acceptance. The seven Office budget defaults/ranges above remain accurate. The raw-XML processing counter reuses the existing aggregate cap; actual decompression, decoded text, events and traversal retain separate counters. One detection byte and bounded library/token allocations remain explicitly distinguished from hard Windows committed-memory containment. Complete Office parser registration, Tauri extraction APIs, personal/automatic extraction and permanent persistence remain disabled. M4.E.2 is not implemented.
+
+## Current status: M4.E.3.E
+
+The earlier M4.E.1/E.2 completion notes above are historical. The existing Office package/XML foundation now serves both contained `docx-core/1` and `xlsx-core/1` extraction in the same worker architecture. XLSX uses a Spreadsheet format hint and validated package contents; it has no direct registry fallback. Protocol v4 is enforced in request/response frame headers and JSON envelopes. DOCX remains supported; PPTX extraction remains unsupported.
+
+XLSX worker resource limits use the established numeric startup arguments and Windows Job Object memory/process controls. Parent validation independently checks worksheet metadata, cell location/role structure, byte/count statistics and public representation budgets. It cannot prove extraction fidelity, source visibility or hidden-element filtering without independently inspecting the original document. Windows Job Objects are not a filesystem/network sandbox. Personal extraction, automatic indexing, frontend extraction APIs and persistence remain disabled. M4.G/M4.H aggregate-memory, executable trust, broader sandboxing, privacy and authorization gates remain open.

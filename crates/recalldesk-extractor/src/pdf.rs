@@ -386,6 +386,7 @@ pub fn extract_pdf(
             pdf_metadata,
             document_parts: vec![],
             parser_identity: None,
+            worksheets: vec![],
         };
     }
     ExtractionResult {
@@ -411,6 +412,7 @@ pub fn extract_pdf(
         pdf_metadata,
         document_parts: vec![],
         parser_identity: None,
+        worksheets: vec![],
     }
 }
 
@@ -519,5 +521,6 @@ fn terminal(
         pdf_metadata,
         document_parts: vec![],
         parser_identity: None,
+        worksheets: vec![],
     }
 }

@@ -337,6 +337,7 @@ pub fn extract_text(
         pdf_metadata: None,
         document_parts: vec![],
         parser_identity: None,
+        worksheets: vec![],
     }
 }
 
@@ -590,5 +591,6 @@ fn terminal(
         pdf_metadata: None,
         document_parts: vec![],
         parser_identity: None,
+        worksheets: vec![],
     }
 }
