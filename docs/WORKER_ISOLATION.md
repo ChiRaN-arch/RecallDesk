@@ -1,5 +1,54 @@
 # M4.G.5.1 Windows worker isolation prototype
 
+## G.5.2.C isolated synthetic dispatch
+
+Windows SpawnedWorker now requires the native AppContainer backend. Setup
+failure returns an error without retrying through Child. Release trust remains
+disabled by VerifiedWorker::development; this does not activate production.
+The shared launcher uses the existing WorkerJob policy (one process, per-process
+and aggregate job memory limits, kill on close). Trust rechecking, token checks
+and job assignment precede resume and request bytes. Budget arguments continue
+through the existing IPC v5 worker and result validator.
+
+Dispatch inherits exactly stdin, stdout and a write-only NUL stderr handle.
+Parent pipe ends are not inheritable; local child ends close after launch.
+Standalone probes retain their two-handle transcript setup. Supplying canonical
+application and working-directory paths in the same form fixes the native
+path-prefix mismatch observed by the existing trust regression.
+
+Partially failed creation terminates and confirms process signaling before
+returning. An unconfirmed cleanup maps to IpcError::CleanupUnconfirmed, which
+JobManager maps to WorkerCleanupFailed and quarantines the owned reservation.
+Confirmed setup failures and completed/cancelled jobs follow the existing
+reservation release/retention transitions. The added injected postcreation
+failure test exercises termination before job assignment or resume. Existing
+managed failure, concurrent cancellation and cleanup-quarantine regressions
+remain enabled; the quarantine test simulates OS cleanup failure rather than
+inducing an actual unkillable process.
+
+Remaining limits: network evidence covers one reachable owned IPv4 loopback TCP
+endpoint; other transports and host policies remain unverified. Loader access
+depends on the installation layout; DLL hardening in main cannot constrain
+imports resolved before main. Profile deletion remains best effort. Production
+packaging authenticity, runtime dependency trust and source broker lifecycle
+remain prerequisites. Profile provisioning and OS scheduling can consume a
+job's existing deadline; no deadline increase is introduced.
+
+Verification: extractor 345 passed, zero failed, one ignored (344 preserved
+plus the partial-launch regression); workspace 447 passed, zero failed, six
+ignored with `cargo test --workspace --locked -j1 -- --test-threads=1`.
+Workspace build and strict all-target Clippy, Rustfmt, npm format and diff checks
+pass. Existing end-to-end text, PDF, DOCX, XLSX and PPTX tests run through native
+dispatch, as do mixed-format JobManager and concurrent cancellation tests.
+The default parallel workspace run failed the existing 100 ms crash-result
+assertion: isolation provisioning can exhaust that short job deadline under
+load. It passes independently and in the serial workspace run. Deadlines and
+assertions were preserved; this timing sensitivity remains a verification limit.
+Logs are under `.desktop-review/g52c-*`.
+
+The sections below preserve earlier milestone evidence and historical state;
+their statements about unchanged dispatch are superseded by G.5.2.C.
+
 ## Current G.5.2 standalone verification
 
 G.5.2.B adds a private native backend to WorkerProcess, enabled for Windows

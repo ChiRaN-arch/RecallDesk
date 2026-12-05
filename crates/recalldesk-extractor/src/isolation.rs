@@ -1,10 +1,9 @@
 //! Standalone Windows isolation capability prototype (M4.G.5.1).
 //!
-//! This module is deliberately not used by `SpawnedWorker` or `JobManager`.
-//! It evaluates the native primitives needed for a future launch boundary and
-//! fails closed when Windows cannot create the restricted primary token.
+//! Windows synthetic dispatch uses the shared AppContainer launcher.
+//! The earlier restricted-token capability API remains for regression coverage.
 
-#[cfg(all(windows, test))]
+#[cfg(windows)]
 pub(crate) mod appcontainer;
 #[cfg(all(windows, test))]
 mod appcontainer_probe;

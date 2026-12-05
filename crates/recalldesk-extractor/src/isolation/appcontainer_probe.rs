@@ -82,7 +82,7 @@ fn probe(executable: &Path, mode: &str) -> Result<(), String> {
         event.as_raw_handle() as usize
     ));
 
-    let native = super::appcontainer::launch(executable, &command, handles, 256 * 1024 * 1024)?;
+    let native = super::appcontainer::launch(executable, &command, &handles, 256 * 1024 * 1024)?;
     let child = &native.child;
     let result = (|| {
         if unsafe { WaitForSingleObject(child.as_raw_handle(), 5000) } != WAIT_OBJECT_0 {

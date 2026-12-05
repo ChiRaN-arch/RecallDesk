@@ -266,7 +266,12 @@ fn contained_worker_uses_controlled_environment_and_directory() {
         &Cancellation::default(),
         Duration::from_secs(3),
     );
-    assert_eq!(result.unwrap().state, ExtractionState::Completed);
+    assert_eq!(
+        result
+            .unwrap_or_else(|e| panic!("{e:?}; process status {:?}", worker.try_wait()))
+            .state,
+        ExtractionState::Completed
+    );
 }
 #[test]
 fn blocked_stdin_has_a_deadline_and_cancellation_and_is_reaped() {

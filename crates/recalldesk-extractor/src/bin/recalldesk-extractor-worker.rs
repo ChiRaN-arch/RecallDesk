@@ -173,14 +173,16 @@ fn fixture(mode: &str, budget: &ResourceBudget) -> Result<(), ()> {
         "hold-open" => {}
         "office-package" => {}
         "trust-probe" => {
-            if std::env::var_os("PATH").is_some()
-                || std::env::current_dir().map_err(|_| ())?
-                    != std::env::current_exe()
-                        .map_err(|_| ())?
-                        .parent()
-                        .ok_or(())?
+            if std::env::var_os("PATH").is_some() {
+                std::process::exit(31);
+            }
+            if std::env::current_dir().map_err(|_| ())?
+                != std::env::current_exe()
+                    .map_err(|_| ())?
+                    .parent()
+                    .ok_or(())?
             {
-                return Err(());
+                std::process::exit(32);
             }
         }
         _ => return Err(()),

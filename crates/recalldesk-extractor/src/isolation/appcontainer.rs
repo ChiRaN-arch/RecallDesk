@@ -10,7 +10,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::*,
     Security::{Isolation::*, *},
-    System::{JobObjects::*, Threading::*},
+    System::Threading::*,
 };
 
 fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
@@ -49,10 +49,12 @@ pub(super) fn error(stage: &str) -> String {
 }
 
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
+thread_local! { pub(crate) static FAIL_SETUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 pub(crate) struct NativeProcess {
     pub(crate) child: OwnedHandle,
     _thread: OwnedHandle,
-    job: OwnedHandle,
+    job: crate::windows_job::WorkerJob,
     _profile: Profile,
     pub(crate) id: u32,
 }
@@ -73,7 +75,7 @@ impl NativeProcess {
     }
     pub(crate) fn terminate(&self) {
         unsafe {
-            TerminateJobObject(self.job.as_raw_handle(), 1);
+            self.job.terminate();
             TerminateProcess(self.child.as_raw_handle(), 1);
         }
     }
@@ -91,13 +93,16 @@ impl Drop for NativeProcess {
     }
 }
 /// Handles must be live, inheritable and retained through this call.
-/// Only the two explicitly supplied handles are inherited.
+/// Only the supplied input, output and optional error handles are inherited.
 pub(crate) fn launch(
     executable: &Path,
     command: &std::ffi::OsStr,
-    handles: [HANDLE; 2],
+    handles: &[HANDLE],
     memory: u64,
 ) -> Result<NativeProcess, String> {
+    if !(2..=3).contains(&handles.len()) {
+        return Err("invalid handle allowlist".to_owned());
+    }
     let verified = crate::worker_trust::VerifiedWorker::development(executable)
         .map_err(|_| "executable trust rejected")?;
     let name = wide(std::ffi::OsStr::new(&format!(
@@ -152,7 +157,7 @@ pub(crate) fn launch(
         (
             PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
             handles.as_ptr().cast_mut().cast(),
-            size_of_val(&handles),
+            size_of_val(handles),
         ),
     ] {
         if unsafe {
@@ -170,31 +175,14 @@ pub(crate) fn launch(
             return Err(error("attribute update"));
         }
     }
-    let raw_job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-    if raw_job.is_null() {
-        return Err(error("job create"));
-    }
-    let job = unsafe { OwnedHandle::from_raw_handle(raw_job) };
-    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
-        | JOB_OBJECT_LIMIT_PROCESS_MEMORY
-        | JOB_OBJECT_LIMIT_JOB_MEMORY;
-    limits.BasicLimitInformation.ActiveProcessLimit = 1;
-    limits.ProcessMemoryLimit = usize::try_from(memory).map_err(|_| "memory overflow")?;
-    limits.JobMemoryLimit = limits.ProcessMemoryLimit;
-    if unsafe {
-        SetInformationJobObject(
-            job.as_raw_handle(),
-            JobObjectExtendedLimitInformation,
-            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-            size_of_val(&limits) as u32,
-        )
-    } == 0
-    {
-        return Err(error("job limits"));
-    }
-    let application = wide(verified.path.as_os_str());
+    let job = crate::windows_job::WorkerJob::new(memory).map_err(|_| "job limits")?;
+    // Use the same canonical path form as the controlled working directory.
+    let application = wide(
+        verified
+            .directory
+            .join(verified.path.file_name().ok_or("image name")?)
+            .as_os_str(),
+    );
     let directory = wide(verified.directory.as_os_str());
     let mut startup: STARTUPINFOEXW = unsafe { zeroed() };
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
@@ -202,7 +190,7 @@ pub(crate) fn launch(
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     startup.StartupInfo.hStdInput = handles[0];
     startup.StartupInfo.hStdOutput = handles[1];
-    startup.StartupInfo.hStdError = handles[1];
+    startup.StartupInfo.hStdError = *handles.get(2).unwrap_or(&handles[1]);
     let mut command = wide(command);
     let mut process: PROCESS_INFORMATION = unsafe { zeroed() };
     let mut policy = std::process::Command::new(&verified.path);
@@ -289,7 +277,11 @@ pub(crate) fn launch(
     let thread = unsafe { OwnedHandle::from_raw_handle(process.hThread) };
     // Every path after creation terminates and waits, including setup failure.
     let result: Result<(), String> = (|| {
-        if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
+        #[cfg(test)]
+        if FAIL_SETUP.replace(false) {
+            return Err("injected postcreation failure".to_owned());
+        }
+        if job.assign_handle(child.as_raw_handle()).is_err() {
             return Err(error("job assignment"));
         }
         verified
