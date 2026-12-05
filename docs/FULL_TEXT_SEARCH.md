@@ -143,3 +143,87 @@ The storage review confirms production content storage is still inactive. `Datab
 The affected database, full-text, app, extractor and filename-search suites passed 470 tests; six opt-in/subprocess helper tests remained ignored. New database regressions cover interrupted publication rollback, stale claim rejection, scan-observation invalidation, root removal/orphan cleanup, bounded FTS recovery and page-cap rollback. The synthetic ticket-drop regression additionally asserts that the aggregate JobManager reservation total returns to zero. Strict all-target Clippy (`-D warnings`), workspace Rustfmt, Prettier and `git diff --check` passed using locked/offline builds and the process-local low-memory settings documented in `EXTRACTION_RESOURCES.md`.
 
 No new dependency, personal indexing or production content persistence is authorized. Production remains blocked on recovery/rebuild design for any future persistent index, provisioned and verified private storage including SQLite sidecars, explicit deletion/retention guarantees, broader resource/RSS evidence, and a separate M5.G activation decision.
+
+## M5.G activation review and synthetic runtime acceptance (2026-12-06)
+
+This review completes M5.G verification for the selected SQLite FTS5 engine in
+the current synthetic-only prototype. It does not authorize personal content
+extraction/indexing, permanent content storage, or production activation.
+
+### Native desktop smoke evidence
+
+The Windows x64 Tauri application was launched with the documented process-local
+low-memory desktop build settings and a test-only loopback WebView2 DevTools
+port. Smoke tests exercised the actual Tauri/WebView2 window and backend, not
+mocked IPC:
+
+- The demo loaded and completed with 96 synthetic records. Filename search,
+  category filtering, pagination, stale-query handling, disabled-root
+  invalidation, metadata details and theme switching all passed.
+- In demo-content mode, the query `sample` returned a 25-row page with marked
+  matches and visible `Synthetic full-text · LastObserved` status. A
+  no-match query showed the synthetic-content empty state; restoring the query
+  returned results. The only root was synthetic, and the UI explicitly stated
+  selected-folder contents were unavailable.
+- The native picker cancellation path returned with zero roots. Selection of
+  the controlled synthetic fixture was verified before starting a manual scan;
+  the scan completed with 1,098 records committed in 107.4 ms. SHA-256 and
+  length snapshots of all 1,098 fixture files were unchanged.
+- Reset cleared the session-only database to zero roots and records. The
+  selected fixture was not deleted or modified, and no selected-folder file
+  contents were read.
+- A second clean launch reached `ready` with zero roots and records, then closed
+  through the native window's `WM_CLOSE` path.
+
+An initial UIAutomation attempt did not capture the picker; a non-synthetic
+root was briefly registered in the fresh in-memory session. It was not scanned;
+only that session registration was removed. The picker was then cancelled and
+retested with the controlled synthetic fixture and a pre-scan path guard.
+
+### AppContainer stability review
+
+Current Windows extraction dispatch uses the native AppContainer launcher
+through `SpawnedWorker`; it does not fall back to an unrestricted `Command`
+launch. The five independently supervised probes (IPC, excluded handle,
+filesystem, network and child-process creation) passed in three serial runs
+(15/15), followed by one transcript-capture run (5/5). Every child exited
+normally and cleanup was confirmed. Observed outcomes included byte-exact
+synthetic IPC, `ERROR_INVALID_HANDLE` (6) for the excluded event,
+`ERROR_ACCESS_DENIED` (5) for filesystem and child creation, and blocked
+loopback TCP (300 ms timeout) with no UDP datagram delivered to the owned
+listener. The existing suite also passed these probes as part of the workspace
+run.
+
+The AppContainer profile registry snapshot contained one pre-existing
+`RecallDesk.Synthetic.Native.*` record with no active owner after the repeat
+batch; the final snapshot after the transcript run contained zero such records.
+No profile was manually deleted, and the transient record's origin could not
+be established. Profile deletion remains best-effort: `Profile::drop` discards
+the `DeleteAppContainerProfile` result, so cleanup failures are not surfaced.
+The passing runs demonstrate no retained profiles at the final check, not a
+reliable cleanup guarantee under every OS failure.
+
+### M5.G verification and verdict
+
+| Validation                                                               |                                               Result |
+| ------------------------------------------------------------------------ | ---------------------------------------------------: |
+| `cargo test --workspace --locked -j 1`                                   |                      487 passed, 0 failed, 7 ignored |
+| Focused AppContainer stability probes                                    | 15/15 across three serial runs; 5/5 transcript rerun |
+| `cargo clippy --workspace --all-targets --locked -j 1 -- -D warnings`    |                                               Passed |
+| `cargo build --workspace --locked -j 1` and `cargo fmt --all -- --check` |                                               Passed |
+| Frontend format, lint, typecheck, build                                  |                                               Passed |
+| Frontend tests                                                           |                                            21 passed |
+| Native desktop/WebView2 synthetic smoke                                  |                               Passed; evidence above |
+
+Cargo checks used the process-local low-memory settings documented in
+`EXTRACTION_RESOURCES.md`; no global build configuration was changed.
+
+**Verdict: M5.G is accepted for synthetic-only engineering verification.
+Production activation is not accepted.** Release extraction remains debug-gated;
+worker packaging authenticity and protected installation, runtime DLL review,
+reliable AppContainer profile cleanup, private managed storage (including
+SQLite sidecars and temporary files), persistent-index recovery, explicit
+retention/deletion guarantees, broader application memory/RSS evidence, and
+personal-source authorization/lifecycle controls remain open. No personal
+content was indexed, no permanent content storage was enabled, and no
+production activation was performed.
