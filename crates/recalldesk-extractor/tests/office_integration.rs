@@ -394,7 +394,7 @@ fn synthetic_index_rejects_stale_disabled_changed_and_failed_replacement() {
         .unwrap()
         .0
         .len(),
-        1
+        0
     );
 
     let mut cancelled = submit(&mut db).unwrap();
@@ -429,7 +429,7 @@ fn synthetic_index_rejects_stale_disabled_changed_and_failed_replacement() {
         .unwrap()
         .0
         .len(),
-        1
+        0
     );
 
     let mut disabled = submit(&mut db).unwrap();
@@ -550,12 +550,10 @@ fn dropped_synthetic_ticket_cancels_and_releases_result_slot() {
         .0
         .is_empty()
     );
+    let resources = manager.resource_snapshot().unwrap();
+    assert_eq!(resources.current_total, ResourceBytes(0));
     assert_eq!(
-        manager
-            .resource_snapshot()
-            .unwrap()
-            .current
-            .get(ResourceCategory::RetainedResults),
+        resources.current.get(ResourceCategory::RetainedResults),
         ResourceBytes(0)
     );
     manager.shutdown();

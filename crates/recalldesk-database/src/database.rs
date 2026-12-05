@@ -731,6 +731,7 @@ impl Database {
     }
 
     fn write_batch(&mut self, root_id: i64, session_id: i64, batch: &[FileMetadata]) -> Result<()> {
+        let synthetic_content = self.synthetic_content;
         let tx = self.conn.transaction()?;
         let previous: Option<i64> = tx.query_row(
             "SELECT s.files_written FROM sessions s JOIN roots r ON r.id=s.root_id WHERE s.id=?1 AND s.root_id=?2 AND s.state='running' AND r.enabled=1",
@@ -748,6 +749,56 @@ impl Database {
                 let (cs, cn) = timestamp(f.created)?;
                 let (ms, mn) = timestamp(f.modified)?;
                 let (as_, an) = timestamp(f.accessed)?;
+                let size = to_i64(f.size)?;
+                let existing: Option<(i64, i64, Option<i64>, Option<i64>)> = if synthetic_content {
+                    tx.query_row(
+                        "SELECT id,size,modified_s,modified_ns FROM files WHERE path=?1",
+                        [&path],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    )
+                    .optional()?
+                } else {
+                    None
+                };
+                if let Some((file_id, old_size, old_modified_s, old_modified_ns)) = existing {
+                    let observation_changed =
+                        (old_size, old_modified_s, old_modified_ns) != (size, ms, mn);
+                    let stale_session: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM content_sources WHERE file_id=?1 AND root_id=?2 AND session_id<>?3)",
+                        params![file_id, root_id, session_id],
+                        |row| row.get(0),
+                    )?;
+                    if observation_changed || stale_session {
+                        let deleted = if observation_changed {
+                            tx.execute("DELETE FROM content_sources WHERE file_id=?1", [file_id])
+                        } else {
+                            tx.execute(
+                                "DELETE FROM content_sources WHERE file_id=?1 AND root_id=?2",
+                                params![file_id, root_id],
+                            )
+                        }
+                        .map_err(crate::content::content_sql)?;
+                        if deleted > 0 || observation_changed {
+                            let generation: Option<i64> = tx
+                                .query_row(
+                                    "SELECT generation FROM content_claims WHERE file_id=?1",
+                                    [file_id],
+                                    |row| row.get(0),
+                                )
+                                .optional()?;
+                            if let Some(generation) = generation {
+                                let next = generation.checked_add(1).ok_or(Error::NumericRange)?;
+                                if tx.execute(
+                                    "UPDATE content_claims SET generation=?1 WHERE file_id=?2 AND generation=?3",
+                                    params![next, file_id, generation],
+                                )? != 1
+                                {
+                                    return Err(Error::InvalidTransition);
+                                }
+                            }
+                        }
+                    }
+                }
                 let display_filename = f.file_name.to_string_lossy();
                 let changed = insert.execute(params![
                     &path,
@@ -759,7 +810,7 @@ impl Database {
                         .as_ref()
                         .map(|s| encode_native_path(Path::new(s))),
                     f.parent.as_ref().map(|p| encode_native_path(p)),
-                    to_i64(f.size)?,
+                    size,
                     cs,
                     cn,
                     ms,

@@ -291,7 +291,7 @@ pub(crate) fn check_integrity(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn content_sql(error: rusqlite::Error) -> Error {
+pub(crate) fn content_sql(error: rusqlite::Error) -> Error {
     match &error {
         rusqlite::Error::SqliteFailure(inner, _) if inner.code == rusqlite::ErrorCode::DiskFull => {
             Error::ResourceLimit("content database pages")
@@ -507,6 +507,70 @@ impl Drop for ResetProgress<'_> {
 }
 
 impl Database {
+    /// Rebuilds the synthetic in-memory FTS index from its authoritative segment table.
+    /// The caller supplies a VM-step budget; the database page cap remains in force.
+    pub fn recover_synthetic_content_index(
+        &mut self,
+        max_vm_steps: u64,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        if !self.synthetic_content {
+            return Err(Error::Security(
+                "persistent content index recovery is disabled",
+            ));
+        }
+        if !(1_000..=100_000_000).contains(&max_vm_steps) {
+            return Err(Error::InvalidInput("invalid content recovery work limit"));
+        }
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+
+        let steps = Arc::new(AtomicU64::new(0));
+        let work = steps.clone();
+        let token = cancel.clone();
+        self.conn.progress_handler(
+            1_000,
+            Some(move || {
+                token.is_cancelled() || work.fetch_add(1_000, Ordering::Relaxed) >= max_vm_steps
+            }),
+        )?;
+        let reset = ResetProgress(&mut self.conn);
+        let recovery = (|| -> Result<()> {
+            let tx = reset.0.transaction()?;
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            tx.execute(
+                "INSERT INTO content_segments_fts(content_segments_fts) VALUES('rebuild')",
+                [],
+            )
+            .map_err(content_sql)?;
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            check_integrity(&tx)?;
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            tx.commit().map_err(content_sql)?;
+            Ok(())
+        })();
+        drop(reset);
+        match recovery {
+            Err(Error::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
+                if error.code == rusqlite::ErrorCode::OperationInterrupted =>
+            {
+                if cancel.is_cancelled() {
+                    Err(Error::Cancelled)
+                } else {
+                    Err(Error::ResourceLimit("content index recovery work"))
+                }
+            }
+            result => result,
+        }
+    }
+
     /// Issues a newer claim for a synthetic job. Older claims cannot publish.
     pub fn claim_synthetic_content(
         &mut self,
@@ -683,9 +747,11 @@ impl Database {
         let modified_ns = source.modified.map(|(_, ns)| i64::from(ns));
         let modified_s = source.modified.map(|(s, _)| s);
         let tx = self.conn.transaction()?;
-        let current: Option<(i64,Option<i64>,Option<i64>)> = tx.query_row(
-            "SELECT f.size,f.modified_s,f.modified_ns FROM files f JOIN memberships m ON m.file_id=f.id AND m.root_id=?2 JOIN roots r ON r.id=m.root_id AND r.enabled=1 WHERE f.id=?1 AND m.last_session_id=?3",
-            params![source.file_id,source.root_id,source.session_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+        let current: Option<(i64, Option<i64>, Option<i64>)> = tx.query_row(
+            "SELECT f.size,f.modified_s,f.modified_ns FROM files f JOIN memberships m ON m.file_id=f.id AND m.root_id=?2 JOIN roots r ON r.id=m.root_id AND r.enabled=1 JOIN content_claims c ON c.file_id=f.id AND c.generation=?4 WHERE f.id=?1 AND m.last_session_id=?3",
+            params![source.file_id, source.root_id, source.session_id, observation_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional()?;
         if current != Some((source_size, modified_s, modified_ns)) {
             return Err(Error::UnauthorizedRoot);
         }
@@ -762,7 +828,7 @@ impl Database {
         )?;
         let reset = ResetProgress(&mut self.conn);
         let query_result = (|| -> Result<(Vec<ContentHit>, bool)> {
-            let mut statement = reset.0.prepare("SELECT s.file_id,s.root_id,s.session_id,s.observation_id,s.state,g.id,g.ordinal,g.location_kind,g.location_data,substr(g.text,1,256),ft.rank FROM content_segments_fts ft JOIN content_segments g ON g.id=ft.rowid JOIN content_sources s ON s.id=g.source_id JOIN files f ON f.id=s.file_id JOIN memberships m ON m.root_id=s.root_id AND m.file_id=s.file_id AND m.last_session_id=s.session_id JOIN roots r ON r.id=m.root_id AND r.enabled=1 WHERE content_segments_fts MATCH ?1 AND f.size=s.source_size AND f.modified_s IS s.modified_s AND f.modified_ns IS s.modified_ns ORDER BY ft.rank,s.file_id,g.ordinal LIMIT ?2")?;
+            let mut statement = reset.0.prepare("SELECT s.file_id,s.root_id,s.session_id,s.observation_id,s.state,g.id,g.ordinal,g.location_kind,g.location_data,substr(g.text,1,256),ft.rank FROM content_segments_fts ft JOIN content_segments g ON g.id=ft.rowid JOIN content_sources s ON s.id=g.source_id JOIN files f ON f.id=s.file_id JOIN memberships m ON m.root_id=s.root_id AND m.file_id=s.file_id AND m.last_session_id=s.session_id JOIN roots r ON r.id=m.root_id AND r.enabled=1 JOIN content_claims c ON c.file_id=s.file_id AND c.generation=s.observation_id WHERE content_segments_fts MATCH ?1 AND f.size=s.source_size AND f.modified_s IS s.modified_s AND f.modified_ns IS s.modified_ns ORDER BY ft.rank,s.file_id,g.ordinal LIMIT ?2")?;
             let mut rows = statement.query(params![
                 match_term,
                 i64::try_from(limits.max_hits + 1).map_err(|_| Error::NumericRange)?
@@ -1028,6 +1094,12 @@ mod tests {
                     [id],
                 )
                 .unwrap();
+            db.conn
+                .execute(
+                    "INSERT INTO content_claims(file_id,generation) VALUES(?1,42)",
+                    [id],
+                )
+                .unwrap();
         }
         drop(insert);
         db
@@ -1105,6 +1177,214 @@ mod tests {
         db.delete_synthetic_content(1).unwrap();
         assert!(hits(&mut db, "echo").is_empty());
         check_integrity(&db.conn).unwrap();
+    }
+    #[test]
+    fn interrupted_publication_preserves_the_previous_revision_and_fts() {
+        let mut db = fixture(1);
+        let observation = db.claim_synthetic_content(1, 1).unwrap();
+        let publish = |db: &mut Database, text: &str, cancel: &CancellationToken| -> Result<()> {
+            db.publish_synthetic_content(
+                SyntheticContentPublication {
+                    observation: &observation,
+                    state: ContentState::Completed,
+                    parser_identity: "synthetic/interruption-test",
+                    warning_summary: "",
+                },
+                1,
+                ContentLimits::default(),
+                cancel,
+                |_| {
+                    Ok(BorrowedContentSegment {
+                        text,
+                        location_kind: LocationKind::Line,
+                        location_data: vec![1],
+                    })
+                },
+            )
+        };
+        publish(&mut db, "previous revision", &CancellationToken::default()).unwrap();
+
+        let cancel = CancellationToken::default();
+        let interrupted = db.publish_synthetic_content(
+            SyntheticContentPublication {
+                observation: &observation,
+                state: ContentState::Completed,
+                parser_identity: "synthetic/interruption-test",
+                warning_summary: "",
+            },
+            2,
+            ContentLimits::default(),
+            &cancel,
+            |ordinal| {
+                if ordinal == 0 {
+                    cancel.cancel();
+                }
+                Ok(BorrowedContentSegment {
+                    text: "interrupted replacement",
+                    location_kind: LocationKind::Line,
+                    location_data: vec![1],
+                })
+            },
+        );
+        assert!(matches!(interrupted, Err(Error::Cancelled)));
+        assert_eq!(hits(&mut db, "previous").len(), 1);
+        assert!(hits(&mut db, "interrupted").is_empty());
+        check_integrity(&db.conn).unwrap();
+    }
+
+    #[test]
+    fn newer_claim_hides_old_content_and_rejects_stale_replacement() {
+        let mut db = fixture(1);
+        db.replace_synthetic_content(
+            &source(1, "old observation"),
+            ContentLimits::default(),
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        let newer = db.claim_synthetic_content(1, 1).unwrap();
+        assert_eq!(newer.generation(), 43);
+        assert!(hits(&mut db, "old").is_empty());
+        assert!(matches!(
+            db.replace_synthetic_content(
+                &source(1, "stale replacement"),
+                ContentLimits::default(),
+                &CancellationToken::default()
+            ),
+            Err(Error::UnauthorizedRoot)
+        ));
+        assert!(hits(&mut db, "stale").is_empty());
+    }
+
+    #[test]
+    fn root_removal_and_orphan_purge_delete_content_and_claims() {
+        let mut db = fixture(1);
+        db.replace_synthetic_content(
+            &source(1, "removable content"),
+            ContentLimits::default(),
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        db.remove_root(1).unwrap();
+        assert_eq!(
+            db.conn
+                .query_row("SELECT count(*) FROM content_sources", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.conn
+                .query_row("SELECT count(*) FROM content_segments", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.conn
+                .query_row("SELECT count(*) FROM content_claims", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert!(hits(&mut db, "removable").is_empty());
+        assert_eq!(db.purge_unreferenced().unwrap(), 1);
+        assert_eq!(
+            db.conn
+                .query_row("SELECT count(*) FROM content_claims", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        check_integrity(&db.conn).unwrap();
+    }
+
+    #[test]
+    fn scan_observation_change_invalidates_content_and_old_claims() {
+        let directory = tempfile::Builder::new()
+            .prefix("recalldesk-content-lifecycle-")
+            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .unwrap();
+        let root = directory.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let file_path = root.join("sample.txt");
+        std::fs::write(&file_path, b"old observed bytes").unwrap();
+        let canonical_file = std::fs::canonicalize(&file_path).unwrap();
+        let mut db =
+            Database::open_synthetic_content_in_memory_limited(DatabaseOptions::default(), 32_768)
+                .unwrap();
+        let root_id = db
+            .register_root(&root, crate::RootOptions::default())
+            .unwrap();
+        db.scan_root(root_id, &CancellationToken::default())
+            .unwrap();
+        let stored = db.get_file(&canonical_file).unwrap().unwrap();
+        let observation = db.claim_synthetic_content(stored.id, root_id).unwrap();
+        db.publish_synthetic_content(
+            SyntheticContentPublication {
+                observation: &observation,
+                state: ContentState::Completed,
+                parser_identity: "synthetic/observation-test",
+                warning_summary: "",
+            },
+            1,
+            ContentLimits::default(),
+            &CancellationToken::default(),
+            |_| {
+                Ok(BorrowedContentSegment {
+                    text: "stale observed text",
+                    location_kind: LocationKind::Line,
+                    location_data: vec![1],
+                })
+            },
+        )
+        .unwrap();
+
+        std::fs::write(&file_path, b"new observed bytes with changed size").unwrap();
+        db.scan_root(root_id, &CancellationToken::default())
+            .unwrap();
+        assert!(hits(&mut db, "stale").is_empty());
+        assert_eq!(
+            db.conn
+                .query_row("SELECT count(*) FROM content_sources", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        let generation: i64 = db
+            .conn
+            .query_row(
+                "SELECT generation FROM content_claims WHERE file_id=?1",
+                [stored.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(generation > observation.generation() as i64);
+        assert!(matches!(
+            db.publish_synthetic_content(
+                SyntheticContentPublication {
+                    observation: &observation,
+                    state: ContentState::Completed,
+                    parser_identity: "synthetic/observation-test",
+                    warning_summary: "",
+                },
+                1,
+                ContentLimits::default(),
+                &CancellationToken::default(),
+                |_| {
+                    Ok(BorrowedContentSegment {
+                        text: "old claim text",
+                        location_kind: LocationKind::Line,
+                        location_data: vec![1],
+                    })
+                }
+            ),
+            Err(Error::UnauthorizedRoot)
+        ));
+        check_integrity(&db.conn).unwrap();
+        assert_eq!(
+            std::fs::read(&file_path).unwrap(),
+            b"new observed bytes with changed size"
+        );
     }
     #[test]
     fn rollback_preserves_old_revision_and_prevents_duplicates() {
@@ -1235,6 +1515,36 @@ mod tests {
         assert!(matches!(check_integrity(&db.conn), Err(Error::Security(_))));
     }
     #[test]
+    fn bounded_synthetic_recovery_rebuilds_fts_atomically() {
+        let mut db = fixture(1);
+        db.replace_synthetic_content(
+            &source(1, "recoverable token"),
+            ContentLimits::default(),
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO content_segments_fts(content_segments_fts) VALUES('delete-all')",
+                [],
+            )
+            .unwrap();
+        assert!(check_integrity(&db.conn).is_err());
+
+        let cancel = CancellationToken::default();
+        cancel.cancel();
+        assert!(matches!(
+            db.recover_synthetic_content_index(5_000_000, &cancel),
+            Err(Error::Cancelled)
+        ));
+        assert!(check_integrity(&db.conn).is_err());
+
+        db.recover_synthetic_content_index(5_000_000, &CancellationToken::default())
+            .unwrap();
+        assert_eq!(hits(&mut db, "recoverable").len(), 1);
+        check_integrity(&db.conn).unwrap();
+    }
+    #[test]
     fn content_migration_collision_rolls_back_version_three() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("metadata.sqlite3");
@@ -1298,6 +1608,10 @@ mod tests {
         ));
         assert!(matches!(
             db.delete_synthetic_content(1),
+            Err(Error::Security(_))
+        ));
+        assert!(matches!(
+            db.recover_synthetic_content_index(5_000_000, &CancellationToken::default()),
             Err(Error::Security(_))
         ));
     }
