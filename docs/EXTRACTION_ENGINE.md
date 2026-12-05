@@ -1,5 +1,16 @@
 # Extraction engine architecture
 
+M4.F.1/F.2 add validated borrowed consumption and constant-time shared metadata
+resolution. M4.F.3 reviews the implementation, enforces budget/input admission at
+the shared parent validation boundary, tightens observable PDF page accounting
+and resets statistics when a late PDF resource failure discards output. See
+[Structured extraction consumers](STRUCTURED_OUTPUT.md) for the actual API,
+reproductions, ownership, validation costs, acceptance and M5 expectations.
+Validation establishes structure under the caller-supplied request/budget, not
+worker provenance, source fidelity or file authorization. Initial validation
+allocates; subsequent segment resolution does not. IPC remains version 5 and
+personal extraction remains disabled.
+
 M4.E.4.F closes reproduced PPTX relationship-cycle/depth, notes-ownership and
 parent structural-accounting gaps, and requires common shape trees in extracted
 slides/notes. See [PPTX final acceptance](PPTX_EXTRACTION.md#m4e4f-final-engineering-acceptance-2026-12-05)

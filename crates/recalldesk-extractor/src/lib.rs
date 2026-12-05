@@ -1,3 +1,4 @@
+mod consumer;
 pub mod contracts;
 pub mod ipc;
 pub mod job;
@@ -7,6 +8,10 @@ pub mod registry;
 pub mod text;
 pub mod worker;
 
+pub use consumer::{
+    LocationResolutionError, ResolvedMetadata, ResolvedSegment, ValidatedContent,
+    ValidatedContentError,
+};
 pub use contracts::{
     AuthorizedSourceIdentity, Cancellation, DetectedEncoding, DocumentFormat, DocumentPartId,
     DocumentPartKind, DocumentPartLocation, DocumentPartMetadata, ExtractionFailure,

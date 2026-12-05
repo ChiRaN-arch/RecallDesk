@@ -374,8 +374,8 @@ pub fn extract_pdf(
             warnings,
             statistics: ExtractionStatistics {
                 input_bytes: request.bytes.len() as u64,
-                output_text_bytes: output_bytes,
-                segment_count: segments.len().min(u32::MAX as usize) as u32,
+                output_text_bytes: 0,
+                segment_count: 0,
                 elapsed_ms: started.elapsed().as_millis() as u64,
             },
             failure: Some(ExtractionFailure::ResourceLimitExceeded),

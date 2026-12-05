@@ -165,6 +165,96 @@ fn pdf_fixture(page_texts: &[&str]) -> Vec<u8> {
 }
 
 #[test]
+fn consumer_rejects_contradictory_pdf_metadata() {
+    use recalldesk_extractor::{SegmentKind, ValidatedContent};
+    let budget = ResourceBudget::default();
+    let req = request(pdf_fixture(&["First", "Second"]));
+    let good =
+        ParserRegistry::with_document_parsers().extract(&req, &budget, &Cancellation::default());
+    let rejected: Vec<_> = (0..5)
+        .map(|case| {
+            let mut forged = good.clone();
+            let pdf = forged.pdf_metadata.as_mut().unwrap();
+            match case {
+                0 => {
+                    pdf.pages_with_text = 0;
+                    pdf.pages_without_text = 2;
+                }
+                1 => {
+                    pdf.processed_pages = 1;
+                    pdf.pages_with_text = 1;
+                }
+                2 => {
+                    pdf.total_pages = 3;
+                }
+                3 => {
+                    pdf.total_pages = 3;
+                    pdf.processed_pages = 3;
+                }
+                _ => forged.segments[0].kind = SegmentKind::Line,
+            }
+            ValidatedContent::validate(&req, &forged, &budget).is_err()
+        })
+        .collect();
+    assert_eq!(rejected, [true; 5]);
+}
+
+#[test]
+fn consumer_preserves_partial_pdf_page_coordinates() {
+    use recalldesk_extractor::{ResolvedMetadata, SourceLocation, ValidatedContent};
+    let req = request(pdf_fixture(&["", "Second", "Third"]));
+    let mut budget = ResourceBudget::default();
+    budget.limits.max_segments = 1;
+    let result =
+        ParserRegistry::with_document_parsers().extract(&req, &budget, &Cancellation::default());
+    assert_eq!(result.state, ExtractionState::Partial);
+    let view = ValidatedContent::validate(&req, &result, &budget).unwrap();
+    let segment = view.resolve(0).unwrap();
+    assert_eq!(segment.location(), &SourceLocation::Page { number: 2 });
+    assert!(matches!(segment.metadata(), ResolvedMetadata::Inline));
+    assert_eq!(view.resolved_segments().len(), 1);
+    assert_eq!(
+        view.result().pdf_metadata.as_ref().unwrap().processed_pages,
+        3
+    );
+}
+
+#[test]
+fn consumer_enforces_pdf_page_budget() {
+    use recalldesk_extractor::{ValidatedContent, ValidatedContentError};
+    let req = request(pdf_fixture(&["First", "Second"]));
+    let mut budget = ResourceBudget::default();
+    let result =
+        ParserRegistry::with_document_parsers().extract(&req, &budget, &Cancellation::default());
+    budget.limits.max_document_pages = 1;
+    assert!(matches!(
+        ValidatedContent::validate(&req, &result, &budget),
+        Err(ValidatedContentError::Invalid(
+            ExtractionFailure::ResourceLimitExceeded
+        ))
+    ));
+}
+
+#[test]
+fn late_pdf_resource_failure_has_no_published_statistics() {
+    let req = request(pdf_fixture(&["First", &"x".repeat(2048)]));
+    let mut budget = ResourceBudget::default();
+    budget.limits.max_output_text_bytes = 1024;
+    let result =
+        ParserRegistry::with_document_parsers().extract(&req, &budget, &Cancellation::default());
+    assert_eq!(result.state, ExtractionState::ResourceLimitExceeded);
+    assert!(result.segments.is_empty());
+    assert_eq!(
+        (
+            result.statistics.output_text_bytes,
+            result.statistics.segment_count
+        ),
+        (0, 0)
+    );
+    assert!(recalldesk_extractor::worker::validate_result(&req, &result, &budget).is_ok());
+}
+
+#[test]
 fn valid_single_and_multipage_pdfs_extract_in_page_order() {
     let registry = ParserRegistry::with_document_parsers();
     let budget = ResourceBudget::default();
@@ -175,6 +265,12 @@ fn valid_single_and_multipage_pdfs_extract_in_page_order() {
         &Cancellation::default(),
     );
     assert_eq!(single.state, ExtractionState::Completed);
+    let req = request(pdf_fixture(&["Hello PDF"]));
+    let content = recalldesk_extractor::ValidatedContent::validate(&req, &single, &budget).unwrap();
+    assert_eq!(
+        content.resolve(0).unwrap().location(),
+        &recalldesk_extractor::SourceLocation::Page { number: 1 }
+    );
     assert_eq!(single.segments.len(), 1);
     assert!(single.segments[0].text.contains("Hello PDF"));
     assert_eq!(

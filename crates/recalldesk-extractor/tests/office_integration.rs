@@ -125,7 +125,30 @@ fn contained_worker_roundtrips_all_office_formats_with_isolated_contracts() {
         (DocumentFormat::Presentation, pptx(), "pptx-core/1"),
     ];
     for (index, (format, bytes, parser)) in cases.into_iter().enumerate() {
-        let result = run(&request(format, bytes, index as u64 + 1), &budget);
+        let req = request(format, bytes, index as u64 + 1);
+        let result = run(&req, &budget);
+        let view =
+            recalldesk_extractor::ValidatedContent::validate(&req, &result, &budget).unwrap();
+        assert!(std::ptr::eq(view.result(), &result));
+        assert_eq!(view.segments().count(), result.segments.len());
+        for (index, resolved) in view.resolved_segments().enumerate() {
+            let resolved = resolved.unwrap();
+            assert!(std::ptr::eq(resolved.segment(), &result.segments[index]));
+            assert!(std::ptr::eq(
+                resolved.location(),
+                &result.segments[index].location
+            ));
+            match resolved.metadata() {
+                recalldesk_extractor::ResolvedMetadata::Worksheet(sheet) => {
+                    assert!(std::ptr::eq(sheet, &result.worksheets[0]))
+                }
+                recalldesk_extractor::ResolvedMetadata::Slide(slide) => {
+                    assert!(std::ptr::eq(slide, &result.presentation_slides[0]))
+                }
+                _ => assert_eq!(format, DocumentFormat::Office),
+            }
+        }
+        assert!(view.resolve(result.segments.len()).is_err());
         assert_eq!(result.state, ExtractionState::Completed, "{format:?}");
         assert_eq!(result.parser_identity.as_deref(), Some(parser));
         assert!(!result.segments.is_empty(), "{format:?}");
@@ -221,5 +244,35 @@ fn direct_registry_office_admission_stays_contained() {
         );
         assert_eq!(result.failure, Some(ExtractionFailure::WorkerExited));
         assert!(result.segments.is_empty());
+    }
+}
+
+#[test]
+fn resolved_metadata_preserves_ordinals_and_rejects_missing_references() {
+    use recalldesk_extractor::{ResolvedMetadata, SourceLocation, ValidatedContent, WorksheetId};
+    let budget = ResourceBudget::default();
+    let req = request(DocumentFormat::Spreadsheet, xlsx(), 31);
+    let mut result = run(&req, &budget);
+    result.worksheets[0].workbook_ordinal = 4;
+    let view = ValidatedContent::validate(&req, &result, &budget).unwrap();
+    match view.resolve(0).unwrap().metadata() {
+        ResolvedMetadata::Worksheet(sheet) => {
+            assert_eq!(sheet.workbook_ordinal, 4);
+            assert!(std::ptr::eq(sheet, &result.worksheets[0]));
+        }
+        _ => panic!("expected worksheet"),
+    }
+    if let SourceLocation::SpreadsheetCell { worksheet_id, .. } = &mut result.segments[0].location {
+        *worksheet_id = WorksheetId(99);
+    }
+    assert!(ValidatedContent::validate(&req, &result, &budget).is_err());
+
+    let req = request(DocumentFormat::Presentation, pptx(), 32);
+    let mut result = run(&req, &budget);
+    result.presentation_slides[0].presentation_ordinal = 5;
+    let view = ValidatedContent::validate(&req, &result, &budget).unwrap();
+    match view.resolve(0).unwrap().metadata() {
+        ResolvedMetadata::Slide(slide) => assert_eq!(slide.presentation_ordinal, 5),
+        _ => panic!("expected slide"),
     }
 }

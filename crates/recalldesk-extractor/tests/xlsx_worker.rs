@@ -124,6 +124,16 @@ fn worker_executable() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_recalldesk-extractor-worker"))
 }
 
+#[path = "support/resolution.rs"]
+mod resolution;
+
+#[test]
+fn consumer_resolves_worksheet_cells_and_roles() {
+    let req = request(workbook());
+    let result = run(&req, &ResourceBudget::default()).unwrap();
+    resolution::assert_resolution(&req, &result);
+}
+
 fn successful_result() -> ExtractionResult {
     run(&request(workbook()), &ResourceBudget::default()).unwrap()
 }

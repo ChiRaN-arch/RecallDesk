@@ -407,6 +407,9 @@ fn validate_result_inner(
     budget: &ResourceBudget,
     office_probe: bool,
 ) -> Result<(), ExtractionFailure> {
+    budget
+        .reject_input_size(request.bytes.len() as u64)
+        .map_err(|_| ExtractionFailure::ResourceLimitExceeded)?;
     let has_presentation_semantics = !result.presentation_slides.is_empty()
         || result.segments.iter().any(|s| {
             matches!(
@@ -565,11 +568,30 @@ fn validate_result_inner(
             {
                 return Err(ExtractionFailure::IpcProtocol);
             }
+            if matches!(
+                result.state,
+                ExtractionState::Completed | ExtractionState::Partial
+            ) {
+                if pdf.total_pages > budget.limits.max_document_pages {
+                    return Err(ExtractionFailure::ResourceLimitExceeded);
+                }
+                if pdf.pages_with_text as usize != result.segments.len()
+                    || (result.state == ExtractionState::Completed
+                        && (pdf.processed_pages != pdf.total_pages
+                            || pdf.pages_with_text.checked_add(pdf.pages_without_text)
+                                != Some(pdf.processed_pages)))
+                {
+                    return Err(ExtractionFailure::IpcProtocol);
+                }
+            }
             let mut previous_page = 0u32;
             for segment in &result.segments {
+                if segment.kind != crate::SegmentKind::Page {
+                    return Err(ExtractionFailure::IpcProtocol);
+                }
                 match segment.location {
                     crate::SourceLocation::Page { number }
-                        if number == 0 || number > pdf.total_pages =>
+                        if number == 0 || number > pdf.processed_pages =>
                     {
                         return Err(ExtractionFailure::IpcProtocol);
                     }

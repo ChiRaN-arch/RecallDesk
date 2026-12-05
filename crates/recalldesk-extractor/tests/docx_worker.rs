@@ -64,6 +64,16 @@ fn parent_rejects_forged_supervisor_parser_and_text_metadata() {
     );
 }
 
+#[path = "support/resolution.rs"]
+mod resolution;
+
+#[test]
+fn consumer_resolves_docx_parts_and_body() {
+    let req = request();
+    let result = run(&req, &ResourceBudget::default());
+    resolution::assert_resolution(&req, &result);
+}
+
 fn request() -> ExtractionRequest {
     let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
     let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";

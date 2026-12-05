@@ -92,6 +92,16 @@ fn parts() -> Vec<(String, Vec<u8>)> {
     ));
     e
 }
+#[path = "support/resolution.rs"]
+mod resolution;
+
+#[test]
+fn consumer_resolves_presentation_shapes_tables_and_notes() {
+    let req = request();
+    let result = run(&req, &ResourceBudget::default());
+    resolution::assert_resolution(&req, &result);
+}
+
 fn request() -> ExtractionRequest {
     ExtractionRequest {
         job_id: JobId(17),
@@ -397,7 +407,10 @@ fn forged_parent_structures_and_statistics() {
 fn independent_metadata_rectangle_and_shape_consistency_limits() {
     let r = request();
     let b = ResourceBudget::default();
-    let good = run(&r, &b);
+    let mut good = run(&r, &b);
+    // Keep the exact metadata boundary above the shared budget's 1024-byte
+    // minimum. The parent checks canonical identity syntax, not source fidelity.
+    good.presentation_slides[1].package_part = format!("ppt/slides/{}.xml", "s".repeat(900));
     let metadata: u64 = good
         .presentation_slides
         .iter()
@@ -421,6 +434,7 @@ fn independent_metadata_rectangle_and_shape_consistency_limits() {
             .sum::<u64>();
     let mut exact = b.clone();
     exact.limits.max_decoded_text_bytes = metadata;
+    assert!(exact.validate().is_ok());
     assert!(worker::validate_result(&r, &good, &exact).is_ok());
     exact.limits.max_decoded_text_bytes -= 1;
     assert_eq!(
