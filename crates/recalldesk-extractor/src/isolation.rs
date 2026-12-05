@@ -4,6 +4,9 @@
 //! It evaluates the native primitives needed for a future launch boundary and
 //! fails closed when Windows cannot create the restricted primary token.
 
+#[cfg(all(windows, test))]
+mod appcontainer_probe;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IsolationMechanism {
     RestrictedTokenWithExplicitHandleList,

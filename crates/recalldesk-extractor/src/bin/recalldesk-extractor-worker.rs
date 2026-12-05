@@ -6,6 +6,8 @@ use std::{
     io::{self, Write},
     time::Duration,
 };
+#[cfg(all(windows, debug_assertions))]
+mod isolation_probe;
 fn main() {
     #[cfg(windows)]
     if unsafe {
@@ -16,6 +18,11 @@ fn main() {
     } == 0
     {
         std::process::exit(2);
+    }
+    #[cfg(all(windows, debug_assertions))]
+    if std::env::args().nth(1).as_deref() == Some("--appcontainer-denial-probe") {
+        isolation_probe::run();
+        return;
     }
     let args: Vec<_> = std::env::args().collect();
     if args.get(1).map(String::as_str) != Some("--recalldesk-extractor-worker") {

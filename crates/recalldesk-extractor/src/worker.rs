@@ -33,6 +33,25 @@ mod docx_validation;
 mod pptx_validation;
 mod xlsx_validation;
 
+#[cfg(all(test, windows))]
+mod launch_cleanup_tests {
+    #[test]
+    fn failed_launch_reaps_owned_synthetic_child() {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "windows_job::tests::job_child"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x08000000)
+            .spawn()
+            .unwrap();
+        assert!(super::kill_failed_spawn(&mut child));
+        assert!(child.try_wait().unwrap().is_some());
+    }
+}
+
 pub struct SpawnedWorker {
     office_probe: bool,
     child: Child,

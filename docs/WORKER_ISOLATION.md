@@ -1,5 +1,56 @@
 # M4.G.5.1 Windows worker isolation prototype
 
+## Current G.5.2 standalone verification
+
+The combined ignored diagnostic has been replaced by five independently
+selectable, normally enabled tests under `isolation::appcontainer_probe`:
+`appcontainer_ipc`, `appcontainer_excluded_handle`, `appcontainer_network`,
+`appcontainer_child`, and `appcontainer_filesystem`. Each creates its own
+zero-capability AppContainer profile, trusted debug executable launch, explicit
+two-handle allowlist (read-only input and write-only output), suspended startup,
+one-process/memory-limited kill-on-close Job Object, token check and resume.
+The parent requires exit zero and the exact per-probe flushed transcript, then
+terminates if needed and confirms process signaling with a bounded wait.
+Abnormal exits, including STATUS_INVALID_HANDLE, never count as success.
+Output reads are capped at 8192 bytes. No dispatch path uses this harness.
+
+Actual independent Windows results:
+
+| Probe           | Required and observed evidence                                                                                                                                                                                                                                                                                                                            |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| IPC             | Existing IPC v5 encoder/decoder and frame routines exchange a complete synthetic request, capped at 1024 payload bytes; byte-exact round trip, normal exit. File-backed standard handles hold the request before resume.                                                                                                                                  |
+| Excluded handle | An inheritable synthetic event is omitted from the allowlist. DuplicateHandle in the child returns ERROR_INVALID_HANDLE (6), followed by a done marker and normal exit. Parent also verifies the event remains unsignaled.                                                                                                                                |
+| Filesystem      | Opening the owned secret for reading/writing and creating a new owned path each returns ERROR_ACCESS_DENIED (5). Parent confirms no new file was created.                                                                                                                                                                                                 |
+| Network         | A test-owned loopback TCP listener positively accepts unrestricted control connections before and after the isolated attempt. The isolated connect times out at 300 ms and no connection is accepted. This demonstrates loopback unreachability in the tested configuration; it does not fabricate WSAEACCES or prove every network transport is blocked. |
+| Child           | Spawning the same trusted synthetic executable returns ERROR_ACCESS_DENIED (5) under the one-process Job Object; child probe exits normally.                                                                                                                                                                                                              |
+
+The previous exit-101 assertion cannot be identified precisely from its lost
+transcript. Earlier reports calling it fixed were too strong: replacing asserts
+with numeric exits only changed diagnostics. The new independent IPC and child
+probes pass; their assertions can no longer be confused with the excluded-handle
+exception. SetEvent/GetHandleInformation on the excluded value previously caused
+STATUS_INVALID_HANDLE. DuplicateHandle supplies an ordinary error, allowing the
+supervisor to reject every unrelated crash. Rust stdout flushing was required
+to observe markers promptly.
+
+The debug probe now runs the existing DLL initialization policy before entering
+its mode. G.4 executable trust, native paths and controlled working directory
+remain; environment additions stay local to the test harness. No ACL, loopback
+exemption, firewall or global policy change is used. G.5.1's capability API,
+production gate, JobManager accounting and quarantine remain unchanged.
+Packaging authenticity, broader network coverage, brokered source lifecycle and
+reviewed dispatch integration remain production blockers.
+
+Verification: all five focused tests were invoked independently and passed,
+then passed concurrently. The extractor suite has 341 passed, zero failed and
+one ignored synthetic helper: all 336 existing passing tests plus these five.
+The obsolete combined ignored diagnostic was replaced, not counted as a pass.
+Strict extractor all-target Clippy, Rustfmt, npm formatting and diff checks pass.
+Local regression output is in `.desktop-review/g52-independent-tests.log`.
+
+The following sections retain the earlier investigation history; statements
+about the failing combined diagnostic describe that historical state.
+
 ## Verdict
 
 The selected mechanism is a Windows restricted primary token created with
@@ -10,13 +61,114 @@ prototype exposes this as an explicit, fail-closed capability plan in
 `recalldesk_extractor::isolation`; it is not wired into `SpawnedWorker` or
 `JobManager`.
 
-AppContainer was evaluated and deferred. An unpackaged unsigned Cargo worker has
-no package identity, capability manifest or brokered resource setup. Creating an
-AppContainer SID alone would not establish the filesystem and loopback policy
-required here. A restricted token is the strongest mechanism that can be
-probed with the dependencies and development packaging currently present.
+The original G.5.1 AppContainer assessment was incorrect: package identity and
+signing are not prerequisites for launching an unpackaged Win32 AppContainer.
+Microsoft documents `CreateProcessW` with `STARTUPINFOEXW` and
+`PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`; no manually created AppContainer
+token is required. Restricted tokens alone establish neither filesystem nor
+network isolation.
+
+## G.5.2 actual launch diagnostic
+
+The installed windows-sys 0.61.2 bindings contain `SECURITY_CAPABILITIES`,
+`PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` and explicit handle-list APIs.
+Only the existing dependency's `Win32_Security_Isolation` feature was added.
+The standalone test-only diagnostic creates a test-owned AppContainer profile
+with zero optional capabilities and an inheritable synthetic event allowlist.
+It calls CreateProcessW with CREATE_SUSPENDED, EXTENDED_STARTUPINFO_PRESENT,
+CREATE_UNICODE_ENVIRONMENT and CREATE_NO_WINDOW, using the G.4 verified native
+executable and controlled working directory/environment. Its postcreation path
+assigns a kill-on-close one-process memory-limited job, rechecks image identity,
+queries TokenIsAppContainer, then terminates and waits for confirmed cleanup.
+It deliberately never resumes this initial diagnostic.
+
+Actual Windows evidence: the initial derived-SID-only attempt returned error 2
+(ERROR_FILE_NOT_FOUND). Creating the test-owned profile succeeded, but launch
+returned error 203 (ERROR_ENVVAR_NOT_FOUND), including with SystemRoot/WINDIR
+supplied by the G.4 policy. The exact required environment or other failing
+launch prerequisite remains unresolved. No child was created. Profile cleanup
+is attempted on scope exit; no global policy or loopback exemption is changed.
+
+The diagnostic is explicitly ignored in normal suites because it records this
+unresolved platform launch failure. Reproduce with:
+
+```text
+cargo test -p recalldesk-extractor --lib actual_suspended_appcontainer --locked -j 1 -- --ignored --nocapture
+```
+
+Filesystem/network/handle/child denial, bounded isolated IPC, resumed execution
+and token verification have **not** been demonstrated. The diagnostic must
+succeed and those independent probes must pass before any dispatch integration.
+No unrestricted launch fallback is used. G.5.1 remains intact.
+
+References: [Microsoft AppContainer launch](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer)
+and [process attributes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute).
 
 ## Implemented prototype
+
+### Resumed-worker investigation: three attempts
+
+The input is a prewritten eight-byte synthetic frame, supplied through an
+explicitly inherited read-only file handle. Output/error share a test-owned
+write handle. These are files, not pipes: no pipe EOF or writer ownership wait
+is involved, and request bytes exist before resume. STARTF_USESTDHANDLES points
+only to handles in the allowlist. Stage bytes originally used buffered Rust
+stdout; their absence did not demonstrate a loader failure.
+
+Attempt 1 flushed each stage. ResumeThread returned previous suspend count 1;
+both process and primary thread were STILL_ACTIVE (0x103) at the deadline.
+The SF transcript proves entry into main and PermissionDenied on synthetic
+file read, write and create. Thus the executable and startup dependencies were
+accessible without any installation ACL change. Execution stalled at SetEvent
+on the excluded inheritable event handle.
+
+Attempt 2 used GetHandleInformation instead; the child exited with
+STATUS_INVALID_HANDLE (0xC0000008). Attempt 3 moved this deliberate invalid-handle
+operation after network/child/IPC checks; the child exited 101 (Rust panic).
+The exact assertion remains unresolved. No fourth launch was attempted.
+The standalone diagnostic remains explicitly ignored and fails when invoked;
+network, child denial and complete IPC are not accepted as verified. No timeout
+increase was used in this investigation. Process termination and reaping were
+confirmed on all three paths. Dispatch remains unchanged.
+
+Restored the missing failed_launch_reaps_owned_synthetic_child regression in
+worker.rs, which launches only the existing ignored synthetic helper and checks
+that kill_failed_spawn confirms reaping. No existing tests were disabled.
+
+### Error 203 follow-up: three diagnostic attempts
+
+The Unicode block was inspected: sorted Command environment entries, NUL after
+each entry, final extra NUL, and CREATE_UNICODE_ENVIRONMENT were already present.
+The executable and working directory passed G.4 validation. The profile was
+successfully created before launch.
+
+1. Added only SystemDrive, USERPROFILE and LOCALAPPDATA from the documented
+   CreateEnvironmentBlock API with bInherit=FALSE and the current user's query
+   token. Existing SystemRoot/WINDIR remain supplied by G.4. Suspended launch,
+   TokenIsAppContainer verification, Job Object assignment and confirmed
+   termination all passed. This identifies the allowlist group that resolves
+   error 203 on this machine, not which single variable is indispensable.
+2. Resumed a debug-only synthetic probe with explicitly inherited input/output
+   file handles, an excluded inheritable event, a local loopback listener and
+   test-owned secret/create targets. The process reached the three-second
+   deadline; cleanup was confirmed.
+3. Added fixed stage bytes before and between denial operations and used a
+   five-second deadline. No stage bytes arrived before timeout. Startup or
+   standard-I/O initialization remains unresolved; there is no evidence of
+   successful filesystem/network/handle/child denial or completed IPC.
+
+Investigation stopped at the requested three attempts. The diagnostic remains
+explicitly ignored and fails when invoked, with no existing tests disabled.
+Dispatch and G.4 environment policy are unchanged. The new environment values
+are not logged and unrelated parent variables are never copied to the child.
+
+The previously reported 336 extractor count was incorrect: the checkpoint
+e756235 has no failed_launch_reaps_owned_synthetic_child test in worker.rs,
+although that test was present in the earlier session's 333-test report.
+G.5.1 added three tests to the actual 332-test checkpoint, yielding 335.
+The new explicitly ignored diagnostic adds one ignored entry, not a passing test.
+
+[CreateEnvironmentBlock contract](https://learn.microsoft.com/en-us/windows/win32/api/userenv/nf-userenv-createenvironmentblock).
 
 `IsolationPlan::restricted_token` rejects an empty inherited-handle list and,
 on Windows, creates and closes a real restricted primary token. Failure returns
