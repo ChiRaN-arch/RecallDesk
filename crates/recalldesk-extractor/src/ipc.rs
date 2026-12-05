@@ -21,6 +21,7 @@ pub enum IpcMessage {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IpcError {
+    CleanupUnconfirmed,
     InvalidProtocolVersion,
     OversizedMessage,
     MalformedMessage,

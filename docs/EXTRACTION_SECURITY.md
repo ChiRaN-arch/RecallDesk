@@ -1,5 +1,21 @@
 # Document extraction security
 
+M4.G.5.1 adds a standalone Windows restricted-token capability probe and explicit
+handle-allowlist contract. It is not integrated into worker dispatch and makes
+no filesystem or network isolation claim. See [worker isolation prototype](WORKER_ISOLATION.md).
+
+M4.G.2 now integrates aggregate admission and queue accounting into JobManager.
+Returned/status results share immutable reservation-owning handles; cancellation
+alone never releases worker charges. See [current resource ownership and sizing](EXTRACTION_RESOURCES.md#m4g2-manager-integration).
+Historical G.1 statements below describe the earlier standalone phase.
+
+M4.G.1 supplies a standalone aggregate reservation ledger with checked, atomic
+admission/transitions and RAII release. It does not yet gate `JobManager` or
+replace per-worker OS containment. Cancellation requests and `take_result`
+ownership transfer are not proof that memory was freed. See [resource ownership,
+defaults, accounting gaps and G.2 integration](EXTRACTION_RESOURCES.md). Personal
+extraction and production persistence remain disabled.
+
 M4.A establishes the security boundary for future document extraction. It does not add PDF, Office, text, OCR or archive parsers.
 
 ## Implemented controls
@@ -60,3 +76,10 @@ M4.D adds lopdf page text extraction with strict signature/loading checks, bound
 M4.E.1 adds ZIP directory preflight before library allocation, bounded actual decompression accounting, conservative path/alias validation, bounded UTF-8 XML and relationship graph checks. DTD/custom entities, XInclude, external relationships, macros and binary parts fail closed. New shared budgets reach the existing contained synthetic worker. These controls do not enable personal Office extraction or replace a process sandbox, dependency advisory audit or fuzzing. See [exact enforcement points and unsupported package variants](OFFICE_EXTRACTION.md).
 
 Targeted M4.E.1 acceptance closes a confirmed ZIP archive-comment substitution between preflight and the library's end-record search. Competing end records are rejected before library allocation, and library metadata must agree with preflight. Failed request contexts cannot be retried, raw XML processing is independently cumulative, and relative relationship URIs undergo restricted single-pass percent decoding before containment. See [findings, severity and regressions](OFFICE_EXTRACTION.md#targeted-security-acceptance). Personal/automatic extraction, frontend extraction APIs and permanent persistence remain disabled.
+
+# M4.G.4 worker trust
+
+The native synthetic worker launch now uses the controlled debug path, minimal
+Windows environment and worker-side DLL search policy described in
+[WORKER_TRUST.md](WORKER_TRUST.md). Release extraction remains disabled pending
+verified packaging and isolation.

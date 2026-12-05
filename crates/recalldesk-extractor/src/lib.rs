@@ -1,12 +1,16 @@
 mod consumer;
 pub mod contracts;
 pub mod ipc;
+pub mod isolation;
 pub mod job;
 mod office;
 pub mod pdf;
 pub mod registry;
+pub mod resources;
+pub mod scheduling;
 pub mod text;
 pub mod worker;
+mod worker_trust;
 
 pub use consumer::{
     LocationResolutionError, ResolvedMetadata, ResolvedSegment, ValidatedContent,

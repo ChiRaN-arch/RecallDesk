@@ -1,5 +1,23 @@
 # Extraction engine architecture
 
+M4.G.3 adds opt-in native adaptive worker concurrency with injected system
+observations and time, bounded sampling, hysteresis and recovery. Fixed remains
+the default; unchanged aggregate admission remains authoritative. See
+[adaptive dispatch policy and concurrency evidence](EXTRACTION_RESOURCES.md#m4g3-adaptive-worker-dispatch).
+
+M4.G.2 now integrates aggregate admission and queue accounting into JobManager.
+Returned/status results share immutable reservation-owning handles; cancellation
+alone never releases worker charges. See [current resource ownership and sizing](EXTRACTION_RESOURCES.md#m4g2-manager-integration).
+Historical G.1 statements below describe the earlier standalone phase.
+
+M4.G.1 adds the standalone `resources` aggregate reservation ledger: typed byte
+categories, atomic admission/replacement, unique RAII tokens and bounded internal
+snapshots. It is not yet wired into `JobManager`; existing extraction behavior
+and IPC v5 remain unchanged. See [aggregate resource reservations](EXTRACTION_RESOURCES.md)
+for current ownership paths, default/configurable caps, managed boundaries,
+unaccounted allocations and the concrete M4.G.2 integration plan. Neither the
+ledger nor existing individual job limits establish a process-wide RAM ceiling.
+
 M4.F.1/F.2 add validated borrowed consumption and constant-time shared metadata
 resolution. M4.F.3 reviews the implementation, enforces budget/input admission at
 the shared parent validation boundary, tightens observable PDF page accounting
@@ -175,3 +193,9 @@ The parent treats responses as untrusted. It verifies job/parser identity, termi
 Synthetic subprocess regressions exercise successful multi-sheet extraction (including formulas, caches, typed locations, hidden-sheet omission and visible empty-sheet metadata), custom limits, deadlines/cancellation, malformed and late-failing packages, incompatible IPC and direct-registry rejection. Forged metadata, identities, locations, roles, statistics, resource totals, cross-format fields and supervisor failures are rejected by parent-validation regressions. Existing TXT/PDF/DOCX and worker-lifecycle tests remain required.
 
 Structural response checks cannot independently prove extraction fidelity, source visibility or hidden-content filtering without inspecting the original document. Parser identity is a protocol declaration, not cryptographic attestation. Job Objects enforce process/resource lifecycle limits, not filesystem/network isolation. Personal extraction, automatic indexing, frontend extraction APIs and persistence remain disabled; M4.G/M4.H memory-admission, packaging/trust, sandboxing, privacy and authorization gates remain open.
+
+# M4.G.4 launch policy
+
+Worker resolution, environment, working directory, identity checks and DLL
+startup limitations are documented in [WORKER_TRUST.md](WORKER_TRUST.md).
+Release builds fail closed; the older path description below is historical.

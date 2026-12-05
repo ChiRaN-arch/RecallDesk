@@ -1,5 +1,10 @@
 # Structured extraction consumers
 
+M4.G.2 now integrates aggregate admission and queue accounting into JobManager.
+Returned/status results share immutable reservation-owning handles; cancellation
+alone never releases worker charges. See [current resource ownership and sizing](EXTRACTION_RESOURCES.md#m4g2-manager-integration).
+Historical G.1 statements below describe the earlier standalone phase.
+
 M4.F.1/F.2 introduce borrowed consumption of `ExtractionResult`. M4.F.3 reviews
 the actual implementation and closes the reproduced validation/accounting gaps
 below. This remains synthetic-only extraction, with IPC version 5 unchanged.
@@ -153,7 +158,10 @@ invent completeness from a partial result. An index is not a persistent segment
 ID. Citation formatting, persistent identifiers, indexing and storage are outside
 M4.F.3.
 
-Aggregate parent/worker memory admission and retention remain M4.G work.
+M4.G.1 implements the standalone [aggregate reservation ledger](EXTRACTION_RESOURCES.md).
+Parent/worker admission and retention wiring remain M4.G.2 work. Initial content
+validation scratch, caller-owned results and status clones must be covered by
+that ownership design; consuming a result does not necessarily free its memory.
 Worker packaging/trust, filesystem/network isolation, privacy and personal-source
 authorization/lifecycle remain production gates. This acceptance introduces no
 personal extraction, automatic indexing, frontend APIs or persistent content.

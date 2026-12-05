@@ -3,7 +3,6 @@ use crate::IpcError;
 use std::{
     mem::{size_of, zeroed},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    process::Child,
 };
 use windows_sys::Win32::System::JobObjects::*;
 
@@ -39,10 +38,17 @@ impl WorkerJob {
         }
         Ok(job)
     }
-    pub(crate) fn assign(&self, child: &Child) -> Result<(), IpcError> {
+    #[cfg(test)]
+    pub(crate) fn assign(&self, child: &std::process::Child) -> Result<(), IpcError> {
+        self.assign_handle(child.as_raw_handle())
+    }
+    pub(crate) fn assign_handle(
+        &self,
+        child: std::os::windows::io::RawHandle,
+    ) -> Result<(), IpcError> {
         // SAFETY: both handles are owned and valid. Existing job membership is
         // allowed only if Windows accepts nesting; never bypass a failed assignment.
-        if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), child.as_raw_handle()) } == 0 {
+        if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), child) } == 0 {
             return Err(IpcError::Io);
         }
         Ok(())
