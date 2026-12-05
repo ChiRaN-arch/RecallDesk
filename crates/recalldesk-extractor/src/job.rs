@@ -92,6 +92,7 @@ struct Inner {
     ledger: ResourceLedger,
     scheduler: Scheduler,
     wake: Arc<Condvar>,
+    #[cfg(test)]
     registry: ParserRegistry,
     state: Mutex<JobState>,
     worker_executable: Option<PathBuf>,
@@ -156,6 +157,10 @@ impl JobManager {
         provider: Box<dyn ObservationProvider>,
         clock: Arc<dyn SchedulingClock>,
     ) -> Result<Self, &'static str> {
+        #[cfg(not(test))]
+        if worker_executable.is_none() {
+            return Err("isolated worker required");
+        }
         let scheduler = Scheduler::new(
             usize::from(budget.limits.max_concurrent_jobs),
             config,
@@ -164,6 +169,8 @@ impl JobManager {
         )?;
         let ledger = ResourceLedger::new(limits).map_err(|_| "invalid aggregate limits")?;
         budget.validate().map_err(|_| "invalid resource budget")?;
+        #[cfg(not(test))]
+        let _ = registry;
         if let Some(path) = &worker_executable {
             crate::worker_trust::VerifiedWorker::development(path)
                 .map_err(|_| "untrusted worker")?;
@@ -173,6 +180,7 @@ impl JobManager {
             ledger,
             scheduler,
             wake: Arc::new(Condvar::new()),
+            #[cfg(test)]
             registry,
             state: Mutex::new(JobState {
                 reservations: BTreeMap::new(),
@@ -508,9 +516,16 @@ fn run_jobs(inner: Arc<Inner>, mut request: ExtractionRequest, mut cancellation:
                     Err(_) => extraction_failure(id, ExtractionFailure::WorkerExited),
                 }
             } else {
-                inner
-                    .registry
-                    .extract(&request, &inner.budget, &cancellation)
+                #[cfg(test)]
+                {
+                    inner
+                        .registry
+                        .extract(&request, &inner.budget, &cancellation)
+                }
+                #[cfg(not(test))]
+                {
+                    extraction_failure(id, ExtractionFailure::WorkerExited)
+                }
             }
         }));
         let worker_panicked = execution.is_err() && inner.worker_executable.is_some();

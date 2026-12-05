@@ -37,9 +37,11 @@ pub(super) fn run() {
             }
         }
         "network" => {
-            let port: u16 = args[4].parse().unwrap();
+            let (tcp_port, udp_port) = args[4].split_once(':').unwrap();
+            let tcp_port: u16 = tcp_port.parse().unwrap();
+            let udp_port: u16 = udp_port.parse().unwrap();
             match std::net::TcpStream::connect_timeout(
-                &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                &std::net::SocketAddr::from(([127, 0, 0, 1], tcp_port)),
                 Duration::from_millis(300),
             ) {
                 Err(e) if e.raw_os_error() == Some(10013) => report("connect", 10013),
@@ -50,6 +52,17 @@ pub(super) fn run() {
                     std::process::exit(23);
                 }
                 Ok(_) => std::process::exit(24),
+            }
+            match std::net::UdpSocket::bind(("127.0.0.1", 0))
+                .and_then(|socket| socket.send_to(b"isolated-probe", ("127.0.0.1", udp_port)))
+            {
+                Err(e) if e.raw_os_error() == Some(10013) => report("udp-send", 10013),
+                Ok(bytes) => report("udp-sent", bytes as u32),
+                Err(e) => {
+                    println!("udp-error:{:?}:{e}", e.kind());
+                    io::stdout().flush().unwrap();
+                    std::process::exit(31);
+                }
             }
         }
         "child" => {
@@ -88,14 +101,25 @@ pub(super) fn run() {
             };
             let code = unsafe { GetLastError() };
             if ok != 0 {
+                // The numeric value may alias another child handle; the parent checks its event itself.
+                let signaled = unsafe { SetEvent(duplicate) };
+                let signal_error = unsafe { GetLastError() };
                 unsafe {
                     CloseHandle(duplicate);
                 }
-                std::process::exit(27);
-            }
-            report("duplicate", code);
-            if code != ERROR_INVALID_HANDLE {
-                std::process::exit(28);
+                if signaled != 0 {
+                    report("duplicate-alias-event", 0);
+                } else {
+                    report("duplicate-non-event", signal_error);
+                    if signal_error != ERROR_INVALID_HANDLE {
+                        std::process::exit(28);
+                    }
+                }
+            } else {
+                report("duplicate", code);
+                if code != ERROR_INVALID_HANDLE {
+                    std::process::exit(28);
+                }
             }
         }
         "ipc" => {

@@ -200,14 +200,27 @@ fn worker_timeout_crash_cancel_and_partial_results() {
     .unwrap();
     let timeout = wait(&manager, manager.submit(request(b"timeout")).unwrap());
     assert_eq!(timeout.state, ExtractionState::TimedOut);
+    manager.shutdown();
 
+    let manager = JobManager::new(
+        ResourceBudget::default(),
+        ParserRegistry::new(),
+        Some(executable.clone()),
+    )
+    .unwrap();
     let crash = wait(&manager, manager.submit(request(b"crash")).unwrap());
     assert!(matches!(crash.state, ExtractionState::ParserFailed));
 
     let partial = wait(&manager, manager.submit(request(b"partial")).unwrap());
     assert_eq!(partial.state, ExtractionState::Partial);
+    manager.shutdown();
 
-    let cancel_manager = JobManager::new(budget, ParserRegistry::new(), Some(executable)).unwrap();
+    let cancel_manager = JobManager::new(
+        ResourceBudget::default(),
+        ParserRegistry::new(),
+        Some(executable),
+    )
+    .unwrap();
     let active = cancel_manager.submit(request(b"timeout")).unwrap();
     std::thread::sleep(Duration::from_millis(20));
     assert!(cancel_manager.cancel(active));
@@ -393,7 +406,7 @@ fn repeated_results_are_consumed_and_retention_is_bounded() {
     budget.limits.max_retained_results = 2;
     let mut registry = ParserRegistry::new();
     registry.register(Box::new(SyntheticEchoParser)).unwrap();
-    let manager = JobManager::new(budget, registry, None).unwrap();
+    let manager = JobManager::new(budget, registry, Some(worker_executable())).unwrap();
     let mut previous = 0;
     for _ in 0..100 {
         let id = manager.submit(request(b"synthetic")).unwrap();
@@ -480,10 +493,15 @@ fn resource_contract_new_limits_and_serialization_expansion() {
     assert!(budget.validate().is_err());
     budget = ResourceBudget::default();
     budget.limits.max_ipc_request_bytes = 1024;
-    let manager = JobManager::new(budget, ParserRegistry::new(), None).unwrap();
+    let manager =
+        JobManager::new(budget, ParserRegistry::new(), Some(worker_executable())).unwrap();
     // JSON byte arrays expand beyond raw input bytes.
     assert!(manager.submit(request(&vec![255; 512])).is_err());
     assert_eq!(manager.retained_job_count(), 0);
+}
+#[test]
+fn job_manager_rejects_dispatch_without_an_isolated_worker() {
+    assert!(JobManager::new(ResourceBudget::default(), ParserRegistry::new(), None).is_err());
 }
 #[cfg(windows)]
 #[test]

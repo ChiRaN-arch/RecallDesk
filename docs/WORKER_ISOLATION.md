@@ -26,8 +26,8 @@ managed failure, concurrent cancellation and cleanup-quarantine regressions
 remain enabled; the quarantine test simulates OS cleanup failure rather than
 inducing an actual unkillable process.
 
-Remaining limits: network evidence covers one reachable owned IPv4 loopback TCP
-endpoint; other transports and host policies remain unverified. Loader access
+Remaining limits: network evidence covers owned IPv4 loopback TCP and UDP
+endpoints; other transports and host policies remain unverified. Loader access
 depends on the installation layout; DLL hardening in main cannot constrain
 imports resolved before main. Profile deletion remains best effort. Production
 packaging authenticity, runtime dependency trust and source broker lifecycle
@@ -40,14 +40,52 @@ ignored with `cargo test --workspace --locked -j1 -- --test-threads=1`.
 Workspace build and strict all-target Clippy, Rustfmt, npm format and diff checks
 pass. Existing end-to-end text, PDF, DOCX, XLSX and PPTX tests run through native
 dispatch, as do mixed-format JobManager and concurrent cancellation tests.
-The default parallel workspace run failed the existing 100 ms crash-result
-assertion: isolation provisioning can exhaust that short job deadline under
-load. It passes independently and in the serial workspace run. Deadlines and
-assertions were preserved; this timing sensitivity remains a verification limit.
-Logs are under `.desktop-review/g52c-*`.
+The 100 ms crash-result fragility was caused by using the whole-job deadline
+while asserting parser outcomes; AppContainer provisioning consumes that same
+budget. The test now keeps the 100 ms timeout check and uses the normal budget
+for crash, partial-result and cancellation assertions. Production deadlines
+remain unchanged.
+
+## M4.G.5.3 independent isolation acceptance
+
+The public `JobManager` constructors reject a missing worker outside unit-test
+builds, and non-test dispatch has no in-process parser branch. In-process
+dispatch remains available only to the crate's unit tests. Integration tests
+exercise the worker path or assert that an absent worker fails closed.
+
+The excluded-handle probe does not treat `DuplicateHandle` success alone as a
+leak: Windows may reuse the numeric parent handle value for an unrelated child
+handle. If the duplicate is signalable, the parent checks whether its actual
+event became signaled; the probe fails only if the inherited object was
+reachable. This avoids conflating a handle-number collision with inheritance.
+
+Network acceptance now checks both TCP connection and UDP datagram delivery
+against test-owned IPv4 loopback listeners. Positive parent controls before and
+after the isolated attempt verify both endpoints are reachable; the test fails
+if either receives worker traffic. No external endpoint or host network policy
+is used.
+
+Remaining release blockers include best-effort AppContainer profile deletion,
+DLL loader activity before worker `main`, and absent production executable and
+runtime dependency authenticity. The debug-only trust gate remains in force;
+production extraction is still disabled.
+
+Verification: extractor tests passed 346/346 with one ignored, and workspace
+tests passed 448/448 with six ignored. Both used normal Rust test-thread
+parallelism; Cargo build concurrency was capped at `-j 1` after an unconstrained
+extractor compile hit Windows paging-file exhaustion. The workspace build,
+strict all-target Clippy, Rust formatting, Prettier and diff checks pass.
+
+The resumed AppContainer probes confirmed: TCP connect to the test-owned
+loopback listener timed out at 300 ms; UDP `send_to` returned 14 bytes, but the
+listener received no worker datagram. Parent TCP and UDP controls succeeded
+before and after. The excluded event handle could not be duplicated (error 6),
+filesystem read/write/create each failed with access denied (error 5), child
+creation failed with access denied (error 5), and IPC v5 round-tripped the
+synthetic request. Every probe exited normally and cleanup was confirmed.
 
 The sections below preserve earlier milestone evidence and historical state;
-their statements about unchanged dispatch are superseded by G.5.2.C.
+their statements about unchanged dispatch are superseded by G.5.2.C/G.5.3.
 
 ## Current G.5.2 standalone verification
 

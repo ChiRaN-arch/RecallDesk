@@ -60,10 +60,12 @@ fn probe(executable: &Path, mode: &str) -> Result<(), String> {
         }
     }
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
-    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let tcp_address = listener.local_addr().map_err(|e| e.to_string())?;
+    let udp_listener = std::net::UdpSocket::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
+    let udp_address = udp_listener.local_addr().map_err(|e| e.to_string())?;
     if mode == "network" {
         let connection = std::net::TcpStream::connect_timeout(
-            &listener.local_addr().map_err(|e| e.to_string())?,
+            &tcp_address,
             std::time::Duration::from_millis(300),
         )
         .map_err(|e| format!("positive loopback connect {e}"))?;
@@ -72,14 +74,30 @@ fn probe(executable: &Path, mode: &str) -> Result<(), String> {
             .accept()
             .map_err(|e| format!("positive loopback accept {e}"))?;
         drop((connection, accepted));
+        udp_listener
+            .set_read_timeout(Some(std::time::Duration::from_millis(300)))
+            .map_err(|e| e.to_string())?;
+        let positive_payload = b"parent-positive";
+        udp_listener
+            .send_to(positive_payload, udp_address)
+            .map_err(|e| format!("positive loopback UDP send {e}"))?;
+        let mut received = [0; 64];
+        let (size, _) = udp_listener
+            .recv_from(&mut received)
+            .map_err(|e| format!("positive loopback UDP receive {e}"))?;
+        if &received[..size] != positive_payload {
+            return Err("positive loopback UDP payload mismatch".to_owned());
+        }
     }
     let mut command = std::ffi::OsString::from("\"");
     command.push(executable.as_os_str());
     command.push("\" --appcontainer-denial-probe \"");
     command.push(fixture.path().as_os_str());
     command.push(format!(
-        "\" {} {port} {mode}",
-        event.as_raw_handle() as usize
+        "\" {} {}:{} {mode}",
+        event.as_raw_handle() as usize,
+        tcp_address.port(),
+        udp_address.port()
     ));
 
     let native = super::appcontainer::launch(executable, &command, &handles, 256 * 1024 * 1024)?;
@@ -106,15 +124,33 @@ fn probe(executable: &Path, mode: &str) -> Result<(), String> {
             "filesystem" => b"start:0\nread:5\nwrite:5\ncreate:5\ndone:0\n".to_vec(),
             "network" => {
                 let output = transcript(&output_path)?;
-                let denied = b"start:0\nconnect:10013\ndone:0\n";
-                let timed_out = b"start:0\nconnect-timeout-ms:300\ndone:0\n";
-                if output != denied && output != timed_out {
+                let outcomes = [
+                    b"start:0\nconnect:10013\nudp-send:10013\ndone:0\n".to_vec(),
+                    b"start:0\nconnect:10013\nudp-sent:14\ndone:0\n".to_vec(),
+                    b"start:0\nconnect-timeout-ms:300\nudp-send:10013\ndone:0\n".to_vec(),
+                    b"start:0\nconnect-timeout-ms:300\nudp-sent:14\ndone:0\n".to_vec(),
+                ];
+                if !outcomes.contains(&output) {
                     return Err(format!("network outcome {output:?}"));
                 }
+                eprintln!("network transcript: {}", String::from_utf8_lossy(&output));
                 output
             }
             "child" => b"start:0\nspawn:5\ndone:0\n".to_vec(),
-            "handle" => b"start:0\nduplicate:6\ndone:0\n".to_vec(),
+            "handle" => {
+                let output = transcript(&output_path)?;
+                if output != b"start:0\nduplicate:6\ndone:0\n"
+                    && output != b"start:0\nduplicate-non-event:6\ndone:0\n"
+                    && output != b"start:0\nduplicate-alias-event:0\ndone:0\n"
+                {
+                    return Err(format!("excluded-handle outcome {output:?}"));
+                }
+                eprintln!(
+                    "excluded-handle transcript: {}",
+                    String::from_utf8_lossy(&output)
+                );
+                output
+            }
             "ipc" => [
                 b"start:0\n".as_slice(),
                 frame.as_slice(),
@@ -138,8 +174,22 @@ fn probe(executable: &Path, mode: &str) -> Result<(), String> {
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                 _ => return Err("AppContainer reached listener or listener failed".to_owned()),
             }
+            let mut datagram = [0; 64];
+            match udp_listener.recv_from(&mut datagram) {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                Ok((size, _)) => {
+                    return Err(format!(
+                        "AppContainer reached UDP listener with {size} bytes"
+                    ));
+                }
+                Err(e) => return Err(format!("UDP listener failed: {e}")),
+            }
             let connection = std::net::TcpStream::connect_timeout(
-                &listener.local_addr().map_err(|e| e.to_string())?,
+                &tcp_address,
                 std::time::Duration::from_millis(300),
             )
             .map_err(|e| format!("postprobe positive loopback connect {e}"))?;
@@ -147,6 +197,16 @@ fn probe(executable: &Path, mode: &str) -> Result<(), String> {
                 .accept()
                 .map_err(|e| format!("postprobe positive loopback accept {e}"))?;
             drop((connection, accepted));
+            let positive_payload = b"parent-positive";
+            udp_listener
+                .send_to(positive_payload, udp_address)
+                .map_err(|e| format!("postprobe positive loopback UDP send {e}"))?;
+            let (size, _) = udp_listener
+                .recv_from(&mut datagram)
+                .map_err(|e| format!("postprobe positive loopback UDP receive {e}"))?;
+            if &datagram[..size] != positive_payload {
+                return Err("postprobe positive loopback UDP payload mismatch".to_owned());
+            }
         }
         eprintln!("{mode}: exit=0; transcript validated");
         Ok(())
