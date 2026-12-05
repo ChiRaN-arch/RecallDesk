@@ -1,0 +1,315 @@
+# Semantic search architecture (M6.A)
+
+**Status: design only.** This document proposes the M6 architecture and verification
+contracts. It adds no runtime behavior, dependency, model artifact, database
+migration, personal indexing, or production activation. Model and performance
+choices below are recommendations to test, not results measured by RecallDesk.
+
+M6 is the V0.2 roadmap work for local embeddings and hybrid retrieval. It must
+reuse the existing extraction segments, database authorization boundary, SQLite
+owner, and aggregate resource controls. The current M5 full-text prototype
+remains synthetic-only and in-memory; permanent production content storage and
+indexing still require their existing approvals and security prerequisites.
+See [the roadmap](ROADMAP.md), [full-text search design](FULL_TEXT_SEARCH.md),
+[extraction resource contract](EXTRACTION_RESOURCES.md),
+[storage security design](STORAGE_SECURITY.md), and
+[worker isolation status](WORKER_ISOLATION.md).
+
+## Recommended direction
+
+| Area                          | M6 recommendation                                                                                                                                                                                     | Reason and boundary                                                                                                                                                                                                                                                                                                      |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| English model candidate       | Benchmark `BAAI/bge-small-en-v1.5` first; compare `intfloat/e5-small-v2` and `sentence-transformers/all-MiniLM-L6-v2` on RecallDesk's synthetic retrieval set before choosing a shipped default.      | BGE-small is a compact retrieval-oriented candidate with 384-dimensional vectors. MiniLM has the smallest verified weight file and an existing quantized ONNX variant. E5 is retrieval-trained but requires explicit `query:` / `passage:` prefixes. No upstream leaderboard is a substitute for local acceptance tests. |
+| Multilingual candidate        | Keep `intfloat/multilingual-e5-small` as the first multilingual benchmark candidate; compare with multilingual MiniLM. Treat `BAAI/bge-m3` as a quality/feature reference, not a small-model default. | Multilingual E5 documents 100 languages and the same 384 dimensions as English E5-small. BGE-M3 documents 100+ languages, 1024 dimensions, and up to 8192 tokens, but that broader capability is not justified for the CPU-first baseline without measured demand.                                                       |
+| Inference                     | Evaluate ONNX Runtime CPU first, in a dedicated native worker. Keep Candle and tract as alternatives if ONNX export/operator coverage, packaging, or license review fails.                            | ONNX Runtime documents cross-platform execution, graph optimization, and optional hardware-specific execution providers. Its upstream documentation warns that valid ONNX models can still consume excessive compute or memory.                                                                                          |
+| Vector retrieval              | Start with exact cosine/dot-product scanning of normalized vectors, after authorization filtering, with deterministic tie-breaking.                                                                   | At the proposed 20,000-vector ceiling and 384 dimensions, float32 vectors require about 29.3 MiB before database/index overhead. Exact search avoids approximate-recall, filter-ordering, and index-consistency risks at this scale.                                                                                     |
+| SQLite vector extension / ANN | Do not adopt a vector extension or HNSW in the first implementation. Reconsider only when measured exact-search latency exceeds the gate below.                                                       | `sqlite-vec` currently describes itself as pre-v1 and supports float, int8, and binary vectors. HNSW reduces scan work but adds an approximate index, native implementation, rebuild/lifecycle work, memory, and authorization-filtering risks.                                                                          |
+| Hybrid ranking                | Merge authorized FTS5 and dense rankings using Reciprocal Rank Fusion (RRF), then stable file/segment tie-breaks. Calibrate weights only against the synthetic qrels; retain lexical-only fallback.   | Avoids comparing differently scaled BM25 and cosine scores. FTS remains useful for exact names, identifiers, and rare tokens; dense retrieval addresses paraphrases.                                                                                                                                                     |
+
+These are architectural defaults for M6.B evaluation, not permission to select
+or download an artifact. If the synthetic benchmark does not show a measurable
+paraphrase benefit while preserving lexical retrieval, keep FTS-only search.
+
+## Model, quality, and redistribution review
+
+Facts below were checked against current upstream model cards or model-repository
+metadata on 2026-12-06. Repository metadata is not an independent license audit;
+all referenced metrics are upstream-reported, not RecallDesk results.
+
+| Candidate                                                                                                                                                                                                                           | Upstream facts relevant to this project                                                                                                                                                                                                                              | Fit and trade-offs                                                                                                                                                                                         |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) ([files](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/tree/main))                                                                | The card reports 384 dimensions and truncation after 256 word pieces. The current `model.safetensors` file is 90,868,376 bytes; its repository includes ONNX variants, including qint8 variants. Hub metadata labels it Apache-2.0.                                  | Smallest verified float32 weight artifact here; general sentence/paragraph encoder and a useful CPU/quantization baseline. The 256-piece input limit requires chunking.                                    |
+| [bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5) ([files](https://huggingface.co/BAAI/bge-small-en-v1.5/tree/main))                                                                                               | The card identifies it as English and lists a retrieval query instruction; the v1.5 release notes also discuss retrieval without an instruction. Its current safetensors file is 133,466,304 bytes. Hub metadata labels it MIT.                                      | Strong retrieval-focused candidate, 384-dimensional. Freeze and test the exact input prefix/pooling recipe from the pinned revision; do not infer quality from the model name or reported MTEB values.     |
+| [e5-small-v2](https://huggingface.co/intfloat/e5-small-v2) ([files](https://huggingface.co/intfloat/e5-small-v2/tree/main))                                                                                                         | The card reports 12 layers, 384 dimensions, 33.4M parameters, and a 512-token maximum. It explicitly requires `query:` and `passage:` prefixes for retrieval and states English-only. Its current safetensors file is 133,466,304 bytes. Hub metadata labels it MIT. | Retrieval-oriented English alternative with a mandatory asymmetric query/document input convention. Prefix and pooling versions must be part of the cache key.                                             |
+| [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) ([files](https://huggingface.co/intfloat/multilingual-e5-small/tree/main))                                                                           | The card reports 12 layers, 384 dimensions, `query:` / `passage:` prefixes, and support for 100 languages, with weaker performance possible for low-resource languages. Hub metadata labels it MIT.                                                                  | Preferred multilingual evaluation candidate. Exact packaged weight/tokenizer size and RecallDesk CPU/RAM cost were not verified in this review; measure before setting an optional download size.          |
+| [paraphrase-multilingual-MiniLM-L12-v2](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2) ([files](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2/tree/main)) | The card reports 384-dimensional output, 128-token input, and approximately 0.1B parameters.                                                                                                                                                                         | Multilingual paraphrase/similarity comparator with a larger parameter count than the English small models. Exact package size, retrieval quality, and license for the pinned files were not verified here. |
+| [bge-m3](https://huggingface.co/BAAI/bge-m3) ([files](https://huggingface.co/BAAI/bge-m3/tree/main))                                                                                                                                | The card reports 1024 dimensions, up to 8192 tokens, 100+ languages, and dense, sparse, and multi-vector retrieval modes.                                                                                                                                            | Useful multilingual/long-context comparison point, not the low-RAM default. Exact packaged size, CPU latency, RAM, and pinned-artifact licensing were not verified here.                                   |
+
+### Size, runtime, and licensing caveats
+
+- The quoted model file sizes are current repository file sizes, not a promise
+  about the shipped package. Tokenizer/configuration files, runtime libraries,
+  quantization metadata, and notices add size. The multilingual model's exact
+  package size is not established above.
+- Float32 weight files are about 91 MB for MiniLM and 133 MB for BGE-small/E5-small.
+  An int8 weight-only lower bound is approximately one byte per parameter, but
+  actual quantized ONNX size, activation memory, accuracy loss, and CPU speed
+  are unverified. MiniLM's upstream repository has quantized ONNX files; that
+  does not verify their behavior or suitability in RecallDesk.
+- Model-card license metadata currently reports Apache-2.0 for MiniLM and MIT
+  for BGE-small, English E5-small, and multilingual E5-small. Verify the exact
+  pinned revision's license files, tokenizer and code licenses, training-data
+  terms, notices, and redistribution conditions before bundling any model.
+  The multilingual MiniLM and BGE-M3 license status was not verified here.
+- Candle and tract upstream repositories declare dual MIT/Apache-2.0 licensing.
+  `sqlite-vec` declares MIT/Apache-2.0 and currently warns that it is pre-v1.
+  `hnswlib` declares Apache-2.0. The ONNX Runtime technical documentation was
+  verified, but its license and the notices for a selected Windows binary were
+  not verified from an accessible upstream license file in this review; treat
+  that as an M6.B redistribution blocker until checked at a pinned release.
+- Licenses describe software/model terms, not safety, authenticity, or
+  suitability. Do not copy model-card leaderboard claims into product promises.
+  Upstream evaluation results are reported by model publishers and may not be
+  comparable across model cards, datasets, or revisions.
+
+No RecallDesk CPU latency, peak memory, cold-load time, multilingual quality,
+quantization loss, or model disk footprint has yet been measured. All targets
+below are proposed gates, not observed measurements.
+
+## Runtime and index alternatives
+
+### Inference runtime
+
+| Option       | Verified upstream properties                                                                                                                                                                                                                                                                      | M6 assessment                                                                                                                                                                            |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ONNX Runtime | Cross-platform inference, graph optimization, and partitioning across execution providers are documented. CPU remains the required provider; GPU acceleration is an optional provider path. Upstream explicitly warns that malformed or untrusted models can consume excessive memory or compute. | Preferred evaluation target if a pinned release, Rust boundary, Windows packaging, native DLL trust, and license/notices pass review. Keep GPU providers out of the acceptance baseline. |
+| Candle       | Rust-native ML framework; upstream repository has MIT and Apache-2.0 license files and model/transformer components.                                                                                                                                                                              | Candidate if a supported architecture can be implemented with less native packaging burden. Model/tokenizer implementation and CPU performance are not verified for these candidates.    |
+| tract        | Upstream describes a self-contained TensorFlow/ONNX inference engine; upstream declares MIT or Apache-2.0.                                                                                                                                                                                        | Candidate if model opset/operator support, speed, and memory work without an unacceptable conversion or maintenance burden. These have not been tested with RecallDesk models.           |
+
+Do not make model loading part of the Tauri command layer. The app service
+submits bounded work to the native inference worker and receives typed vectors
+or structured errors. The query path must remain usable in FTS-only mode if the
+model is absent, unavailable, rejected, or cancelled.
+
+### Vector index
+
+| Strategy                | Advantages                                                                                                                                                        | Risks / gate                                                                                                                                                                                                                                                                             |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Exact scan              | Exact top-k, deterministic behavior, simple deletion/invalidation, no added index format or dependency. CPU work is proportional to `N * dimensions`.             | Chosen for at most 20,000 active chunks and 384 dimensions initially. Benchmark the authorized SQLite read, vector decode, scoring, and ordering together.                                                                                                                               |
+| SQLite vector extension | Keeps vector storage/query close to SQLite and can support KNN-style virtual tables. `sqlite-vec` documents float/int8/binary storage and is dual MIT/Apache-2.0. | It is pre-v1, adds native code and extension lifecycle/redistribution surface. SQLite documents runtime extension loading as disabled by default for security; if ever used, prefer reviewed static integration, never frontend-controlled extension loading.                            |
+| HNSW                    | Approximate nearest-neighbor search can lower query work as corpora grow; `hnswlib` is an Apache-2.0 implementation example.                                      | Approximate recall, filter behavior, graph memory, updates/deletes/rebuilds, and consistency must be tested. Authorization must be applied before ranking results are returned; post-filtering only the ANN top-k can omit eligible rows. Not justified by current corpus-size evidence. |
+
+Reconsider ANN only if exact scoring at 20,000 vectors exceeds the proposed
+100 ms p95 gate after profiling, and a candidate achieves at least 0.98 Recall@10
+against exact search while improving p95 by at least 30%. Compare the SQLite
+extension and a separately managed graph against that same gate; do not adopt
+both.
+
+## Data flow, provenance, and safety contract
+
+1. Reuse extractor output already validated by the database-owned authorization
+   flow. Do not add a frontend file-reading command, second raw-file read, or
+   direct frontend path-registration API.
+2. The database service binds every segment/chunk to the existing source,
+   observation/claim, file identity, enabled-root membership, parser/version,
+   and typed `SourceLocation`. Keep native path identity in the database; do
+   not put paths or root names in vectors or model inputs.
+3. Chunk only within one validated `content_segment`; never join text across
+   files, sources, segments, or provenance claims. Use deterministic tokenizer
+   boundaries, a proposed maximum of 256 model tokens per chunk and 32 tokens
+   of overlap. Reject over-limit or malformed tokenizer output explicitly;
+   never silently truncate while reporting a complete result.
+4. Persist the chunk's segment ID and internal offsets, but cite the original
+   segment's typed location. Do not invent a page/line/paragraph coordinate
+   from embedding offsets. Preserve existing `LastObserved`, extraction
+   `Partial`/`Limited`, and cancellation semantics.
+5. Before dense or hybrid ranking, filter to sources whose captured root
+   membership is currently enabled and whose stored observation/claim remains
+   current. Apply authorization before top-k/candidate limits. Recheck
+   generation and authorization at publication and immediately before returning
+   results. Search never infers current file existence.
+6. Normalize vectors once and use deterministic cosine/dot-product scoring
+   with finite-value/dimension checks. Stable ties use file identity and
+   segment/chunk ordinal. RRF merges only the authorized FTS and dense result
+   sets; it does not hide an incomplete/limited retrieval status.
+
+### Embedding cache and invalidation
+
+The proposed cache key includes all inputs that can change vector meaning:
+
+- content source/claim and observation generation, segment ID, and a digest of
+  the exact validated segment text;
+- chunker algorithm/version, token offsets, tokenizer files/version, maximum
+  token count, overlap, and passage prefix;
+- model repository plus immutable revision, signed asset-manifest digest,
+  model/graph digest, pooling and normalization recipe, output dimension/dtype,
+  and quantization/runtime compatibility version.
+
+Invalidate or hide cache rows on changed content/observation, root disable or
+removal, membership change, parser or segment change, tokenizer/chunker/model
+revision change, or incompatible vector encoding. A stale/unauthorized
+observation must not remain searchable while asynchronous cleanup runs.
+Cancellation or failed inference publishes no partial cache generation.
+Reusing identical segment text is allowed only after the current source
+authorization has independently succeeded; content equality is not provenance.
+
+If implemented, add a new SQLite migration (proposed version 5 after the
+existing content/claim migrations); never edit historical migrations. Keep
+SQLite as the sole owner of embedding rows and join them back to authoritative
+source/claim/segment rows on every query. Do not duplicate extracted text in
+the vector table. Persistent content mutation, managed storage provisioning,
+sidecar security, retention, recovery, and deletion guarantees remain separately
+gated; until authorized, run only with in-memory SQLite and synthetic fixtures.
+
+### Model authenticity and isolation
+
+- Pin an immutable upstream revision and a locally trusted manifest containing
+  every artifact path, exact size, SHA-256, license/notice, model configuration,
+  tokenizer configuration, and expected input/output schema. A hash verifies
+  bytes against the trusted manifest; it does not authenticate the publisher.
+- For optional downloads, require explicit opt-in, a fixed HTTPS origin and
+  immutable revision, bounded download size, verified manifest/signature and
+  hash before use, atomic staging in app-owned storage, and offline operation
+  after installation. No arbitrary URL/repository IDs from the UI, telemetry,
+  auto-download, cloud inference, account, or subscription.
+- Reject pickle-based model formats. Prefer reviewed ONNX graphs with embedded
+  tensors or non-executable tensor formats; reject custom operators,
+  unexpected external-data paths, path traversal, oversized tensors, invalid
+  dimensions, unsupported opsets, NaN/Inf outputs, and configs outside explicit
+  bounds. Validate model and tokenizer assets before allocation.
+- Run inference in the existing native worker containment model. Keep a
+  fail-closed trust decision, restricted handles/capabilities, process/job
+  limits, DLL/runtime authenticity checks, cooperative cancellation, and
+  confirmed worker cleanup before releasing reservations. AppContainer profile
+  cleanup, production package/runtime authenticity, and source-broker lifecycle
+  are documented blockers, not solved by this design.
+- CPU inference must be supported without a GPU or network. A GPU execution
+  provider is opt-in and must pass a separate compatibility, privacy,
+  packaging/license, memory, cancellation, and CPU-fallback review.
+
+## Resource accounting and scheduling
+
+Reuse `recalldesk-app`'s single database worker, bounded queue, and generation
+guards. Before adding embedding allocations, wire them and extraction through
+one shared aggregate reservation ledger and scheduler; do not create a separate
+embedding ledger or infer a whole-process RAM limit from a reservation. The current
+extraction contract allows two workers with 256 MiB configured worker limits
+each; the aggregate resource document records a 512 MiB worker reservation
+category and a 768 MiB managed-total ceiling. OS worker limits are not parent or
+application RSS limits.
+
+Proposed initial semantic caps, subject to M6.B/G measurement:
+
+| Resource                                             |                                                                                                                                       Proposed bound |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------: |
+| English model package                                |                                                                       160 MiB including weights, tokenizer, config, and notices; no default download |
+| Per-worker committed memory                          |                                                    No more than the existing 256 MiB worker limit; reject a model/runtime that cannot stay within it |
+| Active inference workers / queued inference requests |                                                                                        1 / 1; requests wait or return an explicit busy/limited state |
+| Inference batch                                      |                                                                                                            At most 8 chunks and 256 tokens per chunk |
+| Active indexed chunks                                |                                                                                                                                       At most 20,000 |
+| Float32 vector payload                               | 29.3 MiB at 20,000 x 384 dimensions; use a 32 MiB logical cap including row/header allowance, and account separately for SQLite pages/index overhead |
+| Tokenizer/query input                                |                                                                          At most 256 tokens; reject over-limit input rather than silently truncating |
+
+The existing database page cap is 32,768 pages (128 MiB at the configured 4 KiB
+page size) and temporary SQLite work is memory-only in the prototype. Those are
+existing constraints, not guaranteed free space for embeddings. The 32 MiB
+vector cap is within, not additive to, the database page cap. A multilingual
+model needs its own measured package and worker-memory budget before it can be
+offered.
+
+Reserve model weights/runtime, batch tensors, output vectors, database staging,
+and retained cache bytes against the same aggregate budget before dispatch.
+Count the full worker lifetime through confirmed process reaping and I/O cleanup.
+Use one CPU worker, bounded intra-op threads, and adaptive dispatch that yields
+to extraction and UI work under pressure. Load the model lazily on the first
+authorized semantic request; unload after an idle timeout or memory-pressure
+signal only after active work is complete. Cancellation checks occur before
+model load, between batches, during exact-scan blocks, before publication, and
+before result return. A running native inference call may not be interruptible;
+its batch duration and process-termination cleanup must have explicit bounds.
+
+Report worker-memory admission separately from process working set/commit/RSS,
+which are observations rather than reservation guarantees. Never increase the
+current app-wide cap just to fit a candidate; benchmark smaller/quantized models
+or return visible FTS-only/limited behavior instead.
+
+## Bounded synthetic benchmark and acceptance gates
+
+Generate fixtures deterministically with a recorded seed; use synthetic facts,
+invented names, and generated paraphrases only. Do not use personal files,
+selected-folder data, cloud APIs, or an unlicensed public corpus.
+
+| Dataset                 | Bounded shape                                                                                                                                                                                       | Purpose                                                                                                                               |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| English relevance       | 600 synthetic passages across 6 domains; 240 labeled queries split evenly among paraphrase, exact/rare-token, and hard-negative/lexical-overlap groups. Each query has 1-3 known relevant passages. | Compare FTS-only, dense-only, and hybrid ranking; expose keyword-overlap false positives.                                             |
+| Multilingual relevance  | 500 synthetic passages and 125 queries across English, Spanish, French, German, and Japanese; include same-language and cross-language pairs with explicit qrels.                                   | Compare multilingual E5, multilingual MiniLM, and the English fallback without asserting broad language quality from a small fixture. |
+| Scale and authorization | 1,000 / 10,000 / 20,000 synthetic chunks, with enabled, disabled, removed, overlapping-root, stale-observation, and duplicate-source cases.                                                         | Measure exact scoring and verify all authorization and limit ordering at bounded scale.                                               |
+
+Proposed gates (M6.G must report the actual values, host, model/runtime revision,
+quantization, and test seed):
+
+- English paraphrase subset: dense `nDCG@10 >= 0.70` and at least `+0.10`
+  absolute over FTS-only `nDCG@10`.
+- English exact/rare-token subset: hybrid `nDCG@10` no more than `0.02` below
+  FTS-only and `Recall@10 >= 0.95`.
+- Multilingual set: mean `nDCG@10 >= 0.65`, mean `Recall@10 >= 0.80`, and no
+  tested language below `0.50 nDCG@10`. These are a synthetic smoke gate, not a
+  multilingual quality claim.
+- Authorization/provenance: zero disabled-root, removed-root, stale-claim, or
+  stale-generation results; 100% of returned citations resolve to the original
+  typed source segment and matching observation. No cross-file or cross-claim
+  chunks.
+- Quantization: candidate loses no more than `0.02 nDCG@10` against its same
+  model's float32 baseline while meeting the memory and latency gates.
+- CPU-only reference run on the documented Windows 11 i5-1335U / 16.8 GB host,
+  with GPU disabled: cold model load p95 `<= 5 s`; warm query embedding p95
+  `<= 250 ms` for <=128-token queries; exact authorized vector scan p95
+  `<= 100 ms` at 20,000 vectors; end-to-end hybrid query p95 `<= 500 ms`.
+  Record at least 3 warmups and 30 timed runs; disclose thermal/power conditions.
+- Peak worker committed memory stays within the configured 256 MiB worker
+  limit; the shared ledger rejects work that cannot reserve safely. Cancellation
+  stops publication, returns a visible `Cancelled`/`Limited` state, and releases
+  reservations only after the worker and I/O cleanup are confirmed.
+- FTS-only operation remains correct when the model is absent or rejected.
+  Synthetic fixture cleanup touches only owned fixture paths.
+
+The quality thresholds are proposed product gates, not measured results.
+Synthetic qrels cannot establish performance on private documents, formats,
+languages, or user search behavior. A missed threshold means revise the model,
+chunking, or ranking contract and rerun; do not weaken authorization or hide
+limited status to make a score pass.
+
+## M6.B-G implementation contracts
+
+| Milestone                            | Bounded contract and exit evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| M6.B - model/runtime bake-off        | Pin candidate model revisions and runtime versions; benchmark the three English candidates and at least one multilingual candidate on the synthetic suite. Verify license files/notices and Windows redistribution; inspect graph/tokenizer inputs; produce CPU-only latency, cold/warm memory, package-size, quantization, and quality measurements. No automatic download or production indexing.                                                                                                                                                              |
+| M6.C - provenance-bound chunks       | Implement deterministic tokenizer-aware chunking only from validated segments, with bounded overlap, token/byte checks, cancellation, typed source preservation, and property tests for invalid UTF-8 boundaries, empty segments, oversized segments, and one-to-one provenance. No file reads in the frontend.                                                                                                                                                                                                                                                  |
+| M6.D - cache/schema                  | Add a new historical-safe SQLite migration for chunk/embedding cache metadata and vectors, keyed by source claim/observation and all model/chunker/tokenizer/pooling revisions. Test atomic publication, rollback, invalidation, root disable/removal, stale generation, and in-memory synthetic-mode isolation. Do not activate permanent storage before managed-storage approval.                                                                                                                                                                              |
+| M6.E - exact/hybrid retrieval        | Add authorized exact vector scoring and bounded RRF with FTS5. Enforce root and observation membership before candidate limits/top-k. Test ties, hard negatives, duplicates, disabled roots, partial sources, cancellation, and explicit limited/LastObserved states. Defer ANN unless the exact-vs-HNSW gate is met.                                                                                                                                                                                                                                            |
+| M6.F - app integration               | Orchestrate bounded inference/search through the Tauri-independent app service. Keep SQLite access on the sole database worker and model execution in the isolated native inference worker; coordinate both through one aggregate ledger, queue, generation/request guards, adaptive scheduling, lazy loading, CPU fallback, and structured errors. If exposed in UI, extend the existing search view only; no new screen or automatic production indexing without explicit approval. Test mocked frontend behavior separately from backend/desktop integration. |
+| M6.G - verification and release gate | Run the synthetic relevance/scale/authorization suite, native worker/model authenticity and AppContainer stability checks, cancellation/cleanup/resource tests, license/notice packaging review, and desktop smoke. Report test counts, host/runtime/model hashes, latency and memory evidence, limitations, and blockers. Production activation and persistent personal indexing require separate approval and storage/security acceptance.                                                                                                                     |
+
+## Verified sources and unresolved claims
+
+Sources checked 2026-12-06:
+
+- Model cards and current repository metadata: [MiniLM](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2),
+  [BGE-small](https://huggingface.co/BAAI/bge-small-en-v1.5),
+  [E5-small-v2](https://huggingface.co/intfloat/e5-small-v2),
+  [multilingual E5-small](https://huggingface.co/intfloat/multilingual-e5-small),
+  [multilingual MiniLM](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2),
+  and [BGE-M3](https://huggingface.co/BAAI/bge-m3).
+- Runtime: [ONNX Runtime documentation](https://onnxruntime.ai/docs/),
+  [Candle repository and license files](https://github.com/huggingface/candle),
+  and [tract repository and license](https://github.com/sonos/tract).
+- Index choices: [`sqlite-vec` README and license files](https://github.com/asg017/sqlite-vec),
+  [HNSWlib README and license](https://github.com/nmslib/hnswlib), and
+  [SQLite loadable-extension security/usage](https://www.sqlite.org/loadext.html).
+
+Still unverified and required before a shipped-model decision: measured RecallDesk
+relevance, CPU latency, cold-start and peak memory; multilingual model package
+size; actual quantized artifact size and quality loss; ONNX Runtime license and
+exact Windows dependency notices for a pinned binary; model/tokenizer/training
+data redistribution review at immutable revisions; GPU provider packaging; and
+the production AppContainer/package-authenticity and private-storage gates.
