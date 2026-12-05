@@ -3,7 +3,14 @@ mod demo;
 mod dto;
 mod search;
 pub use dto::*;
-use recalldesk_database::{Database, DatabaseOptions, RootOptions};
+use recalldesk_database::{
+    CandidateRequest, CandidateSort, CandidateStage, ContentLimits, ContentState, Database,
+    DatabaseOptions, MetadataFilters, RootOptions, SyntheticContentPublication,
+};
+use recalldesk_extractor::{
+    SourceLocation, decode_index_location, encode_synthetic_inline_location,
+};
+use recalldesk_fulltext::FullTextStatus;
 use recalldesk_indexer::{CancellationToken, ScanEvent};
 use recalldesk_search::SearchEngine;
 use std::{
@@ -153,7 +160,20 @@ impl Service {
                     "Authorization or index changed. Refresh the search.",
                 ));
             }
-            search::build_query(input, &cancel)?;
+            match input.mode {
+                SearchMode::Filename => {
+                    search::build_query(input, &cancel)?;
+                }
+                SearchMode::Content => {
+                    if !lock(&self.0.snapshot)?.demo_loaded {
+                        return Err(AppError::new(
+                            "content_unavailable",
+                            "Full-text search is available only in the isolated synthetic demo.",
+                        ));
+                    }
+                    search::build_content_query(input, &cancel)?;
+                }
+            }
             if control
                 .search
                 .as_ref()
@@ -286,7 +306,7 @@ impl Owner {
     fn initialize(&mut self) -> Result<()> {
         // A hard main-database page cap of 128 MiB at SQLite's 4 KiB page size.
         // SQLite temporary sorts stay in RAM; no personal metadata database file.
-        self.db = Some(Database::open_in_memory_limited(
+        self.db = Some(Database::open_synthetic_content_in_memory_limited(
             DatabaseOptions {
                 batch_size: 100,
                 ..DatabaseOptions::default()
@@ -377,6 +397,14 @@ impl Owner {
                     self.changed()?;
                     self.snapshot(state)?;
                     self.scan(id, cancel, state)?;
+                    if let Err(error) = self.index_demo_content(id, cancel) {
+                        self.db()?.remove_root(id)?;
+                        self.db()?.purge_unreferenced()?;
+                        self.scans.remove(&id);
+                        self.clear_demo()?;
+                        self.changed()?;
+                        return Err(error);
+                    }
                     if self
                         .scans
                         .get(&id)
@@ -404,7 +432,17 @@ impl Owner {
                     self.clear_demo()?;
                 }
             }
-            Request::Scan { id } => self.scan(id, cancel, state)?,
+            Request::Scan { id } => {
+                self.scan(id, cancel, state)?;
+                if self
+                    .demo
+                    .as_ref()
+                    .is_some_and(|(demo_id, _, _)| *demo_id == id)
+                    && !cancel.is_cancelled()
+                {
+                    self.index_demo_content(id, cancel)?;
+                }
+            }
             Request::Metadata { id, generation } => {
                 if generation != self.generation {
                     return Err(AppError::new(
@@ -445,6 +483,82 @@ impl Owner {
                     "Synthetic fixture cleanup failed. A temporary synthetic directory may remain.",
                 )
             })?;
+        }
+        Ok(())
+    }
+    fn index_demo_content(&mut self, root_id: i64, cancel: &CancellationToken) -> Result<()> {
+        let candidates = self.db()?.search_candidates(
+            &CandidateRequest {
+                stages: vec![CandidateStage::All],
+                filters: MetadataFilters {
+                    roots: vec![root_id],
+                    hidden: Some(false),
+                    ..MetadataFilters::default()
+                },
+                case_sensitive: false,
+                sort: CandidateSort::Filename,
+                descending: false,
+                limit: 128,
+                max_bytes: 1024 * 1024,
+                fuzzy_limit: 0,
+                vm_steps: 1_000_000,
+            },
+            cancel,
+        )?;
+        if candidates.cancelled || cancel.is_cancelled() {
+            return Err(AppError::new(
+                "cancelled",
+                "Demo content setup was cancelled.",
+            ));
+        }
+        if candidates.candidate_limited || candidates.work_limited || candidates.memory_limited {
+            return Err(AppError::new(
+                "content_setup_limited",
+                "Synthetic demo content setup reached a configured resource limit.",
+            ));
+        }
+        for candidate in candidates.candidates {
+            if cancel.is_cancelled() {
+                return Err(AppError::new(
+                    "cancelled",
+                    "Demo content setup was cancelled.",
+                ));
+            }
+            let text = format!(
+                "RecallDesk synthetic demonstration fixture. {} Synthetic local full-text sample.",
+                candidate.display_filename
+            );
+            let (location_kind, location_data) =
+                encode_synthetic_inline_location(&SourceLocation::Line {
+                    number: 1,
+                    start_byte: 0,
+                    end_byte: text.len() as u64,
+                })
+                .map_err(|_| {
+                    AppError::new(
+                        "content_location",
+                        "Could not encode a synthetic source location.",
+                    )
+                })?;
+            let observation = self.db()?.claim_synthetic_content(candidate.id, root_id)?;
+            self.db()?.publish_synthetic_content(
+                SyntheticContentPublication {
+                    observation: &observation,
+                    state: ContentState::Completed,
+                    parser_identity: "synthetic/demo-v1",
+                    warning_summary: "",
+                },
+                1,
+                ContentLimits::default(),
+                cancel,
+                |_| {
+                    Ok(recalldesk_database::BorrowedContentSegment {
+                        text: &text,
+                        location_kind,
+                        location_data: location_data.clone(),
+                    })
+                },
+            )?;
         }
         Ok(())
     }
@@ -517,6 +631,9 @@ impl Owner {
                 "The index changed. Refresh the search.",
             ));
         }
+        if input.mode == SearchMode::Content {
+            return self.search_content(input, cancel);
+        }
         let start = Instant::now();
         let query = search::build_query(&input, cancel)?;
         let page = SearchEngine::default()
@@ -562,6 +679,7 @@ impl Owner {
                     reason: result.explanation.into(),
                     freshness: "LastObserved",
                     synthetic,
+                    content: None,
                 }
             })
             .collect::<Vec<_>>();
@@ -569,6 +687,7 @@ impl Owner {
         Ok(Reply::Page(PageDto {
             request_id: input.request_id,
             generation: self.generation,
+            mode: input.mode,
             results,
             state: format!("{:?}", page.status).to_lowercase(),
             limits: page.limits.iter().map(|r| format!("{r:?}")).collect(),
@@ -576,6 +695,226 @@ impl Owner {
             has_more: page.has_more_in_candidates,
             backend_ms: start.elapsed().as_secs_f64() * 1000.0,
         }))
+    }
+
+    fn search_content(&mut self, input: SearchInput, cancel: &CancellationToken) -> Result<Reply> {
+        if self.demo.is_none() {
+            return Err(AppError::new(
+                "content_unavailable",
+                "Full-text search is available only in the isolated synthetic demo.",
+            ));
+        }
+        if input.generation != self.generation {
+            return Err(AppError::new(
+                "stale_generation",
+                "The index changed. Refresh the search.",
+            ));
+        }
+        let start = Instant::now();
+        let (engine, query) = search::build_content_query(&input, cancel)?;
+        let page = engine
+            .search(self.db()?, &query, cancel)
+            .map_err(search::map_fulltext)?;
+        let candidate_count = page.results.len();
+        let fulltext_has_more = page.has_more;
+        let root_path = self.demo.as_ref().map(|(_, _, path)| path.as_path());
+        let mut results = Vec::with_capacity(page.results.len());
+        let mut response_bytes = 0usize;
+        const MAX_RESPONSE_BYTES: usize = 512 * 1024;
+        for source in page.results {
+            if cancel.is_cancelled() {
+                break;
+            }
+            let decoded_citations = source
+                .citations
+                .into_iter()
+                .map(|citation| {
+                    let decoded =
+                        decode_index_location(citation.location_kind, &citation.location_data)
+                            .map_err(|_| {
+                                AppError::new(
+                                    "invalid_content_location",
+                                    "A stored full-text match has an invalid source location.",
+                                )
+                            })?;
+                    let summary = bounded_text(&location_summary(&decoded.location), 128);
+                    Ok(ContentCitationDto {
+                        snippet: bounded_text(&citation.snippet, 512),
+                        highlights: citation
+                            .highlights
+                            .into_iter()
+                            .map(|range| ContentHighlightDto {
+                                start_char: range.start_char,
+                                end_char: range.end_char,
+                            })
+                            .collect(),
+                        location: ContentLocationDto {
+                            location: decoded.location,
+                            summary,
+                        },
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let display_path = root_path
+                .and_then(|root| {
+                    std::path::Path::new(&source.display_path)
+                        .strip_prefix(root)
+                        .ok()
+                })
+                .unwrap_or_else(|| std::path::Path::new(&source.display_path))
+                .to_string_lossy()
+                .into_owned();
+            let display_path = bounded_text(&display_path, 1024);
+            let parent = std::path::Path::new(&display_path)
+                .parent()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let filename = bounded_text(&source.display_filename, 512);
+            let content = ContentPresentationDto {
+                state: match source.state {
+                    ContentState::Completed => "completed",
+                    ContentState::Partial => "partial",
+                }
+                .into(),
+                warning_summary: bounded_text(&source.warning_summary, 256),
+                citations: decoded_citations,
+            };
+            let estimated_bytes = filename.len()
+                + display_path.len()
+                + parent.len().min(512)
+                + content.warning_summary.len()
+                + content
+                    .citations
+                    .iter()
+                    .map(|citation| {
+                        citation.snippet.len()
+                            + citation.location.summary.len()
+                            + citation.highlights.len() * 16
+                            + 128
+                    })
+                    .sum::<usize>()
+                + 1024;
+            if response_bytes.saturating_add(estimated_bytes) > MAX_RESPONSE_BYTES {
+                break;
+            }
+            response_bytes += estimated_bytes;
+            let parent = bounded_text(&parent, 512);
+            results.push(FileDto {
+                id: source.file_id.to_string(),
+                filename,
+                display_path,
+                parent,
+                extension: source.extension,
+                size: source.size,
+                created_ms: ms(source.created),
+                modified_ms: ms(source.modified),
+                observed_ms: None,
+                root_id: source.root_id,
+                root_display_path: "Synthetic demonstration".into(),
+                reason: "full-text relevance".into(),
+                freshness: "LastObserved",
+                synthetic: true,
+                content: Some(content),
+            });
+        }
+        self.page = results.clone();
+        let cancelled = cancel.is_cancelled() || page.status == FullTextStatus::Cancelled;
+        let has_more = fulltext_has_more || results.len() < candidate_count;
+        Ok(Reply::Page(PageDto {
+            request_id: input.request_id,
+            generation: self.generation,
+            mode: SearchMode::Content,
+            results,
+            state: if cancelled {
+                "cancelled"
+            } else {
+                match page.status {
+                    FullTextStatus::Complete => "complete",
+                    FullTextStatus::Limited => "limited",
+                    FullTextStatus::Cancelled => "cancelled",
+                }
+            }
+            .into(),
+            limits: page
+                .limits
+                .iter()
+                .map(|reason| format!("{reason:?}"))
+                .collect(),
+            candidates: candidate_count,
+            has_more,
+            backend_ms: start.elapsed().as_secs_f64() * 1000.0,
+        }))
+    }
+}
+
+fn bounded_text(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+fn location_summary(location: &SourceLocation) -> String {
+    match location {
+        SourceLocation::Line { number, .. } => format!("Line {number}"),
+        SourceLocation::LineRange { start, end } => format!("Lines {start}–{end}"),
+        SourceLocation::ByteRange { start, end } => format!("Bytes {start}–{end}"),
+        SourceLocation::Page { number } => format!("Page {number}"),
+        SourceLocation::Paragraph { index } => format!("Paragraph {}", index + 1),
+        SourceLocation::Heading { index, level } => {
+            format!("Heading {index} · level {level}")
+        }
+        SourceLocation::TableParagraph {
+            table,
+            row,
+            cell,
+            paragraph,
+            ..
+        } => format!(
+            "Table {} · row {} · cell {} · paragraph {}",
+            table + 1,
+            row + 1,
+            cell + 1,
+            paragraph + 1
+        ),
+        SourceLocation::DocumentPart { part_id, .. } => {
+            format!("Document part {}", part_id.0)
+        }
+        SourceLocation::SpreadsheetCell {
+            worksheet_id,
+            row,
+            column,
+            ..
+        } => format!(
+            "Sheet {} · row {} · column {}",
+            worksheet_id.0,
+            row + 1,
+            column + 1
+        ),
+        SourceLocation::PresentationText {
+            slide_id,
+            paragraph,
+            ..
+        }
+        | SourceLocation::PresentationTableCell {
+            slide_id,
+            paragraph,
+            ..
+        } => format!("Slide {} · paragraph {}", slide_id.0, paragraph + 1),
+        SourceLocation::Section { name, index } => {
+            format!("Section {name} · {}", index + 1)
+        }
+        SourceLocation::Sheet { name, row, column } => {
+            format!("Sheet {name} · row {} · column {}", row + 1, column + 1)
+        }
+        SourceLocation::Cell { row, column } => {
+            format!("Row {} · column {}", row + 1, column + 1)
+        }
+        SourceLocation::Slide { number } => format!("Slide {number}"),
     }
 }
 fn ms(value: Option<(i64, u32)>) -> Option<f64> {

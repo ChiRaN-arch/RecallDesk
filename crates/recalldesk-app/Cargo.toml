@@ -7,6 +7,8 @@ description = "Session-only desktop application services for RecallDesk"
 
 [dependencies]
 recalldesk-database = { path = "../recalldesk-database" }
+recalldesk-extractor = { path = "../recalldesk-extractor" }
+recalldesk-fulltext = { path = "../recalldesk-fulltext" }
 recalldesk-indexer = { path = "../recalldesk-indexer" }
 recalldesk-search = { path = "../recalldesk-search" }
 serde = { version = "1", features = ["derive"] }

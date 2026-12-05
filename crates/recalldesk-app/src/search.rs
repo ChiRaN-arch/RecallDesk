@@ -1,4 +1,5 @@
 use crate::dto::*;
+use recalldesk_fulltext::{FullTextEngine, FullTextError, FullTextLimits, FullTextQuery};
 use recalldesk_search::{CancellationToken, ParseContext, SearchEngine, SearchQuery, SortMode};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -112,6 +113,107 @@ pub(crate) fn build_query(input: &SearchInput, cancel: &CancellationToken) -> Re
     engine.candidate_request(&query).map_err(map_search)?;
     Ok(query)
 }
+
+pub(crate) fn build_content_query(
+    input: &SearchInput,
+    cancel: &CancellationToken,
+) -> Result<(FullTextEngine, FullTextQuery)> {
+    if input.request_id == 0
+        || input.request_id > 9_007_199_254_740_991
+        || input.text.len() > 4096
+        || input.extension.len() > 32
+        || !input.modified.is_empty()
+        || input.limit == 0
+        || input.limit > 100
+        || input.offset > 512
+        || input.root_id.is_some_and(|id| id <= 0)
+        || input.sort != "relevance"
+    {
+        return Err(AppError::new(
+            "invalid_query",
+            "Content search input exceeds limits or requests an unsupported filter or sort.",
+        ));
+    }
+    let limits = FullTextLimits {
+        max_results: 100,
+        max_offset: 512,
+        max_sources: 512,
+        max_citations_per_source: 1,
+        ..FullTextLimits::default()
+    };
+    let engine = FullTextEngine::new(limits).map_err(map_fulltext)?;
+    let mut query = engine.parse(&input.text, cancel).map_err(map_fulltext)?;
+    query.limit = input.limit;
+    query.offset = input.offset;
+    if let Some(root_id) = input.root_id {
+        query.filters.root_ids = vec![root_id];
+    }
+    if !input.extension.is_empty() {
+        query.filters.extensions = vec![input.extension.trim_start_matches('.').to_lowercase()];
+    } else if input.category != "all" {
+        query.filters.extensions = match input.category.as_str() {
+            "documents" => ["pdf", "doc", "docx", "txt", "md", "odt", "rtf"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            "images" => ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            "audio" => ["mp3", "wav", "flac", "ogg", "m4a", "aac"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            "video" => ["mp4", "mkv", "mov", "avi", "webm"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            "code" => [
+                "rs", "ts", "tsx", "js", "jsx", "py", "c", "cpp", "h", "java",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            "archives" => ["zip", "7z", "tar", "gz", "rar", "xz"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            _ => {
+                return Err(AppError::new("invalid_query", "Unsupported file category."));
+            }
+        };
+    }
+    let (min, max) = match input.size.as_str() {
+        "any" => (None, None),
+        "small" => (None, Some(1_000_000)),
+        "medium" => (Some(1_000_001), Some(100_000_000)),
+        "large" => (Some(100_000_001), None),
+        _ => return Err(AppError::new("invalid_query", "Unsupported size filter.")),
+    };
+    if let Some(min) = min {
+        query.filters.min_size = Some(query.filters.min_size.map_or(min, |old| old.max(min)));
+    }
+    if let Some(max) = max {
+        query.filters.max_size = Some(query.filters.max_size.map_or(max, |old| old.min(max)));
+    }
+    if query.filters.hidden.is_none() {
+        query.filters.hidden = Some(false);
+    }
+    Ok((engine, query))
+}
+
+pub(crate) fn map_fulltext(error: FullTextError) -> AppError {
+    match error {
+        FullTextError::InvalidQuery(_) => AppError::new(
+            "invalid_query",
+            "The full-text query is invalid or exceeds limits.",
+        ),
+        FullTextError::InvalidConfiguration(_) => AppError::worker(),
+        FullTextError::Cancelled => AppError::new("cancelled", "Search was cancelled."),
+        FullTextError::Database(error) => error.into(),
+    }
+}
+
 pub(crate) fn map_search(error: recalldesk_search::SearchError) -> AppError {
     use recalldesk_search::SearchError;
     match error {
@@ -138,6 +240,7 @@ mod tests {
             let input = SearchInput {
                 request_id: 1,
                 generation: 0,
+                mode: SearchMode::Filename,
                 text: text.into(),
                 category: "all".into(),
                 extension: String::new(),

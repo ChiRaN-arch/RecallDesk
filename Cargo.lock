@@ -2635,6 +2635,8 @@ name = "recalldesk-app"
 version = "0.1.0-dev"
 dependencies = [
  "recalldesk-database",
+ "recalldesk-extractor",
+ "recalldesk-fulltext",
  "recalldesk-indexer",
  "recalldesk-search",
  "serde",

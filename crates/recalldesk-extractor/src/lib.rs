@@ -29,7 +29,7 @@ pub use contracts::{
 };
 pub use index_location::{
     DecodedIndexLocation, IndexLocationError, IndexMetadata, decode_index_location,
-    encode_index_location,
+    encode_index_location, encode_synthetic_inline_location,
 };
 pub use ipc::{IpcEnvelope, IpcError, IpcMessage, PROTOCOL_VERSION};
 pub use job::{JobManager, JobRecord, JobStatus};

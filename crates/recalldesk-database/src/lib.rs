@@ -12,10 +12,10 @@ mod resource_budget;
 
 pub use authorized_read::{AuthorizedRead, AuthorizedReadMetadata};
 pub use content::{
-    BorrowedContentSegment, ContentHit, ContentLimits, ContentQueryPart, ContentSearchBatch,
-    ContentSearchCitation, ContentSearchFilters, ContentSearchRequest, ContentSearchSource,
-    ContentSegment, ContentSource, ContentState, LocationKind, SyntheticContentObservation,
-    SyntheticContentPublication,
+    BorrowedContentSegment, ContentHighlight, ContentHit, ContentLimits, ContentQueryPart,
+    ContentSearchBatch, ContentSearchCitation, ContentSearchFilters, ContentSearchRequest,
+    ContentSearchSource, ContentSegment, ContentSource, ContentState, LocationKind,
+    SyntheticContentObservation, SyntheticContentPublication,
 };
 pub use database::{
     Database, DatabaseOptions, Root, RootOptions, ScanOutcome, Session, SessionState, StoredFile,

@@ -240,7 +240,14 @@ pub struct ContentSearchCitation {
     pub location_kind: LocationKind,
     pub location_data: Vec<u8>,
     pub snippet: String,
+    pub highlights: Vec<ContentHighlight>,
     pub rank: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContentHighlight {
+    pub start_char: usize,
+    pub end_char: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -254,6 +261,8 @@ pub struct ContentSearchSource {
     pub parser_identity: String,
     pub warning_summary: String,
     pub display_filename: String,
+    pub display_path: String,
+    pub root_display_path: String,
     pub extension: Option<String>,
     pub size: u64,
     pub created: Option<(i64, u32)>,
@@ -427,6 +436,68 @@ fn bounded_snippet(snippet: &str, max_bytes: usize) -> String {
         end -= 1;
     }
     snippet[..end].to_owned()
+}
+
+fn snippet_highlights(snippet: &str, marked: &str) -> Vec<ContentHighlight> {
+    const START: &str = "[[RDH]]";
+    const END: &str = "[[/RDH]]";
+    if snippet.contains(START) || snippet.contains(END) {
+        return Vec::new();
+    }
+
+    let mut rendered = String::with_capacity(marked.len());
+    let mut byte_ranges = Vec::new();
+    let mut cursor = 0;
+    let mut open = None;
+    loop {
+        let next_start = marked[cursor..]
+            .find(START)
+            .map(|offset| (cursor + offset, true));
+        let next_end = marked[cursor..]
+            .find(END)
+            .map(|offset| (cursor + offset, false));
+        let next = match (next_start, next_end) {
+            (Some(start), Some(end)) => Some(if start.0 < end.0 { start } else { end }),
+            (Some(start), None) => Some(start),
+            (None, Some(end)) => Some(end),
+            (None, None) => None,
+        };
+        let Some((position, is_start)) = next else {
+            rendered.push_str(&marked[cursor..]);
+            break;
+        };
+        rendered.push_str(&marked[cursor..position]);
+        if is_start {
+            if open.is_some() {
+                return Vec::new();
+            }
+            cursor = position + START.len();
+            open = Some(rendered.len());
+        } else {
+            let Some(start) = open.take() else {
+                return Vec::new();
+            };
+            if start == rendered.len() {
+                return Vec::new();
+            }
+            byte_ranges.push((start, rendered.len()));
+            if byte_ranges.len() > 32 {
+                return Vec::new();
+            }
+            cursor = position + END.len();
+        }
+    }
+    if open.is_some() || rendered != snippet {
+        return Vec::new();
+    }
+
+    byte_ranges
+        .into_iter()
+        .map(|(start, end)| ContentHighlight {
+            start_char: snippet[..start].chars().count(),
+            end_char: snippet[..end].chars().count(),
+        })
+        .collect()
 }
 
 impl Drop for ResetProgress<'_> {
@@ -770,7 +841,7 @@ impl Database {
             let mut values = vec![Value::Text(match_query.clone())];
             let filters = content_filter_sql(&request.filters, &mut values);
             let source_sql = format!(
-                "SELECT s.id,s.file_id,s.root_id,s.session_id,s.observation_id,s.state,s.parser_identity,s.warning_summary,f.display_filename,f.extension,f.size,f.created_s,f.created_ns,f.modified_s,f.modified_ns,bm25(content_segments_fts) AS rank{}{} ORDER BY rank ASC,s.file_id ASC,s.id ASC,g.ordinal ASC,g.id ASC",
+                "SELECT s.id,s.file_id,s.root_id,s.session_id,s.observation_id,s.state,s.parser_identity,s.warning_summary,f.display_filename,f.display_path,r.display_path,f.extension,f.size,f.created_s,f.created_ns,f.modified_s,f.modified_ns,bm25(content_segments_fts) AS rank{}{} ORDER BY rank ASC,s.file_id ASC,s.id ASC,g.ordinal ASC,g.id ASC",
                 authorized_content_from(),
                 filters
             );
@@ -789,7 +860,7 @@ impl Database {
                 if !seen_sources.insert(source_id) {
                     continue;
                 }
-                let extension: Option<Vec<u8>> = row.get(9)?;
+                let extension: Option<Vec<u8>> = row.get(11)?;
                 let extension = extension
                     .as_deref()
                     .map(crate::decode_native_path)
@@ -806,11 +877,13 @@ impl Database {
                     parser_identity: row.get(6)?,
                     warning_summary: row.get(7)?,
                     display_filename: row.get(8)?,
+                    display_path: row.get(9)?,
+                    root_display_path: row.get(10)?,
                     extension,
-                    size: u64::try_from(row.get::<_, i64>(10)?).map_err(|_| Error::NumericRange)?,
-                    created: crate::database::decode_timestamp(row.get(11)?, row.get(12)?)?,
-                    modified: crate::database::decode_timestamp(row.get(13)?, row.get(14)?)?,
-                    rank: row.get(15)?,
+                    size: u64::try_from(row.get::<_, i64>(12)?).map_err(|_| Error::NumericRange)?,
+                    created: crate::database::decode_timestamp(row.get(13)?, row.get(14)?)?,
+                    modified: crate::database::decode_timestamp(row.get(15)?, row.get(16)?)?,
+                    rank: row.get(17)?,
                     citations: Vec::new(),
                 });
                 if ranked_sources.len() > request.max_sources {
@@ -847,7 +920,7 @@ impl Database {
                 .collect::<Vec<_>>()
                 .join(",");
             let citation_sql = format!(
-                "SELECT s.id AS source_id,s.file_id,g.id AS segment_id,g.ordinal,g.location_kind,g.location_data,snippet(content_segments_fts,0,'','',' … ',16) AS snippet,bm25(content_segments_fts) AS rank{}{} AND s.id IN ({ids}) ORDER BY s.id,rank,g.ordinal,g.id",
+                "SELECT s.id AS source_id,s.file_id,g.id AS segment_id,g.ordinal,g.location_kind,g.location_data,snippet(content_segments_fts,0,'[[RDH]]','[[/RDH]]',' … ',16) AS marked_snippet,snippet(content_segments_fts,0,'','',' … ',16) AS snippet,bm25(content_segments_fts) AS rank{}{} AND s.id IN ({ids}) ORDER BY s.id,rank,g.ordinal,g.id",
                 authorized_content_from(),
                 citation_filters
             );
@@ -877,16 +950,20 @@ impl Database {
                 let ordinal =
                     u32::try_from(row.get::<_, i64>(3)?).map_err(|_| Error::NumericRange)?;
                 if sources[index].citations.len() < request.max_citations_per_source {
+                    let raw_snippet: String = row.get(7)?;
+                    let marked_snippet: String = row.get(6)?;
+                    let visible_snippet = bounded_snippet(&raw_snippet, request.max_snippet_bytes);
+                    let visible_chars = visible_snippet.chars().count();
+                    let mut highlights = snippet_highlights(&raw_snippet, &marked_snippet);
+                    highlights.retain(|range| range.end_char <= visible_chars);
                     sources[index].citations.push(ContentSearchCitation {
                         segment_id: row.get(2)?,
                         ordinal,
                         location_kind: LocationKind::parse(&row.get::<_, String>(4)?)?,
                         location_data: row.get(5)?,
-                        snippet: bounded_snippet(
-                            &row.get::<_, String>(6)?,
-                            request.max_snippet_bytes,
-                        ),
-                        rank: row.get(7)?,
+                        snippet: visible_snippet,
+                        highlights,
+                        rank: row.get(8)?,
                     });
                     if source_id == last_source_id
                         && sources[index].citations.len() == request.max_citations_per_source

@@ -317,6 +317,21 @@ fn unicode_terms_and_phrases_follow_unicode61_tokenization() {
         TestDocument::completed("unicode.txt", &["Café 東京資料"]),
         TestDocument::completed("other.txt", &["cafe unrelated"]),
     ]);
+    let accent = search(&mut fixture, "Café");
+    assert_eq!(accent.results.len(), 2);
+    let unicode = accent
+        .results
+        .iter()
+        .find(|result| result.display_filename == "unicode.txt")
+        .unwrap();
+    assert_eq!(unicode.citations[0].snippet, "Café 東京資料");
+    assert_eq!(
+        unicode.citations[0].highlights,
+        vec![recalldesk_database::ContentHighlight {
+            start_char: 0,
+            end_char: 4
+        }]
+    );
     assert_eq!(search(&mut fixture, "cafe").results.len(), 2);
     assert_eq!(search(&mut fixture, "\"東京資料\"").results.len(), 1);
 }

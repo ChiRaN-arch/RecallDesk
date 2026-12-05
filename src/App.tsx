@@ -31,6 +31,7 @@ import type {
   FileRecord,
   Filters,
   Preferences,
+  SearchMode,
   Screen,
   Snapshot,
 } from "./desktop/types";
@@ -56,6 +57,7 @@ export default function App() {
   const [screen, setScreen] = useState<Screen>("Search");
   const [preferences, setPreferences] = useState(loadPreferences);
   const [text, setText] = useState("");
+  const [searchMode, setSearchMode] = useState<SearchMode>("filename");
   const [offset, setOffset] = useState(0);
   const [filters, setFilters] = useState<Filters>(() => ({
     category: "all",
@@ -84,6 +86,7 @@ export default function App() {
     filters,
     offset,
     preferences,
+    searchMode,
     snapshot?.generation,
     blocked || screen !== "Search",
   );
@@ -160,6 +163,11 @@ export default function App() {
       setSelected(null);
     }
   }, [snapshot?.generation, filters.rootId]);
+  useEffect(() => {
+    if (!snapshot?.demoLoaded && searchMode === "content") {
+      setSearchMode("filename");
+    }
+  }, [snapshot?.demoLoaded, searchMode]);
   async function copyPath() {
     if (!currentSelected || !snapshot) return;
     try {
@@ -244,7 +252,9 @@ export default function App() {
               </h1>
               <p className="subtitle">
                 {screen === "Search"
-                  ? "Find filenames and metadata without sending anything away."
+                  ? searchMode === "content"
+                    ? "Search generated text in the isolated synthetic demo."
+                    : "Find filenames and metadata without sending anything away."
                   : screen === "Folders"
                     ? "Only folders you select. Only scanned when you say so."
                     : screen === "Index"
@@ -295,7 +305,11 @@ export default function App() {
                 <input
                   ref={input}
                   aria-label="Search files"
-                  placeholder="Search your files…"
+                  placeholder={
+                    searchMode === "content"
+                      ? "Search synthetic demo contents…"
+                      : "Search your files…"
+                  }
                   autoComplete="off"
                   spellCheck={false}
                   value={text}
@@ -345,6 +359,42 @@ export default function App() {
                   </p>
                 </section>
               )}
+              <div
+                className="search-mode-switch"
+                role="group"
+                aria-label="Search mode"
+              >
+                <button
+                  type="button"
+                  aria-pressed={searchMode === "filename"}
+                  className={searchMode === "filename" ? "active" : ""}
+                  onClick={() => setSearchMode("filename")}
+                >
+                  Filename & metadata
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={searchMode === "content"}
+                  className={searchMode === "content" ? "active" : ""}
+                  disabled={!snapshot?.demoLoaded}
+                  title={
+                    snapshot?.demoLoaded
+                      ? "Search generated text in the isolated synthetic demo."
+                      : "Full-text search is currently limited to the synthetic demo."
+                  }
+                  onClick={() => {
+                    filter({ modified: "", sort: "relevance" });
+                    setSearchMode("content");
+                  }}
+                >
+                  Demo content
+                </button>
+                <span>
+                  {searchMode === "content"
+                    ? "Synthetic content only · no selected-folder contents"
+                    : "Filename & stored metadata only"}
+                </span>
+              </div>
               <div className="category-tabs" aria-label="File categories">
                 {categories.map(([value, label, Icon]) => (
                   <button
@@ -405,12 +455,14 @@ export default function App() {
                 <input
                   type="date"
                   aria-label="Modification date filter"
+                  disabled={searchMode === "content"}
                   value={filters.modified}
                   onChange={(e) => filter({ modified: e.target.value })}
                 />
                 <select
                   className="sort-select"
                   aria-label="Sort results"
+                  disabled={searchMode === "content"}
                   value={filters.sort}
                   onChange={(e) => filter({ sort: e.target.value })}
                 >
@@ -456,6 +508,7 @@ export default function App() {
               <div className="results-layout">
                 <Results
                   page={search.page}
+                  mode={searchMode}
                   pending={search.pending}
                   selected={currentSelected?.id || null}
                   select={choose}

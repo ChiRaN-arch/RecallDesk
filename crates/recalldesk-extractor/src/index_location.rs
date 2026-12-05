@@ -92,6 +92,23 @@ pub fn encode_index_location(
 ) -> Result<(LocationKind, Vec<u8>), IndexLocationError> {
     encode(segment.location(), segment.metadata())
 }
+
+/// Encodes an inline location for an owned synthetic fixture.
+pub fn encode_synthetic_inline_location(
+    location: &SourceLocation,
+) -> Result<(LocationKind, Vec<u8>), IndexLocationError> {
+    if matches!(
+        location,
+        SourceLocation::DocumentPart { .. }
+            | SourceLocation::SpreadsheetCell { .. }
+            | SourceLocation::PresentationText { .. }
+            | SourceLocation::PresentationTableCell { .. }
+    ) {
+        return Err(IndexLocationError::KindMismatch);
+    }
+    encode(location, ResolvedMetadata::Inline)
+}
+
 pub fn decode_index_location(
     expected: LocationKind,
     payload: &[u8],
