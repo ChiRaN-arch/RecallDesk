@@ -400,8 +400,8 @@ Publication is private and fail-closed for the later E.4.E worker/IPC boundary.
 It rechecks cancellation and deadlines, charges metadata and segment allocations
 against existing budgets, and rejects accounting mismatches. Generic parent
 validation rejects presentation metadata or locations on unrelated requests. No
-IPC v4, registry, frontend API, filesystem access, persistence or indexing was
-added in this milestone.
+The historical milestone added no IPC v4, registry, frontend API, filesystem
+access, persistence or indexing; current contained extraction uses IPC v5.
 
 The extractor suite reports 241 passing tests and one ignored test, including
 round-trip coverage for slide metadata and typed source locations.

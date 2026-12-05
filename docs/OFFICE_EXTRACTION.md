@@ -14,7 +14,7 @@ reproductions, regressions and verification.
 Personal extraction, automatic indexing, frontend APIs and persistence remain
 disabled; existing trust/sandboxing and aggregate-memory gates remain open.
 
-This document records the Office package foundation and subsequent contained parser milestones. M4.E.2 added contained DOCX extraction; M4.E.3.E adds contained XLSX extraction over protocol version 4. See [DOCX acceptance and limitations](DOCX_EXTRACTION.md) and [XLSX extraction](XLSX_EXTRACTION.md). M4.E.4.A adds [private PPTX discovery](PPTX_EXTRACTION.md), and M4.E.4.C adds private speaker-note staging; PPTX remains unregistered.
+This document records the Office package foundation and subsequent contained parser milestones. The historical M4.E.2 and M4.E.3 records describe DOCX and XLSX work at their then-current protocol versions. Current contained DOCX, XLSX and PPTX extraction uses IPC protocol 5. See [DOCX acceptance and limitations](DOCX_EXTRACTION.md), [XLSX extraction](XLSX_EXTRACTION.md) and [PPTX extraction](PPTX_EXTRACTION.md).
 
 M4.E.1 implemented reusable package validation and identification for generated synthetic Office packages; later milestones add the format-specific private/contained paths described in their documents. Personal extraction, automatic extraction, Tauri extraction commands, content indexing and permanent persistence remain disabled.
 
@@ -234,6 +234,66 @@ No public resource-limit values, dependencies or IPC frame fields changed during
 
 ## M4.E.3.E status record (historical)
 
-The earlier M4.E.1/E.2 completion notes above are historical. The existing Office package/XML foundation now serves both contained `docx-core/1` and `xlsx-core/1` extraction in the same worker architecture. XLSX uses a Spreadsheet format hint and validated package contents; it has no direct registry fallback. Protocol v4 is enforced in request/response frame headers and JSON envelopes. DOCX remains supported; PPTX extraction remains unsupported.
+The earlier M4.E.1/E.2 completion notes above are historical. The current Office package/XML foundation serves contained `docx-core/1`, `xlsx-core/1` and `pptx-core/1` extraction in the same worker architecture. Format-specific hints select the parser while validated package identities and roots remain authoritative; filename extensions do not select a parser. Direct registry calls remain admission markers and return `WorkerExited` without a contained worker. IPC version 5 is enforced in request/response frame headers and JSON envelopes.
+
+## M4.E.5 combined Office integration acceptance (2026-12-05)
+
+Verdict: accepted for synthetic contained-worker integration. The individual
+DOCX, XLSX and PPTX parser acceptances remain the source of format-specific
+security evidence; this phase checked their shared infrastructure and combined
+dispatch proportionately.
+
+The verified pre-edit baseline was 259 extractor tests passing, zero failing and
+one ignored, with 361 workspace tests passing, zero failing and six ignored.
+Source inspection confirmed that all three parsers reuse the same ZIP32
+preflight, canonical package names, content-type/root identification, XML
+namespace resolver, relationship graph and cumulative `Work` accounting. The
+PPTX reciprocal slide/notes exception is constructed only for exact PPTX part
+types and relationship roles; DOCX and XLSX graph traversal stays on the normal
+cycle/depth path. Existing wrong-role, wrong-type, cross-format and disconnected
+cycle tests cover this boundary.
+
+New synthetic subprocess coverage in
+`tests/office_integration.rs` exercises:
+
+- sequential contained DOCX, XLSX and PPTX extraction with wrong filename extensions;
+- parser identities and format-specific metadata isolation;
+- three mixed-format JobManager jobs, result association and concurrency limits;
+- malformed PPTX failure followed by successful DOCX recovery;
+- direct registry admission failure for each Office format, proving no uncontained fallback.
+
+The tests also confirm that a valid package with an incorrect filename is still
+selected by its explicit format hint and validated package identity. `Unknown`
+ZIP input retains the documented conservative Office/DOCX route; XLSX and PPTX
+require their explicit spreadsheet/presentation hints. No parser silently falls
+back to another format after malformed package identification.
+
+No combined integration defect was confirmed. Shared limitations remain: package
+validation is a conservative XML-only ZIP32 profile; parent validators cannot
+prove source fidelity from worker output alone; and package, parser, parent,
+queued-result and concurrent-worker allocations are additive rather than an
+application-wide RSS or retention ceiling. M4.G aggregate memory/retention
+admission remains open. Job Objects constrain worker lifecycle/resources but do
+not provide filesystem or network isolation. Personal extraction, automatic
+indexing, frontend extraction APIs and persistent content storage remain disabled.
+
+### M4.E.5 verification
+
+The final command set passed:
+
+| Command                                                               | Result                          |
+| --------------------------------------------------------------------- | ------------------------------- |
+| `cargo test -p recalldesk-extractor --locked -j 1`                    | 262 passed, 0 failed, 1 ignored |
+| `cargo build -p recalldesk-extractor --locked -j 1`                   | Passed                          |
+| `cargo test --workspace --locked -j 1`                                | 364 passed, 0 failed, 6 ignored |
+| `cargo build --workspace --locked -j 1`                               | Passed                          |
+| `cargo fmt --all --check`                                             | Passed                          |
+| `cargo clippy --workspace --all-targets --locked -j 1 -- -D warnings` | Passed                          |
+| `npm run format`                                                      | Passed                          |
+| `git diff --check`                                                    | Passed                          |
+
+No dependencies, lockfiles, operating-system settings or unrelated files changed.
+No production security gate was closed by this milestone. Recommended commit
+message: `test(extractor): accept combined Office worker integration`.
 
 XLSX worker resource limits use the established numeric startup arguments and Windows Job Object memory/process controls. Parent validation independently checks worksheet metadata, cell location/role structure, byte/count statistics and public representation budgets. It cannot prove extraction fidelity, source visibility or hidden-element filtering without independently inspecting the original document. Windows Job Objects are not a filesystem/network sandbox. Personal extraction, automatic indexing, frontend extraction APIs and persistence remain disabled. M4.G/M4.H aggregate-memory, executable trust, broader sandboxing, privacy and authorization gates remain open.

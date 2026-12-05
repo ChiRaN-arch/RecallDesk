@@ -151,7 +151,7 @@ Separate decoded-work, retained-type metadata, published part metadata, output a
 
 Private publication moves validated staged strings into results, recomputes byte/count statistics, enforces actual segment expansion and cumulatively charges worksheet metadata/name/identity bytes and each SourceLocation representation against a separate decoded-text-sized allowance. Existing Work and staging limits remain intact. Cancellation/deadline or late failure returns no partial text or worksheet metadata. See XLSX_EXTRACTION.md for exact limits, visibility policy and remaining aggregate-memory exposure.
 
-Non-XLSX constructors initialize empty worksheet metadata, omitted on serialization and defaulted when absent. At E.3.D, XLSX source-location contracts remained inactive; M4.E.3.E below supersedes that status with explicit protocol v4 semantics and independent parent validation.
+Non-XLSX constructors initialize empty worksheet metadata, omitted on serialization and defaulted when absent. At E.3.D, XLSX source-location contracts remained inactive; that historical record is superseded by current protocol v5 semantics and independent parent validation.
 
 ## M4.E.3.E contained XLSX worker integration
 
