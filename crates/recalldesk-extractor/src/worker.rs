@@ -35,15 +35,52 @@ fn kill_failed_spawn(child: &mut Child) -> bool {
 /// Keeping process, IPC endpoints, and (on Windows) the Job Object together
 /// gives the future native `CreateProcessW` backend one ownership boundary
 /// without converting native process handles into `Child`.
+enum ProcessBackend {
+    Standard(Child),
+    #[cfg(all(windows, test))]
+    Native(crate::isolation::appcontainer::NativeProcess),
+}
 struct WorkerProcess {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    stdout: Option<ChildStdout>,
+    child: ProcessBackend,
+    stdin: Option<Box<dyn Write + Send>>,
+    stdout: Option<Box<dyn Read + Send>>,
     #[cfg(windows)]
-    job: crate::windows_job::WorkerJob,
+    job: Option<crate::windows_job::WorkerJob>,
 }
 
 impl WorkerProcess {
+    #[cfg(all(windows, test))]
+    fn native(executable: &std::path::Path, arguments: &str) -> Result<Self, String> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+        let (input, parent_input) = std::io::pipe().map_err(|e| e.to_string())?;
+        let (parent_output, output) = std::io::pipe().map_err(|e| e.to_string())?;
+        let handles = [input.as_raw_handle(), output.as_raw_handle()];
+        for handle in handles {
+            if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) }
+                == 0
+            {
+                return Err("pipe inheritance failed".to_owned());
+            }
+        }
+        let mut command = std::ffi::OsString::from("\"");
+        command.push(executable);
+        command.push("\" ");
+        command.push(arguments);
+        let child = crate::isolation::appcontainer::launch(
+            executable,
+            &command,
+            handles,
+            256 * 1024 * 1024,
+        )?;
+        drop((input, output));
+        Ok(Self {
+            child: ProcessBackend::Native(child),
+            stdin: Some(Box::new(parent_input)),
+            stdout: Some(Box::new(parent_output)),
+            job: None,
+        })
+    }
     fn new(
         child: Child,
         stdin: Option<ChildStdin>,
@@ -54,40 +91,56 @@ impl WorkerProcess {
             return Err(IpcError::Io);
         }
         Ok(Self {
-            child,
-            stdin,
-            stdout,
+            child: ProcessBackend::Standard(child),
+            stdin: stdin.map(|v| Box::new(v) as Box<dyn Write + Send>),
+            stdout: stdout.map(|v| Box::new(v) as Box<dyn Read + Send>),
             #[cfg(windows)]
-            job,
+            job: Some(job),
         })
     }
 
     fn process_id(&self) -> u32 {
-        self.child.id()
+        match &self.child {
+            ProcessBackend::Standard(child) => child.id(),
+            #[cfg(all(windows, test))]
+            ProcessBackend::Native(child) => child.id,
+        }
     }
 
     fn try_wait(&mut self) -> Option<std::process::ExitStatus> {
-        self.child.try_wait().ok().flatten()
+        match &mut self.child {
+            ProcessBackend::Standard(child) => child.try_wait().ok().flatten(),
+            #[cfg(all(windows, test))]
+            ProcessBackend::Native(child) => child.status().ok().flatten(),
+        }
     }
 
-    fn take_stdin(&mut self) -> Option<ChildStdin> {
+    fn take_stdin(&mut self) -> Option<Box<dyn Write + Send>> {
         self.stdin.take()
     }
 
-    fn take_stdout(&mut self) -> Option<ChildStdout> {
+    fn take_stdout(&mut self) -> Option<Box<dyn Read + Send>> {
         self.stdout.take()
     }
 
     fn terminate(&mut self) {
         #[cfg(windows)]
-        self.job.terminate();
-        let _ = self.child.kill();
+        if let Some(job) = &self.job {
+            job.terminate();
+        }
+        match &mut self.child {
+            ProcessBackend::Standard(child) => {
+                let _ = child.kill();
+            }
+            #[cfg(all(windows, test))]
+            ProcessBackend::Native(child) => child.terminate(),
+        }
         drop(self.stdin.take());
         drop(self.stdout.take());
     }
 
     fn reaped(&mut self) -> bool {
-        self.child.try_wait().ok().flatten().is_some()
+        self.try_wait().is_some()
     }
 
     /// Waits only for the supplied bounded interval and reports whether the
@@ -113,6 +166,66 @@ mod xlsx_validation;
 
 #[cfg(all(test, windows))]
 mod launch_cleanup_tests {
+    fn executable() -> std::path::PathBuf {
+        std::fs::canonicalize(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/debug/recalldesk-extractor-worker.exe"),
+        )
+        .unwrap()
+    }
+    #[test]
+    fn native_failed_setup_rejects_untrusted_image() {
+        assert!(super::WorkerProcess::native(std::path::Path::new("missing.exe"), "").is_err());
+    }
+    #[test]
+    fn native_ipc_and_confirmed_cleanup() {
+        let process =
+            super::WorkerProcess::native(&executable(), "--recalldesk-extractor-worker").unwrap();
+        let mut worker = super::SpawnedWorker {
+            office_probe: false,
+            process,
+            io_threads: Vec::new(),
+        };
+        assert_ne!(worker.process_id(), 0);
+        let request = crate::ExtractionRequest {
+            job_id: crate::JobId(1),
+            source: crate::AuthorizedSourceIdentity {
+                root_id: 1,
+                file_id: 2,
+                observation_id: 3,
+            },
+            format_hint: crate::DocumentFormat::Synthetic,
+            filename_hint: None,
+            bytes: b"native roundtrip".to_vec(),
+        };
+        let result = worker
+            .send_request(
+                &request,
+                &crate::ResourceBudget::default(),
+                &crate::Cancellation::default(),
+                std::time::Duration::from_secs(3),
+            )
+            .unwrap();
+        assert_eq!(result.job_id, request.job_id);
+        assert!(worker.try_wait().is_some());
+        assert!(worker.shutdown());
+    }
+    #[test]
+    fn native_cancellation_reaps_and_closes_endpoints() {
+        let process =
+            super::WorkerProcess::native(&executable(), "--recalldesk-extractor-worker").unwrap();
+        let mut worker = super::SpawnedWorker {
+            office_probe: false,
+            process,
+            io_threads: Vec::new(),
+        };
+        assert!(worker.try_wait().is_none());
+        worker.cancel();
+        assert!(worker.try_wait().is_some());
+        assert!(worker.process.stdin.is_none());
+        assert!(worker.process.stdout.is_none());
+        assert!(worker.shutdown());
+    }
     #[test]
     fn failed_launch_reaps_owned_synthetic_child() {
         use std::os::windows::process::CommandExt;

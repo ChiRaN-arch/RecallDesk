@@ -2,6 +2,32 @@
 
 ## Current G.5.2 standalone verification
 
+G.5.2.B adds a private native backend to WorkerProcess, enabled for Windows
+tests pending G.5.2.C dispatch review. Its process and primary thread are
+OwnedHandle values; the native owner also retains the Job Object and unique
+AppContainer profile. IPC endpoints are owned Read/Write + Send objects, so
+neither backend exposes its process representation to the protocol code.
+The native test entry point uses standard-library anonymous pipes, marks only
+the child ends inheritable, and closes those local child ends after creation.
+Both backends retain the existing supervisor deadline, I/O cancellation and
+confirmed-cleanup checks. JobManager reservation/quarantine code is unchanged.
+
+All five standalone probes and the native backend now use the single launcher
+in isolation/appcontainer.rs. It verifies trust before creation, supplies the
+controlled environment, creates suspended with a two-handle allowlist and zero
+capabilities, assigns the memory-limited one-process job, rechecks executable
+identity and TokenIsAppContainer, then requires suspend count one on resume.
+Every postcreation setup error terminates and waits; an unconfirmed wait is
+reported explicitly. Normal dispatch still selects the Child backend.
+
+Native tests exercise IPC v5 through actual pipes, process status, cancellation,
+endpoint closure, repeat cleanup and rejection of an untrusted executable.
+Remaining limits include broader network transports, loader access on other
+install layouts, profile deletion errors (currently best effort), and production
+packaging authenticity. The worker's existing DLL policy executes at startup;
+it does not harden loader work performed before main. Production activation
+and reservation ownership under native dispatch remain G.5.2.C work.
+
 The combined ignored diagnostic has been replaced by five independently
 selectable, normally enabled tests under `isolation::appcontainer_probe`:
 `appcontainer_ipc`, `appcontainer_excluded_handle`, `appcontainer_network`,
@@ -39,7 +65,16 @@ remain; environment additions stay local to the test harness. No ACL, loopback
 exemption, firewall or global policy change is used. G.5.1's capability API,
 production gate, JobManager accounting and quarantine remain unchanged.
 Packaging authenticity, broader network coverage, brokered source lifecycle and
-reviewed dispatch integration remain production blockers.
+reviewed dispatch integration remain production blockers. The current
+`SpawnedWorker` transport is based on `std::process::Child` and its private
+anonymous-pipe setup; the verified launcher instead owns `CreateProcessW`
+`PROCESS_INFORMATION` and an explicit inherited-handle list. There is no safe
+conversion between those ownership models on stable Rust. Consequently the
+verified AppContainer launcher has not been wired into dispatch: doing so would
+require a native process/pipe owner in `SpawnedWorker` (including cancellation,
+deadline, reservation-quarantine and cleanup paths). Launching the existing
+`Command` first, or falling back after an AppContainer error, would violate the
+fail-closed requirement and is intentionally not implemented.
 
 Verification: all five focused tests were invoked independently and passed,
 then passed concurrently. The extractor suite has 341 passed, zero failed and
