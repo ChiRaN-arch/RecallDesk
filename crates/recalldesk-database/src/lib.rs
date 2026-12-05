@@ -12,7 +12,8 @@ mod resource_budget;
 
 pub use authorized_read::{AuthorizedRead, AuthorizedReadMetadata};
 pub use content::{
-    ContentHit, ContentLimits, ContentSegment, ContentSource, ContentState, LocationKind,
+    BorrowedContentSegment, ContentHit, ContentLimits, ContentSegment, ContentSource, ContentState,
+    LocationKind, SyntheticContentObservation, SyntheticContentPublication,
 };
 pub use database::{
     Database, DatabaseOptions, Root, RootOptions, ScanOutcome, Session, SessionState, StoredFile,
@@ -24,6 +25,7 @@ pub use query::{
     Candidate, CandidateBatch, CandidateRequest, CandidateSort, CandidateStage, MetadataFilters,
     RootObservation, SqliteCapabilities, sqlite_capabilities,
 };
+pub use recalldesk_indexer::CancellationToken;
 pub use resource_budget::{ResourceBudget, ResourceBudgetLimits};
 
 /// Returns the intended per-user location. The caller creates the parent directory explicitly.

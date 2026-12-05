@@ -9,6 +9,7 @@ pub mod pdf;
 pub mod registry;
 pub mod resources;
 pub mod scheduling;
+mod synthetic_index;
 pub mod text;
 pub mod worker;
 mod worker_trust;
@@ -35,6 +36,7 @@ pub use job::{JobManager, JobRecord, JobStatus};
 pub use pdf::PdfParser;
 pub use recalldesk_database::ResourceBudget;
 pub use registry::{Parser, ParserRegistry, SyntheticEchoParser};
+pub use synthetic_index::{SyntheticIndexError, SyntheticIndexTicket, submit_synthetic_index};
 pub use worker::{SpawnedWorker, SyntheticWorkerMode};
 
 #[cfg(windows)]

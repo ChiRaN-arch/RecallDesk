@@ -195,8 +195,17 @@ impl Database {
         if !(256..=262_144).contains(&pages) {
             return Err(Error::InvalidInput("invalid in-memory page limit"));
         }
-        let mut db = Self::open_in_memory(options)?;
+        let db = Self::open_in_memory(options)?;
         db.conn.pragma_update(None, "max_page_count", pages)?;
+        Ok(db)
+    }
+    /// Isolated synthetic fixture mode for full-text engineering tests.
+    /// The desktop prototype uses `open_in_memory_limited` and cannot publish content.
+    pub fn open_synthetic_content_in_memory_limited(
+        options: DatabaseOptions,
+        pages: u32,
+    ) -> Result<Self> {
+        let mut db = Self::open_in_memory_limited(options, pages)?;
         db.synthetic_content = true;
         Ok(db)
     }
@@ -209,7 +218,7 @@ impl Database {
         conn.busy_timeout(options.busy_timeout)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if !(0..=3).contains(&version) {
+        if !(0..=4).contains(&version) {
             return Err(Error::UnsupportedSchema(version));
         }
         let application_id: i64 =
@@ -249,8 +258,8 @@ impl Database {
             {
                 return Err(Error::InvalidInput("search migration record is missing"));
             }
-            if version == 3 {
-                for required in [2, 3] {
+            if version >= 3 {
+                for required in 2..=version {
                     let present: bool = conn.query_row(
                         "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=?1)",
                         [required],
@@ -284,11 +293,12 @@ impl Database {
                 tx.pragma_update(None, "application_id", APPLICATION_ID)?;
                 tx.commit()?;
             }
-            1..=3 => {}
+            1..=4 => {}
             v => return Err(Error::UnsupportedSchema(v)),
         }
         crate::migrations::migrate_search(&mut conn)?;
         crate::migrations::migrate_content(&mut conn)?;
+        crate::migrations::migrate_content_claims(&mut conn)?;
         crate::content::check_integrity(&conn)?;
         crate::query::register_functions(&conn)?;
         // The lock ensures another instance using this API cannot own a live session.
@@ -824,7 +834,7 @@ pub(crate) fn now_ms() -> Result<i64> {
         .as_millis();
     i64::try_from(ms).map_err(|_| Error::NumericRange)
 }
-fn timestamp(t: Option<SystemTime>) -> Result<(Option<i64>, Option<i64>)> {
+pub(crate) fn timestamp(t: Option<SystemTime>) -> Result<(Option<i64>, Option<i64>)> {
     let Some(t) = t else {
         return Ok((None, None));
     };

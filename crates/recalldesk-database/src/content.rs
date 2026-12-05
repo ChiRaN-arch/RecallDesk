@@ -111,6 +111,46 @@ pub struct ContentSource {
     pub warning_summary: String,
     pub segments: Vec<ContentSegment>,
 }
+/// Database-issued, process-local publication claim. Its private fields bind a
+/// job to one enabled membership and one observed native-path identity.
+#[derive(Debug, Clone)]
+pub struct SyntheticContentObservation {
+    file_id: i64,
+    root_id: i64,
+    session_id: i64,
+    generation: u64,
+    source_size: u64,
+    modified: Option<(i64, u32)>,
+    native_path: Vec<u8>,
+}
+impl SyntheticContentObservation {
+    pub fn file_id(&self) -> i64 {
+        self.file_id
+    }
+    pub fn root_id(&self) -> i64 {
+        self.root_id
+    }
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+    pub fn source_size(&self) -> u64 {
+        self.source_size
+    }
+    pub fn modified(&self) -> Option<(i64, u32)> {
+        self.modified
+    }
+}
+pub struct SyntheticContentPublication<'a> {
+    pub observation: &'a SyntheticContentObservation,
+    pub state: ContentState,
+    pub parser_identity: &'a str,
+    pub warning_summary: &'a str,
+}
+pub struct BorrowedContentSegment<'a> {
+    pub text: &'a str,
+    pub location_kind: LocationKind,
+    pub location_data: Vec<u8>,
+}
 #[derive(Debug, Clone, Copy)]
 pub struct ContentLimits {
     pub max_segments: usize,
@@ -183,6 +223,7 @@ fn content_sql(error: rusqlite::Error) -> Error {
 }
 
 struct ResetProgress<'a>(&'a mut Connection);
+type ObservedSourceRow = (Vec<u8>, i64, Option<i64>, Option<i64>, i64);
 impl Drop for ResetProgress<'_> {
     fn drop(&mut self) {
         let _ = self.0.progress_handler(0, None::<fn() -> bool>);
@@ -190,6 +231,132 @@ impl Drop for ResetProgress<'_> {
 }
 
 impl Database {
+    /// Issues a newer claim for a synthetic job. Older claims cannot publish.
+    pub fn claim_synthetic_content(
+        &mut self,
+        file_id: i64,
+        root_id: i64,
+    ) -> Result<SyntheticContentObservation> {
+        if !self.synthetic_content {
+            return Err(Error::Security("persistent content indexing is disabled"));
+        }
+        let tx = self.conn.transaction()?;
+        let row:Option<ObservedSourceRow>=tx.query_row(
+            "SELECT f.path,f.size,f.modified_s,f.modified_ns,m.last_session_id FROM files f JOIN memberships m ON m.file_id=f.id AND m.root_id=?2 JOIN roots r ON r.id=m.root_id AND r.enabled=1 WHERE f.id=?1",
+            params![file_id,root_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?;
+        let (native_path, size, modified_s, modified_ns, session_id) =
+            row.ok_or(Error::UnauthorizedRoot)?;
+        let source_size = u64::try_from(size).map_err(|_| Error::NumericRange)?;
+        let modified = match (modified_s, modified_ns) {
+            (Some(s), Some(ns)) => Some((s, u32::try_from(ns).map_err(|_| Error::NumericRange)?)),
+            (None, None) => None,
+            _ => return Err(Error::InvalidInput("invalid observed timestamp")),
+        };
+        tx.execute("INSERT INTO content_claims(file_id,generation) VALUES(?1,0) ON CONFLICT(file_id) DO NOTHING",[file_id])?;
+        if tx.execute("UPDATE content_claims SET generation=generation+1 WHERE file_id=?1 AND generation<9223372036854775807",[file_id])? != 1 { return Err(Error::NumericRange); }
+        let generation: i64 = tx.query_row(
+            "SELECT generation FROM content_claims WHERE file_id=?1",
+            [file_id],
+            |r| r.get(0),
+        )?;
+        tx.commit()?;
+        Ok(SyntheticContentObservation {
+            file_id,
+            root_id,
+            session_id,
+            generation: u64::try_from(generation).map_err(|_| Error::NumericRange)?,
+            source_size,
+            modified,
+            native_path,
+        })
+    }
+
+    /// Streams borrowed validated text into one atomic synthetic publication.
+    /// The callback owns only one bounded location payload at a time.
+    pub fn publish_synthetic_content<'a, F>(
+        &mut self,
+        publication: SyntheticContentPublication<'_>,
+        segment_count: usize,
+        limits: ContentLimits,
+        cancel: &CancellationToken,
+        mut segment: F,
+    ) -> Result<()>
+    where
+        F: FnMut(usize) -> Result<BorrowedContentSegment<'a>>,
+    {
+        if !self.synthetic_content {
+            return Err(Error::Security("persistent content indexing is disabled"));
+        }
+        limits.validate()?;
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if segment_count > limits.max_segments {
+            return Err(Error::ResourceLimit("content segment count"));
+        }
+        if publication.parser_identity.is_empty()
+            || publication.parser_identity.len() > 256
+            || publication.warning_summary.len() > 4096
+        {
+            return Err(Error::InvalidInput("invalid content publication"));
+        }
+        let obs = publication.observation;
+        let generation = i64::try_from(obs.generation).map_err(|_| Error::NumericRange)?;
+        let source_size = i64::try_from(obs.source_size).map_err(|_| Error::NumericRange)?;
+        let modified_s = obs.modified.map(|(s, _)| s);
+        let modified_ns = obs.modified.map(|(_, ns)| i64::from(ns));
+        let tx = self.conn.transaction()?;
+        let eligible:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM files f JOIN memberships m ON m.file_id=f.id AND m.root_id=?2 AND m.last_session_id=?3 JOIN roots r ON r.id=m.root_id AND r.enabled=1 JOIN content_claims c ON c.file_id=f.id AND c.generation=?4 WHERE f.id=?1 AND f.path=?5 AND f.size=?6 AND f.modified_s IS ?7 AND f.modified_ns IS ?8)",params![obs.file_id,obs.root_id,obs.session_id,generation,obs.native_path,source_size,modified_s,modified_ns],|r|r.get(0))?;
+        if !eligible {
+            return Err(Error::UnauthorizedRoot);
+        }
+        tx.execute(
+            "DELETE FROM content_sources WHERE file_id=?1",
+            [obs.file_id],
+        )
+        .map_err(content_sql)?;
+        tx.execute("INSERT INTO content_sources(file_id,root_id,session_id,observation_id,source_size,modified_s,modified_ns,state,parser_identity,warning_summary) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![obs.file_id,obs.root_id,obs.session_id,generation,source_size,modified_s,modified_ns,publication.state.as_str(),publication.parser_identity,publication.warning_summary]).map_err(content_sql)?;
+        let source_id = tx.last_insert_rowid();
+        let mut total = 0usize;
+        let mut location_total = 0usize;
+        {
+            let mut insert=tx.prepare("INSERT INTO content_segments(source_id,ordinal,text,location_kind,location_data,location_version) VALUES(?1,?2,?3,?4,?5,1)").map_err(content_sql)?;
+            for ordinal in 0..segment_count {
+                if cancel.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                let item = segment(ordinal)?;
+                total = total
+                    .checked_add(item.text.len())
+                    .ok_or(Error::ResourceLimit("content text bytes"))?;
+                location_total = location_total
+                    .checked_add(item.location_data.len())
+                    .ok_or(Error::ResourceLimit("content location bytes"))?;
+                if item.text.len() > limits.max_segment_bytes
+                    || total > limits.max_text_bytes
+                    || item.location_data.is_empty()
+                    || item.location_data.len() > limits.max_location_bytes
+                    || location_total > limits.max_location_total_bytes
+                {
+                    return Err(Error::ResourceLimit("content segment bytes"));
+                }
+                insert
+                    .execute(params![
+                        source_id,
+                        i64::try_from(ordinal).map_err(|_| Error::NumericRange)?,
+                        item.text,
+                        item.location_kind.as_str(),
+                        item.location_data
+                    ])
+                    .map_err(content_sql)?;
+            }
+        }
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        tx.commit().map_err(content_sql)?;
+        Ok(())
+    }
     /// Publishes one synthetic source revision and its FTS entries atomically.
     pub fn replace_synthetic_content(
         &mut self,
@@ -374,7 +541,9 @@ mod tests {
     use std::time::Instant;
 
     fn fixture(count: usize) -> Database {
-        let db = Database::open_in_memory_limited(DatabaseOptions::default(), 32_768).unwrap();
+        let db =
+            Database::open_synthetic_content_in_memory_limited(DatabaseOptions::default(), 32_768)
+                .unwrap();
         db.conn.execute_batch("INSERT INTO roots(id,path,display_path,max_depth,exclude_hidden,enabled) VALUES(1,x'01','synthetic',64,1,1); INSERT INTO sessions(id,root_id,state) VALUES(1,1,'completed');").unwrap();
         let mut insert = db.conn.prepare("INSERT INTO files(id,path,display_path,filename,display_filename,search_filename,size,kind,hidden,read_only) VALUES(?1,?2,?3,x'01',?4,?4,10,'file',0,0)").unwrap();
         for i in 1..=count {
@@ -431,7 +600,7 @@ mod tests {
             db.conn
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            3
+            4
         );
         db.replace_synthetic_content(
             &source(1, "alpha bravo"),
@@ -625,6 +794,30 @@ mod tests {
         assert_eq!(count, 0);
     }
     #[test]
+    fn claim_migration_collision_rolls_back_version_four() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("metadata.sqlite3");
+        drop(Database::open(&path, DatabaseOptions::default()).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("DELETE FROM schema_migrations WHERE version=4; PRAGMA user_version=3;")
+            .unwrap();
+        drop(conn);
+        assert!(Database::open(&path, DatabaseOptions::default()).is_err());
+        let conn = Connection::open(&path).unwrap();
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 3);
+        let count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM schema_migrations WHERE version=4",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+    #[test]
     fn on_disk_content_mutation_remains_disabled() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("metadata.sqlite3");
@@ -639,6 +832,30 @@ mod tests {
         ));
         assert!(matches!(
             db.delete_synthetic_content(1),
+            Err(Error::Security(_))
+        ));
+    }
+    #[test]
+    fn ordinary_capped_in_memory_mode_rejects_content() {
+        let mut db = Database::open_in_memory_limited(DatabaseOptions::default(), 32_768).unwrap();
+        assert!(matches!(
+            db.replace_synthetic_content(
+                &source(1, "x"),
+                ContentLimits::default(),
+                &CancellationToken::default()
+            ),
+            Err(Error::Security(_))
+        ));
+        assert!(matches!(
+            db.claim_synthetic_content(1, 1),
+            Err(Error::Security(_))
+        ));
+        assert!(matches!(
+            db.search_synthetic_content(
+                "x",
+                ContentLimits::default(),
+                &CancellationToken::default()
+            ),
             Err(Error::Security(_))
         ));
     }

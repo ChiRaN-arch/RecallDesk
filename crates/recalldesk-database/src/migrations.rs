@@ -72,3 +72,19 @@ pub(crate) fn migrate_content(conn: &mut Connection) -> Result<()> {
     tx.commit()?;
     Ok(())
 }
+
+pub(crate) fn migrate_content_claims(conn: &mut Connection) -> Result<()> {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version >= 4 {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    tx.execute_batch("CREATE TABLE content_claims(file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE, generation INTEGER NOT NULL CHECK(generation BETWEEN 0 AND 9223372036854775807));")?;
+    tx.execute(
+        "INSERT INTO schema_migrations(version,applied_ms) VALUES(4,?1)",
+        [super::database::now_ms()?],
+    )?;
+    tx.pragma_update(None, "user_version", 4)?;
+    tx.commit()?;
+    Ok(())
+}
