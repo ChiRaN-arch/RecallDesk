@@ -117,6 +117,7 @@ pub struct Database {
     pub(crate) conn: Connection,
     _lock: Option<File>,
     options: DatabaseOptions,
+    pub(crate) synthetic_content: bool,
 }
 
 const APPLICATION_ID: i64 = 0x52444332; // RDC2, independent of schema version.
@@ -194,8 +195,9 @@ impl Database {
         if !(256..=262_144).contains(&pages) {
             return Err(Error::InvalidInput("invalid in-memory page limit"));
         }
-        let db = Self::open_in_memory(options)?;
+        let mut db = Self::open_in_memory(options)?;
         db.conn.pragma_update(None, "max_page_count", pages)?;
+        db.synthetic_content = true;
         Ok(db)
     }
     fn initialize(
@@ -207,7 +209,7 @@ impl Database {
         conn.busy_timeout(options.busy_timeout)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if !(0..=2).contains(&version) {
+        if !(0..=3).contains(&version) {
             return Err(Error::UnsupportedSchema(version));
         }
         let application_id: i64 =
@@ -247,6 +249,18 @@ impl Database {
             {
                 return Err(Error::InvalidInput("search migration record is missing"));
             }
+            if version == 3 {
+                for required in [2, 3] {
+                    let present: bool = conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=?1)",
+                        [required],
+                        |row| row.get(0),
+                    )?;
+                    if !present {
+                        return Err(Error::InvalidInput("content migration record is missing"));
+                    }
+                }
+            }
         }
         if persistent {
             let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
@@ -270,10 +284,12 @@ impl Database {
                 tx.pragma_update(None, "application_id", APPLICATION_ID)?;
                 tx.commit()?;
             }
-            1 | 2 => {}
+            1..=3 => {}
             v => return Err(Error::UnsupportedSchema(v)),
         }
         crate::migrations::migrate_search(&mut conn)?;
+        crate::migrations::migrate_content(&mut conn)?;
+        crate::content::check_integrity(&conn)?;
         crate::query::register_functions(&conn)?;
         // The lock ensures another instance using this API cannot own a live session.
         conn.execute(
@@ -284,6 +300,7 @@ impl Database {
             conn,
             _lock: lock,
             options,
+            synthetic_content: false,
         })
     }
     /// Registers an existing explicit directory; no scan is started.

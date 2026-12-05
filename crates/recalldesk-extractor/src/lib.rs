@@ -1,5 +1,6 @@
 mod consumer;
 pub mod contracts;
+mod index_location;
 pub mod ipc;
 pub mod isolation;
 pub mod job;
@@ -24,6 +25,10 @@ pub use contracts::{
     PresentationSlideId, PresentationSlideMetadata, PresentationTitleKind, SectionAssociation,
     SectionReferenceType, SegmentKind, SourceLanguage, SourceLocation, SpreadsheetContentRole,
     SpreadsheetValueKind, TextMetadata, TextSegment, WorksheetId, WorksheetMetadata,
+};
+pub use index_location::{
+    DecodedIndexLocation, IndexLocationError, IndexMetadata, decode_index_location,
+    encode_index_location,
 };
 pub use ipc::{IpcEnvelope, IpcError, IpcMessage, PROTOCOL_VERSION};
 pub use job::{JobManager, JobRecord, JobStatus};

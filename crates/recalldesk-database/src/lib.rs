@@ -1,6 +1,7 @@
 //! Local, single-writer metadata storage. No file contents are read.
 mod authorization;
 mod authorized_read;
+mod content;
 mod database;
 mod error;
 mod managed_storage;
@@ -10,6 +11,9 @@ mod query;
 mod resource_budget;
 
 pub use authorized_read::{AuthorizedRead, AuthorizedReadMetadata};
+pub use content::{
+    ContentHit, ContentLimits, ContentSegment, ContentSource, ContentState, LocationKind,
+};
 pub use database::{
     Database, DatabaseOptions, Root, RootOptions, ScanOutcome, Session, SessionState, StoredFile,
 };
