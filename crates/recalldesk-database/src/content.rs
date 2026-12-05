@@ -1,7 +1,8 @@
 //! Synthetic-only content index foundation. No original file is opened here.
 use crate::{Database, Error, Result};
 use recalldesk_indexer::CancellationToken;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
+use std::collections::{HashMap, HashSet};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -204,6 +205,74 @@ pub struct ContentHit {
     pub rank: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContentQueryPart {
+    Term(String),
+    Phrase(String),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ContentSearchFilters {
+    pub root_ids: Vec<i64>,
+    pub extensions: Vec<String>,
+    pub min_size: Option<u64>,
+    pub max_size: Option<u64>,
+    pub state: Option<ContentState>,
+    pub hidden: Option<bool>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ContentSearchRequest {
+    pub parts: Vec<ContentQueryPart>,
+    pub filters: ContentSearchFilters,
+    pub limit: usize,
+    pub offset: usize,
+    pub max_sources: usize,
+    pub max_citations_per_source: usize,
+    pub max_snippet_bytes: usize,
+    pub max_vm_steps: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ContentSearchCitation {
+    pub segment_id: i64,
+    pub ordinal: u32,
+    pub location_kind: LocationKind,
+    pub location_data: Vec<u8>,
+    pub snippet: String,
+    pub rank: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ContentSearchSource {
+    pub source_id: i64,
+    pub file_id: i64,
+    pub root_id: i64,
+    pub session_id: i64,
+    pub observation_id: u64,
+    pub state: ContentState,
+    pub parser_identity: String,
+    pub warning_summary: String,
+    pub display_filename: String,
+    pub extension: Option<String>,
+    pub size: u64,
+    pub created: Option<(i64, u32)>,
+    pub modified: Option<(i64, u32)>,
+    /// FTS5 BM25 value. Lower (more negative) values rank higher.
+    pub rank: f64,
+    pub citations: Vec<ContentSearchCitation>,
+}
+
+#[derive(Debug, Default)]
+pub struct ContentSearchBatch {
+    pub sources: Vec<ContentSearchSource>,
+    pub has_more: bool,
+    pub source_limited: bool,
+    pub work_limited: bool,
+    pub cancelled: bool,
+    pub vm_steps_estimate: u64,
+}
+
 pub(crate) fn check_integrity(conn: &Connection) -> Result<()> {
     conn.execute(
         "INSERT INTO content_segments_fts(content_segments_fts,rank) VALUES('integrity-check',1)",
@@ -224,6 +293,142 @@ fn content_sql(error: rusqlite::Error) -> Error {
 
 struct ResetProgress<'a>(&'a mut Connection);
 type ObservedSourceRow = (Vec<u8>, i64, Option<i64>, Option<i64>, i64);
+
+fn bind(values: &mut Vec<Value>, value: impl Into<Value>) -> String {
+    values.push(value.into());
+    format!("?{}", values.len())
+}
+
+fn validate_content_search(request: &ContentSearchRequest) -> Result<String> {
+    if request.parts.is_empty()
+        || request.parts.len() > 32
+        || request.limit == 0
+        || request.limit > 100
+        || request.offset > 10_000
+        || request.max_sources == 0
+        || request.max_sources > 5_000
+        || request.offset > request.max_sources
+        || !(1..=5).contains(&request.max_citations_per_source)
+        || !(32..=1024).contains(&request.max_snippet_bytes)
+        || !(1_000..=100_000_000).contains(&request.max_vm_steps)
+        || request
+            .filters
+            .min_size
+            .zip(request.filters.max_size)
+            .is_some_and(|(min, max)| min > max)
+        || request
+            .filters
+            .min_size
+            .into_iter()
+            .chain(request.filters.max_size)
+            .any(|size| size > i64::MAX as u64)
+        || request.filters.root_ids.len() > 32
+        || request.filters.root_ids.iter().any(|id| *id <= 0)
+        || request.filters.extensions.len() > 32
+    {
+        return Err(Error::InvalidInput(
+            "invalid content search limits or filters",
+        ));
+    }
+
+    let mut total_bytes = 0usize;
+    let mut expressions = Vec::with_capacity(request.parts.len());
+    for part in &request.parts {
+        let text = match part {
+            ContentQueryPart::Term(text) => {
+                if text.chars().any(char::is_whitespace) {
+                    return Err(Error::InvalidInput("content term must be one token"));
+                }
+                text
+            }
+            ContentQueryPart::Phrase(text) => text,
+        };
+        total_bytes = total_bytes
+            .checked_add(text.len())
+            .ok_or(Error::ResourceLimit("content query bytes"))?;
+        if text.is_empty()
+            || text.len() > 16_384
+            || text.chars().any(char::is_control)
+            || !text.chars().any(char::is_alphanumeric)
+        {
+            return Err(Error::InvalidInput("invalid content query term"));
+        }
+        expressions.push(format!("\"{}\"", text.replace('"', "\"\"")));
+    }
+    if total_bytes > 16_384 {
+        return Err(Error::ResourceLimit("content query bytes"));
+    }
+    if request.filters.extensions.iter().any(|extension| {
+        extension.is_empty()
+            || extension.len() > 255
+            || extension
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '/' | '\\'))
+    }) {
+        return Err(Error::InvalidInput("invalid content extension filter"));
+    }
+    Ok(expressions.join(" AND "))
+}
+
+fn content_filter_sql(filters: &ContentSearchFilters, values: &mut Vec<Value>) -> String {
+    let mut sql = String::new();
+    if !filters.root_ids.is_empty() {
+        let ids = filters
+            .root_ids
+            .iter()
+            .map(|id| bind(values, *id))
+            .collect::<Vec<_>>()
+            .join(",");
+        sql.push_str(&format!(" AND s.root_id IN ({ids})"));
+    }
+    if !filters.extensions.is_empty() {
+        let mut comparisons = Vec::with_capacity(filters.extensions.len());
+        for extension in &filters.extensions {
+            let value = format!(".{}", extension.trim_start_matches('.').to_lowercase());
+            let placeholder = bind(values, value);
+            comparisons.push(format!(
+                "substr(f.search_filename,-length({placeholder}))={placeholder}"
+            ));
+        }
+        sql.push_str(&format!(
+            " AND f.extension IS NOT NULL AND ({})",
+            comparisons.join(" OR ")
+        ));
+    }
+    if let Some(size) = filters.min_size {
+        let placeholder = bind(values, size as i64);
+        sql.push_str(&format!(" AND f.size>={placeholder}"));
+    }
+    if let Some(size) = filters.max_size {
+        let placeholder = bind(values, size as i64);
+        sql.push_str(&format!(" AND f.size<={placeholder}"));
+    }
+    if let Some(state) = filters.state {
+        let placeholder = bind(values, state.as_str().to_owned());
+        sql.push_str(&format!(" AND s.state={placeholder}"));
+    }
+    if let Some(hidden) = filters.hidden {
+        let placeholder = bind(values, i64::from(hidden));
+        sql.push_str(&format!(" AND f.hidden={placeholder}"));
+    }
+    sql
+}
+
+fn authorized_content_from() -> &'static str {
+    " FROM content_segments_fts JOIN content_segments g ON g.id=content_segments_fts.rowid JOIN content_sources s ON s.id=g.source_id JOIN files f ON f.id=s.file_id JOIN memberships m ON m.root_id=s.root_id AND m.file_id=s.file_id AND m.last_session_id=s.session_id JOIN roots r ON r.id=m.root_id AND r.enabled=1 JOIN content_claims c ON c.file_id=s.file_id AND c.generation=s.observation_id WHERE content_segments_fts MATCH ? AND f.size=s.source_size AND f.modified_s IS s.modified_s AND f.modified_ns IS s.modified_ns"
+}
+
+fn bounded_snippet(snippet: &str, max_bytes: usize) -> String {
+    if snippet.len() <= max_bytes {
+        return snippet.to_owned();
+    }
+    let mut end = max_bytes;
+    while !snippet.is_char_boundary(end) {
+        end -= 1;
+    }
+    snippet[..end].to_owned()
+}
+
 impl Drop for ResetProgress<'_> {
     fn drop(&mut self) {
         let _ = self.0.progress_handler(0, None::<fn() -> bool>);
@@ -530,6 +735,190 @@ impl Database {
                 }
             }
             result => result,
+        }
+    }
+
+    /// Returns authorized, source-grouped BM25 results for a synthetic database.
+    /// FTS input is compiled from typed terms/phrases and all values are bound.
+    pub fn search_synthetic_content_sources(
+        &mut self,
+        request: &ContentSearchRequest,
+        cancel: &CancellationToken,
+    ) -> Result<ContentSearchBatch> {
+        if !self.synthetic_content {
+            return Err(Error::Security("persistent content search is disabled"));
+        }
+        let match_query = validate_content_search(request)?;
+        if cancel.is_cancelled() {
+            return Ok(ContentSearchBatch {
+                cancelled: true,
+                ..ContentSearchBatch::default()
+            });
+        }
+
+        let steps = Arc::new(AtomicU64::new(0));
+        let work = steps.clone();
+        let token = cancel.clone();
+        let budget = request.max_vm_steps;
+        self.conn.progress_handler(
+            1000,
+            Some(move || token.is_cancelled() || work.fetch_add(1000, Ordering::Relaxed) >= budget),
+        )?;
+        let reset = ResetProgress(&mut self.conn);
+        let transaction = reset.0.unchecked_transaction()?;
+        let query_result = (|| -> Result<ContentSearchBatch> {
+            let mut values = vec![Value::Text(match_query.clone())];
+            let filters = content_filter_sql(&request.filters, &mut values);
+            let source_sql = format!(
+                "SELECT s.id,s.file_id,s.root_id,s.session_id,s.observation_id,s.state,s.parser_identity,s.warning_summary,f.display_filename,f.extension,f.size,f.created_s,f.created_ns,f.modified_s,f.modified_ns,bm25(content_segments_fts) AS rank{}{} ORDER BY rank ASC,s.file_id ASC,s.id ASC,g.ordinal ASC,g.id ASC",
+                authorized_content_from(),
+                filters
+            );
+            let mut statement = transaction.prepare(&source_sql)?;
+            let mut rows = statement.query(params_from_iter(values.iter()))?;
+            let mut ranked_sources = Vec::with_capacity(request.max_sources.saturating_add(1));
+            let mut seen_sources = HashSet::with_capacity(request.max_sources.saturating_add(1));
+            while let Some(row) = rows.next()? {
+                if cancel.is_cancelled() {
+                    return Ok(ContentSearchBatch {
+                        cancelled: true,
+                        ..ContentSearchBatch::default()
+                    });
+                }
+                let source_id: i64 = row.get(0)?;
+                if !seen_sources.insert(source_id) {
+                    continue;
+                }
+                let extension: Option<Vec<u8>> = row.get(9)?;
+                let extension = extension
+                    .as_deref()
+                    .map(crate::decode_native_path)
+                    .transpose()?
+                    .map(|path| path.to_string_lossy().trim_start_matches('.').to_owned());
+                ranked_sources.push(ContentSearchSource {
+                    source_id,
+                    file_id: row.get(1)?,
+                    root_id: row.get(2)?,
+                    session_id: row.get(3)?,
+                    observation_id: u64::try_from(row.get::<_, i64>(4)?)
+                        .map_err(|_| Error::NumericRange)?,
+                    state: ContentState::parse(&row.get::<_, String>(5)?)?,
+                    parser_identity: row.get(6)?,
+                    warning_summary: row.get(7)?,
+                    display_filename: row.get(8)?,
+                    extension,
+                    size: u64::try_from(row.get::<_, i64>(10)?).map_err(|_| Error::NumericRange)?,
+                    created: crate::database::decode_timestamp(row.get(11)?, row.get(12)?)?,
+                    modified: crate::database::decode_timestamp(row.get(13)?, row.get(14)?)?,
+                    rank: row.get(15)?,
+                    citations: Vec::new(),
+                });
+                if ranked_sources.len() > request.max_sources {
+                    break;
+                }
+            }
+            drop(rows);
+            drop(statement);
+
+            let source_limited = ranked_sources.len() > request.max_sources;
+            ranked_sources.truncate(request.max_sources);
+            let has_more = source_limited
+                || ranked_sources.len() > request.offset.saturating_add(request.limit);
+            let mut sources: Vec<_> = ranked_sources
+                .into_iter()
+                .skip(request.offset)
+                .take(request.limit)
+                .collect();
+            if sources.is_empty() || cancel.is_cancelled() {
+                return Ok(ContentSearchBatch {
+                    sources: Vec::new(),
+                    has_more,
+                    source_limited,
+                    cancelled: cancel.is_cancelled(),
+                    ..ContentSearchBatch::default()
+                });
+            }
+
+            let mut citation_values = vec![Value::Text(match_query)];
+            let citation_filters = content_filter_sql(&request.filters, &mut citation_values);
+            let ids = sources
+                .iter()
+                .map(|source| bind(&mut citation_values, source.source_id))
+                .collect::<Vec<_>>()
+                .join(",");
+            let citation_sql = format!(
+                "SELECT s.id AS source_id,s.file_id,g.id AS segment_id,g.ordinal,g.location_kind,g.location_data,snippet(content_segments_fts,0,'','',' … ',16) AS snippet,bm25(content_segments_fts) AS rank{}{} AND s.id IN ({ids}) ORDER BY s.id,rank,g.ordinal,g.id",
+                authorized_content_from(),
+                citation_filters
+            );
+            let mut statement = transaction.prepare(&citation_sql)?;
+            let mut rows = statement.query(params_from_iter(citation_values.iter()))?;
+            let source_indices: HashMap<_, _> = sources
+                .iter()
+                .enumerate()
+                .map(|(index, source)| (source.source_id, index))
+                .collect();
+            let last_source_id = sources
+                .iter()
+                .map(|source| source.source_id)
+                .max()
+                .ok_or(Error::InvalidInput("missing full-text result source"))?;
+            while let Some(row) = rows.next()? {
+                if cancel.is_cancelled() {
+                    return Ok(ContentSearchBatch {
+                        cancelled: true,
+                        ..ContentSearchBatch::default()
+                    });
+                }
+                let source_id: i64 = row.get(0)?;
+                let Some(index) = source_indices.get(&source_id).copied() else {
+                    return Err(Error::Security("content citation source mismatch"));
+                };
+                let ordinal =
+                    u32::try_from(row.get::<_, i64>(3)?).map_err(|_| Error::NumericRange)?;
+                if sources[index].citations.len() < request.max_citations_per_source {
+                    sources[index].citations.push(ContentSearchCitation {
+                        segment_id: row.get(2)?,
+                        ordinal,
+                        location_kind: LocationKind::parse(&row.get::<_, String>(4)?)?,
+                        location_data: row.get(5)?,
+                        snippet: bounded_snippet(
+                            &row.get::<_, String>(6)?,
+                            request.max_snippet_bytes,
+                        ),
+                        rank: row.get(7)?,
+                    });
+                    if source_id == last_source_id
+                        && sources[index].citations.len() == request.max_citations_per_source
+                    {
+                        break;
+                    }
+                }
+            }
+            Ok(ContentSearchBatch {
+                sources,
+                has_more,
+                source_limited,
+                ..ContentSearchBatch::default()
+            })
+        })();
+        drop(transaction);
+        drop(reset);
+        match query_result {
+            Err(Error::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
+                if error.code == rusqlite::ErrorCode::OperationInterrupted =>
+            {
+                Ok(ContentSearchBatch {
+                    cancelled: cancel.is_cancelled(),
+                    work_limited: !cancel.is_cancelled(),
+                    vm_steps_estimate: steps.load(Ordering::Relaxed),
+                    ..ContentSearchBatch::default()
+                })
+            }
+            result => result.map(|mut batch| {
+                batch.vm_steps_estimate = steps.load(Ordering::Relaxed);
+                batch
+            }),
         }
     }
 }

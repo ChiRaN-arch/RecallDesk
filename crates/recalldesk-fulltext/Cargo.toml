@@ -1,0 +1,13 @@
+[package]
+name = "recalldesk-fulltext"
+version = "0.1.0-dev"
+edition = "2024"
+license = "Apache-2.0"
+description = "Bounded synthetic full-text search for RecallDesk"
+
+[dependencies]
+recalldesk-database = { path = "../recalldesk-database" }
+recalldesk-indexer = { path = "../recalldesk-indexer" }
+
+[dev-dependencies]
+tempfile = "3"
