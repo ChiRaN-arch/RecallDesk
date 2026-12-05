@@ -11,7 +11,8 @@ pub use contracts::{
     AuthorizedSourceIdentity, Cancellation, DetectedEncoding, DocumentFormat, DocumentPartId,
     DocumentPartKind, DocumentPartLocation, DocumentPartMetadata, ExtractionFailure,
     ExtractionRequest, ExtractionResult, ExtractionState, ExtractionStatistics, ExtractionWarning,
-    ExtractionWarningKind, JobId, ParserCapabilities, PdfMetadata, SectionAssociation,
+    ExtractionWarningKind, JobId, ParserCapabilities, PdfMetadata, PresentationContentRole,
+    PresentationSlideId, PresentationSlideMetadata, PresentationTitleKind, SectionAssociation,
     SectionReferenceType, SegmentKind, SourceLanguage, SourceLocation, SpreadsheetContentRole,
     SpreadsheetValueKind, TextMetadata, TextSegment, WorksheetId, WorksheetMetadata,
 };

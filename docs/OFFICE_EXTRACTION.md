@@ -1,8 +1,22 @@
 # Office package and XML foundation
 
-This document records the Office package foundation and subsequent contained parser milestones. M4.E.2 added contained DOCX extraction; M4.E.3.E adds contained XLSX extraction over protocol version 4. See [DOCX acceptance and limitations](DOCX_EXTRACTION.md) and [XLSX extraction](XLSX_EXTRACTION.md). PPTX remains identification-only.
+Current status, M4.E.4.F: contained `docx-core/1`, `xlsx-core/1` and
+`pptx-core/1` share IPC protocol v5 and the existing worker containment path.
+The older milestone records below retain their historical protocol/status
+statements. See [PPTX extraction](PPTX_EXTRACTION.md) for slide/notes contracts,
+independent parent validation, accounting and subprocess/adversarial coverage.
+PPTX uses all existing Office numeric limits; direct uncontained registry
+extraction fails closed. Acceptance validates unique reciprocal slide/notes
+ownership globally and contracts each pair while retaining both members'
+outgoing edges and charging internal depth. Longer, wrongly typed and
+cross-format cycles are rejected. See the PPTX final acceptance record for
+reproductions, regressions and verification.
+Personal extraction, automatic indexing, frontend APIs and persistence remain
+disabled; existing trust/sandboxing and aggregate-memory gates remain open.
 
-M4.E.1 implements reusable package validation and identification for generated synthetic Office packages. It does not extract DOCX paragraphs, XLSX cells or PPTX slides. Personal extraction, automatic extraction, Tauri extraction commands, content indexing and permanent persistence remain disabled.
+This document records the Office package foundation and subsequent contained parser milestones. M4.E.2 added contained DOCX extraction; M4.E.3.E adds contained XLSX extraction over protocol version 4. See [DOCX acceptance and limitations](DOCX_EXTRACTION.md) and [XLSX extraction](XLSX_EXTRACTION.md). M4.E.4.A adds [private PPTX discovery](PPTX_EXTRACTION.md), and M4.E.4.C adds private speaker-note staging; PPTX remains unregistered.
+
+M4.E.1 implemented reusable package validation and identification for generated synthetic Office packages; later milestones add the format-specific private/contained paths described in their documents. Personal extraction, automatic extraction, Tauri extraction commands, content indexing and permanent persistence remain disabled.
 
 ## Architecture and future adapters
 
@@ -12,6 +26,13 @@ The private `recalldesk-extractor::office` module contains:
 - `xml::parse`: a callback-based XML 1.0 event reader with expanded namespace names, attributes, text, CDATA and balanced end events. No DOM is retained. Consumers maintain any required element context from start/end events.
 - `Identification`: DOCX/XLSX/PPTX kind, main part and per-source relationships retaining relationship ID, type and resolved package target.
 - One request-scoped `Work`: cancellation, deadline and cumulative decompression/XML accounting shared by all parts and repeated reads.
+
+The relationship depth check rejects cycles except for a reciprocal PPTX
+slide-to-notes-slide association with the exact slide and notes-slide content
+types, relationship types and reverse canonical targets. The private notes
+consumer additionally checks uniqueness and association with the originally
+selected slide. This narrow graph exception does not permit other package
+relationship cycles.
 
 Future adapters can consume the validated main part, read explicitly selected parts using the same `Work`, and map XML events to existing typed segments. They must preserve aggregate counters, propagate partial/limited states and independently bound format-specific traversal and output. At M4.E.1 no Office parser was registered; M4.E.2 registers a DOCX contained-worker admission marker in `ParserRegistry::with_document_parsers`, with no direct native parsing fallback. The hidden native `office-package` synthetic worker fixture validates a package and returns zero text segments; its `Completed` means validation succeeded, not document extraction completed. This fixture does not grant authorization to read any path.
 
@@ -211,7 +232,7 @@ Additional regressions exercise valid distinct local headers with overlapping ra
 
 No public resource-limit values, dependencies or IPC frame fields changed during acceptance. The seven Office budget defaults/ranges above remain accurate. The raw-XML processing counter reuses the existing aggregate cap; actual decompression, decoded text, events and traversal retain separate counters. One detection byte and bounded library/token allocations remain explicitly distinguished from hard Windows committed-memory containment. Complete Office parser registration, Tauri extraction APIs, personal/automatic extraction and permanent persistence remain disabled. M4.E.2 is not implemented.
 
-## Current status: M4.E.3.E
+## M4.E.3.E status record (historical)
 
 The earlier M4.E.1/E.2 completion notes above are historical. The existing Office package/XML foundation now serves both contained `docx-core/1` and `xlsx-core/1` extraction in the same worker architecture. XLSX uses a Spreadsheet format hint and validated package contents; it has no direct registry fallback. Protocol v4 is enforced in request/response frame headers and JSON envelopes. DOCX remains supported; PPTX extraction remains unsupported.
 

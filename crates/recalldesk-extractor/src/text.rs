@@ -338,6 +338,7 @@ pub fn extract_text(
         document_parts: vec![],
         parser_identity: None,
         worksheets: vec![],
+        presentation_slides: vec![],
     }
 }
 
@@ -592,5 +593,6 @@ fn terminal(
         document_parts: vec![],
         parser_identity: None,
         worksheets: vec![],
+        presentation_slides: vec![],
     }
 }

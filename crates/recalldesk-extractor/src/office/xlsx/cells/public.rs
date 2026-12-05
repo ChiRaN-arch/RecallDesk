@@ -240,6 +240,7 @@ pub(super) fn public_result(
         document_parts: vec![],
         parser_identity: None,
         worksheets: out.worksheets,
+        presentation_slides: vec![],
     }
 }
 

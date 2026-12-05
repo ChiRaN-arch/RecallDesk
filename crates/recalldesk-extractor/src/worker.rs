@@ -52,6 +52,7 @@ fn kill_failed_spawn(child: &mut Child) {
 }
 
 mod docx_validation;
+mod pptx_validation;
 mod xlsx_validation;
 
 pub struct SpawnedWorker {
@@ -406,6 +407,20 @@ fn validate_result_inner(
     budget: &ResourceBudget,
     office_probe: bool,
 ) -> Result<(), ExtractionFailure> {
+    let has_presentation_semantics = !result.presentation_slides.is_empty()
+        || result.segments.iter().any(|s| {
+            matches!(
+                s.location,
+                crate::SourceLocation::PresentationText { .. }
+                    | crate::SourceLocation::PresentationTableCell { .. }
+            )
+        });
+    if request.format_hint != crate::DocumentFormat::Presentation && has_presentation_semantics {
+        return Err(ExtractionFailure::IpcProtocol);
+    }
+    if request.format_hint == crate::DocumentFormat::Presentation {
+        pptx_validation::validate(request, result, budget)?;
+    }
     if is_xlsx_request(request) {
         xlsx_validation::validate(request, result, budget)?;
     } else if !result.worksheets.is_empty()
@@ -419,6 +434,7 @@ fn validate_result_inner(
     if is_docx_request(request) && !office_probe {
         docx_validation::validate(result, budget)?;
     } else if !is_xlsx_request(request)
+        && request.format_hint != crate::DocumentFormat::Presentation
         && (result.parser_identity.is_some()
             || !result.document_parts.is_empty()
             || result
@@ -620,6 +636,12 @@ pub fn run_synthetic_worker<R: Read, W: Write>(
             crate::office::docx::extract(&request, budget, &crate::Cancellation::default())
         } else if is_xlsx_request(&request) {
             crate::office::xlsx::extract(&request, budget, &crate::Cancellation::default())
+        } else if request.format_hint == crate::DocumentFormat::Presentation {
+            crate::office::pptx::content::extract_public(
+                &request,
+                budget,
+                &crate::Cancellation::default(),
+            )
         } else if data.contains("crash") {
             std::process::exit(9);
         } else if data.contains("timeout") {
@@ -643,6 +665,7 @@ pub fn run_synthetic_worker<R: Read, W: Write>(
                 document_parts: vec![],
                 parser_identity: None,
                 worksheets: vec![],
+                presentation_slides: vec![],
             }
         } else if data.contains("unsupported") {
             ExtractionResult {
@@ -662,6 +685,7 @@ pub fn run_synthetic_worker<R: Read, W: Write>(
                 document_parts: vec![],
                 parser_identity: None,
                 worksheets: vec![],
+                presentation_slides: vec![],
             }
         } else if data.contains("partial") {
             let mut result = synthetic_result(request, budget);

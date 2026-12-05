@@ -1388,6 +1388,7 @@ fn public_result(
         document_parts,
         parser_identity: Some("docx-core/1".into()),
         worksheets: vec![],
+        presentation_slides: vec![],
     }
 }
 

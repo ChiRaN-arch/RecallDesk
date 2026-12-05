@@ -1008,10 +1008,13 @@ fn acceptance_disconnected_cycles_and_memoized_long_paths_fail() {
     budget.limits.max_relationship_depth = 3;
     let cancellation = Cancellation::default();
     let work = Work::new(&budget, &cancellation).unwrap();
+    let part_types = BTreeMap::new();
+    let graph_context = GraphContext::new(&part_types, OfficeKind::Docx, &graph, 0, &work).unwrap();
     assert_eq!(
         graph_height(
             "",
             &graph,
+            &graph_context,
             &mut BTreeSet::new(),
             &mut BTreeMap::new(),
             0,
@@ -1019,4 +1022,151 @@ fn acceptance_disconnected_cycles_and_memoized_long_paths_fail() {
         ),
         Err(OfficeError::Limit)
     );
+}
+
+#[test]
+fn reciprocal_notes_exception_requires_pptx_exact_roles_and_types() {
+    let b = ResourceBudget::default();
+    let c = Cancellation::default();
+    for attack in 0..5 {
+        let mut types = BTreeMap::from([
+            (
+                "s.xml".to_string(),
+                std::sync::Arc::<str>::from(PPTX_SLIDE_TYPE),
+            ),
+            (
+                "n.xml".to_string(),
+                std::sync::Arc::<str>::from(PPTX_NOTES_SLIDE_TYPE),
+            ),
+        ]);
+        if attack == 2 {
+            types.insert("n.xml".into(), std::sync::Arc::from(PPTX_SLIDE_TYPE));
+        }
+        let edge = |kind: &str, target: &str| Relationship {
+            id: "r".into(),
+            kind: kind.into(),
+            target: target.into(),
+        };
+        let graph = BTreeMap::from([
+            (
+                "s.xml".to_string(),
+                vec![edge(
+                    if attack == 3 {
+                        PPTX_SLIDE_REL
+                    } else {
+                        PPTX_NOTES_SLIDE_REL
+                    },
+                    "n.xml",
+                )],
+            ),
+            (
+                "n.xml".to_string(),
+                vec![edge(
+                    if attack == 4 {
+                        PPTX_NOTES_SLIDE_REL
+                    } else {
+                        PPTX_SLIDE_REL
+                    },
+                    "s.xml",
+                )],
+            ),
+        ]);
+        let work = Work::new(&b, &c).unwrap();
+        let result = GraphContext::new(
+            &types,
+            if attack == 1 {
+                OfficeKind::Docx
+            } else {
+                OfficeKind::Pptx
+            },
+            &graph,
+            0,
+            &work,
+        )
+        .and_then(|context| {
+            graph_height(
+                "s.xml",
+                &graph,
+                &context,
+                &mut BTreeSet::new(),
+                &mut BTreeMap::new(),
+                0,
+                &work,
+            )
+        });
+        if attack == 0 {
+            assert!(result.is_ok());
+        } else {
+            assert_eq!(result, Err(OfficeError::RelationshipCycle), "{attack}");
+        }
+    }
+}
+
+#[test]
+fn acceptance_paired_components_retain_both_members_edges() {
+    let types = BTreeMap::from([
+        ("s1".into(), std::sync::Arc::<str>::from(PPTX_SLIDE_TYPE)),
+        ("s2".into(), std::sync::Arc::<str>::from(PPTX_SLIDE_TYPE)),
+        (
+            "n1".into(),
+            std::sync::Arc::<str>::from(PPTX_NOTES_SLIDE_TYPE),
+        ),
+        (
+            "n2".into(),
+            std::sync::Arc::<str>::from(PPTX_NOTES_SLIDE_TYPE),
+        ),
+    ]);
+    let edge = |kind: &str, target: &str| Relationship {
+        id: target.into(),
+        kind: kind.into(),
+        target: target.into(),
+    };
+    for attack in 0..5 {
+        let mut graph = BTreeMap::from([
+            ("s1".into(), vec![edge(PPTX_NOTES_SLIDE_REL, "n1")]),
+            ("n1".into(), vec![edge(PPTX_SLIDE_REL, "s1")]),
+            ("s2".into(), vec![edge(PPTX_NOTES_SLIDE_REL, "n2")]),
+            ("n2".into(), vec![edge(PPTX_SLIDE_REL, "s2")]),
+        ]);
+        let extras: &[(&str, &str)] = match attack {
+            0 => &[("n1", "s2")], // Valid acyclic edge between pairs.
+            1 => &[("n1", "s2"), ("n2", "s1")],
+            2 => &[("s1", "n2"), ("s2", "n1")],
+            3 => &[("n1", "s1")], // Incorrectly typed parallel reverse edge.
+            _ => &[("s1", "n1")], // Incorrectly typed parallel forward edge.
+        };
+        for (source, target) in extras {
+            graph
+                .get_mut(*source)
+                .unwrap()
+                .push(edge("urn:other", target));
+        }
+        let b = ResourceBudget::default();
+        let c = Cancellation::default();
+        let work = Work::new(&b, &c).unwrap();
+        let context = GraphContext::new(&types, OfficeKind::Pptx, &graph, 0, &work).unwrap();
+        // Notes sort first; reuse cached heights when visiting the slide alias.
+        let mut heights = BTreeMap::new();
+        let result = graph.keys().try_for_each(|source| {
+            graph_height(
+                source,
+                &graph,
+                &context,
+                &mut BTreeSet::new(),
+                &mut heights,
+                0,
+                &work,
+            )
+            .map(|_| ())
+        });
+        assert_eq!(
+            result,
+            if attack == 0 {
+                Ok(())
+            } else {
+                Err(OfficeError::RelationshipCycle)
+            },
+            "{attack}"
+        );
+    }
 }

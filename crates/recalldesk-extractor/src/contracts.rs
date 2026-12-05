@@ -128,6 +128,31 @@ pub struct WorksheetMetadata {
     pub package_part: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct PresentationSlideId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PresentationContentRole {
+    SlideText,
+    SpeakerNotes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PresentationTitleKind {
+    None,
+    Title,
+    CenteredTitle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresentationSlideMetadata {
+    pub id: PresentationSlideId,
+    pub presentation_ordinal: u32,
+    pub package_part: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes_part: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SpreadsheetValueKind {
     Empty,
@@ -150,6 +175,24 @@ pub enum SpreadsheetContentRole {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SourceLocation {
+    PresentationText {
+        slide_id: PresentationSlideId,
+        shape_id: u32,
+        ancestors: Vec<u32>,
+        paragraph: u32,
+        title_kind: PresentationTitleKind,
+        role: PresentationContentRole,
+    },
+    PresentationTableCell {
+        slide_id: PresentationSlideId,
+        graphic_frame_id: u32,
+        table: u32,
+        row: u32,
+        cell: u32,
+        paragraph: u32,
+        ancestors: Vec<u32>,
+        role: PresentationContentRole,
+    },
     SpreadsheetCell {
         worksheet_id: WorksheetId,
         row: u32,
@@ -347,4 +390,6 @@ pub struct ExtractionResult {
     pub parser_identity: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub worksheets: Vec<WorksheetMetadata>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presentation_slides: Vec<PresentationSlideMetadata>,
 }

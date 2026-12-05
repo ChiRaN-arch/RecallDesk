@@ -377,6 +377,7 @@ pub(crate) fn extraction_failure(id: crate::JobId, failure: ExtractionFailure) -
         document_parts: vec![],
         parser_identity: None,
         worksheets: vec![],
+        presentation_slides: vec![],
     }
 }
 
