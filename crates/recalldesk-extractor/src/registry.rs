@@ -36,6 +36,7 @@ impl ParserRegistry {
         let _ = registry.register(Box::new(crate::pdf::PdfParser));
         let _ = registry.register(Box::new(ContainedDocxParser));
         let _ = registry.register(Box::new(ContainedXlsxParser));
+        let _ = registry.register(Box::new(ContainedPptxParser));
         registry
     }
     pub fn register(&mut self, parser: Box<dyn Parser>) -> Result<(), &'static str> {
@@ -112,6 +113,7 @@ impl ParserRegistry {
                 document_parts: vec![],
                 parser_identity: None,
                 worksheets: vec![],
+                presentation_slides: vec![],
             },
         }
     }
@@ -151,6 +153,7 @@ impl Parser for SyntheticEchoParser {
                 document_parts: vec![],
                 parser_identity: None,
                 worksheets: vec![],
+                presentation_slides: vec![],
             };
         }
         if budget
@@ -174,6 +177,7 @@ impl Parser for SyntheticEchoParser {
                 document_parts: vec![],
                 parser_identity: None,
                 worksheets: vec![],
+                presentation_slides: vec![],
             };
         }
         let text = String::from_utf8_lossy(&request.bytes).into_owned();
@@ -195,6 +199,7 @@ impl Parser for SyntheticEchoParser {
                 document_parts: vec![],
                 parser_identity: None,
                 worksheets: vec![],
+                presentation_slides: vec![],
             };
         }
         let segment = TextSegment {
@@ -223,6 +228,7 @@ impl Parser for SyntheticEchoParser {
             document_parts: vec![],
             parser_identity: None,
             worksheets: vec![],
+            presentation_slides: vec![],
         }
     }
 }
@@ -255,6 +261,26 @@ impl Parser for ContainedXlsxParser {
             name: "xlsx-core".into(),
             version: 1,
             formats: vec![DocumentFormat::Spreadsheet],
+        }
+    }
+    fn extract(
+        &self,
+        request: &crate::ExtractionRequest,
+        _: &ResourceBudget,
+        _: &Cancellation,
+    ) -> ExtractionResult {
+        crate::job::extraction_failure(request.job_id, crate::ExtractionFailure::WorkerExited)
+    }
+}
+
+/// Admission marker; execution requires the contained worker.
+pub struct ContainedPptxParser;
+impl Parser for ContainedPptxParser {
+    fn capabilities(&self) -> ParserCapabilities {
+        ParserCapabilities {
+            name: "pptx-core".into(),
+            version: 1,
+            formats: vec![DocumentFormat::Presentation],
         }
     }
     fn extract(

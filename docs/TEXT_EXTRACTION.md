@@ -56,7 +56,7 @@ M4.C reuses M4.A/M4.B budgets. It currently enforces:
 
 `max_decoded_text_bytes` defaults to 32 MiB, with a minimum of 1 KiB and maximum of 256 MiB. `max_segments` defaults to 4,096, with a minimum of 1 and maximum of 100,000.
 
-The IPC protocol is version 2. Workers receive decoded-text and segment limits as native startup arguments. Protocol version mismatches and malformed/unknown fields fail closed.
+The IPC protocol is version 5. Workers receive decoded-text and segment limits as native startup arguments. Protocol version mismatches and malformed/unknown fields fail closed.
 
 If the segment or output limit is reached, extraction returns a partial result or resource-limit state rather than silently truncating. Empty valid text is a completed result with no segments.
 

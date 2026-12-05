@@ -277,7 +277,7 @@ fn xlsx_parser_is_contained_only_and_protocol_v3_is_rejected() {
         ),
         Err(IpcError::InvalidProtocolVersion)
     );
-    assert_eq!(recalldesk_extractor::PROTOCOL_VERSION, 4);
+    assert_eq!(recalldesk_extractor::PROTOCOL_VERSION, 5);
     let mut frame = ipc::encode_message(
         &IpcMessage::Request(request(workbook())),
         ResourceBudget::default().limits.max_ipc_request_bytes,
@@ -577,6 +577,17 @@ fn parent_rejects_cross_format_metadata_and_forged_supervisor_content() {
     assert!(worker::validate_result(&docx_request, &docx_with_xlsx, &budget).is_err());
     docx_with_xlsx.worksheets.clear();
     assert!(worker::validate_result(&docx_request, &docx_with_xlsx, &budget).is_err());
+
+    let mut xlsx_with_pptx = valid.clone();
+    xlsx_with_pptx
+        .presentation_slides
+        .push(recalldesk_extractor::PresentationSlideMetadata {
+            id: recalldesk_extractor::PresentationSlideId(1),
+            presentation_ordinal: 1,
+            package_part: "ppt/slides/slide1.xml".into(),
+            notes_part: None,
+        });
+    assert!(worker::validate_result(&request, &xlsx_with_pptx, &budget).is_err());
 
     let mut supervisor = valid;
     supervisor.state = ExtractionState::ParserFailed;

@@ -1,5 +1,12 @@
 # Extraction engine architecture
 
+M4.E.4.F closes reproduced PPTX relationship-cycle/depth, notes-ownership and
+parent structural-accounting gaps, and requires common shape trees in extracted
+slides/notes. See [PPTX final acceptance](PPTX_EXTRACTION.md#m4e4f-final-engineering-acceptance-2026-12-05)
+for findings, verification and concrete M4.G aggregate-memory/retention follow-up.
+Synthetic scope, IPC v5 and existing containment remain; production security
+and personal-source integration gates remain open.
+
 M4.E.3.F tightens XLSX parent validation: StoredString is permitted only as a
 formula CachedResult, never as an ordinary Value. See [XLSX extraction](XLSX_EXTRACTION.md)
 for reproduction evidence, acceptance checks and remaining security limitations.
@@ -26,6 +33,14 @@ Future database integration must continue to obtain bytes through `Database::rea
 
 Segments use line, page, paragraph, section, sheet, cell, slide and source-range kinds. Locations preserve future highlighting and citation coordinates. M4.C/D implement text/PDF adapters; Task 5 adds contained DOCX extraction with shared header/footer metadata. Personal extraction remains disabled.
 
+M4.E.4.E registers `pptx-core/1` for contained Presentation requests and connects
+the bounded PPTX publication pipeline to the existing worker. Typed slide,
+table and notes locations reference shared visible-slide metadata. A dedicated
+parent validator independently checks identities, observable ordering,
+shape/ancestor/table consistency and aggregate representation/structural limits.
+See [PPTX extraction](PPTX_EXTRACTION.md) for exact checks and fidelity limits.
+Personal extraction and frontend extraction APIs remain disabled.
+
 ## Parser registry
 
 The registry rejects empty capabilities and duplicate name/version registrations. Selection is deterministic by format, parser name and descending explicit version. Unknown formats produce an unsupported result. The synthetic echo parser exists only to validate contracts and resource enforcement.
@@ -39,7 +54,7 @@ Each frame is 8-byte little-endian header:
 1. Payload length in bytes.
 2. Protocol version.
 
-The JSON envelope contains only the protocol version and exactly one request or result. The current protocol is version 4 and rejects malformed JSON, invalid versions, wrong message combinations and oversized payloads.
+The JSON envelope contains only the protocol version and exactly one request or result. The current protocol is version 5 and rejects malformed JSON, invalid versions (including v4), wrong message combinations and oversized payloads.
 
 The parent owns:
 
@@ -118,7 +133,7 @@ High-severity findings resolved: blocked write before deadline supervision, unbo
 
 Publication charges fixed metadata/location representation sizes, canonical identity bytes, association elements and nested table ancestor tuples cumulatively against a separate allowance equal to the decoded-text limit. Existing Work and output limits remain active. See DOCX_EXTRACTION.md for the accounting formula and supported subset.
 
-Protocol version 4 carries optional `parser_identity` (`docx-core/1` for DOCX and `xlsx-core/1` for XLSX). Frame and envelope versions must both match; older versions fail explicitly. Registry markers fail closed without a configured contained worker, while worker dispatch calls the existing bounded DOCX and XLSX pipelines. Native format probes are debug-only regression tools. No personal extraction is enabled.
+Protocol version 5 carries optional `parser_identity` (`docx-core/1`, `xlsx-core/1` or `pptx-core/1`). Frame and envelope versions must both match; older versions fail explicitly. Registry markers fail closed without a configured contained worker, while worker dispatch calls the bounded DOCX, XLSX and PPTX pipelines. Native format probes are debug-only regression tools. No personal extraction is enabled.
 
 The independent parent validator checks DOCX parser identity, terminal states, recomputed text/count statistics, unique contiguous IDs, canonical package identities, direct association slot uniqueness, part references, body/part ordering, local ordinals, heading levels, table positions, stable nested ancestors and aggregate metadata/location allowances. Empty referenced parts are permitted. Other formats reject DOCX metadata. Failed DOCX extraction returns no staged text or parts. See DOCX_EXTRACTION.md for exact rules and the semantic properties that require original-package reparsing.
 

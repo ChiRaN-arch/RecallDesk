@@ -1,6 +1,9 @@
 //! Shared synthetic-only Office foundation. No format parser is registered.
 pub(crate) mod docx;
 mod package;
+// Private discovery and staging only; no production caller or worker dispatch.
+#[allow(dead_code)]
+pub(crate) mod pptx;
 pub(crate) mod xlsx;
 mod xml;
 
@@ -99,6 +102,14 @@ const TYPES: &str = "http://schemas.openxmlformats.org/package/2006/content-type
 const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const OFFICE_REL: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
+const PPTX_SLIDE_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";
+const PPTX_NOTES_SLIDE_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide";
+const PPTX_SLIDE_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
+const PPTX_NOTES_SLIDE_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml";
 
 fn content_types(
     bytes: &[u8],
@@ -312,15 +323,99 @@ fn relationships(
     Ok(output)
 }
 
+struct GraphContext<'a> {
+    part_types: &'a BTreeMap<String, std::sync::Arc<str>>,
+    pairs: BTreeMap<&'a str, &'a str>,
+}
+impl<'a> GraphContext<'a> {
+    fn new(
+        part_types: &'a BTreeMap<String, std::sync::Arc<str>>,
+        kind: OfficeKind,
+        graph: &'a BTreeMap<String, Vec<Relationship>>,
+        mut retained: u64,
+        work: &Work<'_>,
+    ) -> Result<Self> {
+        let mut pairs = BTreeMap::new();
+        if kind == OfficeKind::Pptx {
+            for (source, edges) in graph {
+                for edge in edges {
+                    work.check()?;
+                    if edge.kind != PPTX_NOTES_SLIDE_REL {
+                        continue;
+                    }
+                    if part_types.get(source).map(|v| v.as_ref()) != Some(PPTX_SLIDE_TYPE)
+                        || part_types.get(&edge.target).map(|v| v.as_ref())
+                            != Some(PPTX_NOTES_SLIDE_TYPE)
+                    {
+                        return Err(OfficeError::RelationshipCycle);
+                    }
+                    let mut back = graph
+                        .get(&edge.target)
+                        .into_iter()
+                        .flatten()
+                        .filter(|r| r.kind == PPTX_SLIDE_REL);
+                    if back.next().is_none_or(|r| r.target != *source) || back.next().is_some() {
+                        return Err(OfficeError::RelationshipCycle);
+                    }
+                    add(
+                        &mut retained,
+                        (2 * std::mem::size_of::<(&str, &str)>()) as u64,
+                        work.budget.limits.max_decoded_text_bytes,
+                    )?;
+                    if pairs
+                        .insert(source.as_str(), edge.target.as_str())
+                        .is_some()
+                        || pairs
+                            .insert(edge.target.as_str(), source.as_str())
+                            .is_some()
+                    {
+                        return Err(OfficeError::RelationshipCycle);
+                    }
+                }
+            }
+            // Include hidden and disconnected parts in ownership validation.
+            for (source, edges) in graph {
+                if part_types.get(source).map(|v| v.as_ref()) == Some(PPTX_NOTES_SLIDE_TYPE) {
+                    for edge in edges {
+                        work.check()?;
+                        if edge.kind == PPTX_SLIDE_REL
+                            && pairs.get(source.as_str()).copied() != Some(edge.target.as_str())
+                        {
+                            return Err(OfficeError::RelationshipCycle);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Self { part_types, pairs })
+    }
+    fn representative<'s>(&self, source: &'s str) -> &'s str
+    where
+        'a: 's,
+    {
+        if self.part_types.get(source).map(|v| v.as_ref()) == Some(PPTX_NOTES_SLIDE_TYPE) {
+            self.pairs.get(source).copied().unwrap_or(source)
+        } else {
+            source
+        }
+    }
+}
+
 fn graph_height(
     source: &str,
     graph: &BTreeMap<String, Vec<Relationship>>,
+    context: &GraphContext<'_>,
     path: &mut BTreeSet<String>,
     heights: &mut BTreeMap<String, u16>,
     depth: u16,
     work: &Work<'_>,
 ) -> Result<u16> {
     work.check()?;
+    let source = context.representative(source);
+    let partner = context.pairs.get(source).copied();
+    // Contract a validated pair, retaining both members' outgoing edges. Its
+    // internal hop still consumes depth; dropping both edges concealed cycles.
+    let internal = u16::from(partner.is_some());
     if depth > work.budget.limits.max_relationship_depth {
         return Err(OfficeError::Limit);
     }
@@ -328,27 +423,47 @@ fn graph_height(
         return Err(OfficeError::RelationshipCycle);
     }
     if let Some(height) = heights.get(source) {
+        if depth
+            .checked_add(*height)
+            .is_none_or(|n| n > work.budget.limits.max_relationship_depth)
+        {
+            return Err(OfficeError::Limit);
+        }
         return Ok(*height);
     }
     path.insert(source.into());
-    let mut height = 0;
-    if let Some(edges) = graph.get(source) {
-        for edge in edges {
+    let mut height = internal;
+    for member in std::iter::once(source).chain(partner) {
+        for edge in graph.get(member).into_iter().flatten() {
+            work.check()?;
+            if context.pairs.get(member).copied() == Some(edge.target.as_str())
+                && ((member == source && edge.kind == PPTX_NOTES_SLIDE_REL)
+                    || (member != source && edge.kind == PPTX_SLIDE_REL))
+            {
+                continue;
+            }
             let h = graph_height(
                 &edge.target,
                 graph,
+                context,
                 path,
                 heights,
-                depth.checked_add(1).ok_or(OfficeError::Limit)?,
+                depth.checked_add(1 + internal).ok_or(OfficeError::Limit)?,
                 work,
             )?
-            .checked_add(1)
+            .checked_add(1 + internal)
             .ok_or(OfficeError::Limit)?;
             height = height.max(h);
             if height > work.budget.limits.max_relationship_depth {
                 return Err(OfficeError::Limit);
             }
         }
+    }
+    if depth
+        .checked_add(height)
+        .is_none_or(|n| n > work.budget.limits.max_relationship_depth)
+    {
+        return Err(OfficeError::Limit);
     }
     path.remove(source);
     heights.insert(source.into(), height);
@@ -500,8 +615,17 @@ fn identify_package_with_xml(
         return Err(OfficeError::Missing);
     }
     let mut heights = BTreeMap::new();
+    let graph_context = GraphContext::new(&part_types, kind, &graph, retained_bytes, work)?;
     for source in graph.keys() {
-        graph_height(source, &graph, &mut BTreeSet::new(), &mut heights, 0, work)?;
+        graph_height(
+            source,
+            &graph,
+            &graph_context,
+            &mut BTreeSet::new(),
+            &mut heights,
+            0,
+            work,
+        )?;
     }
     work.check()?;
     Ok(Identification {
@@ -578,6 +702,7 @@ pub(crate) fn probe(
         document_parts: vec![],
         parser_identity: None,
         worksheets: vec![],
+        presentation_slides: vec![],
     }
 }
 
