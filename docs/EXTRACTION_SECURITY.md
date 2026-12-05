@@ -1,5 +1,9 @@
 # Document extraction security
 
+M4.G.5.1 adds a standalone Windows restricted-token capability probe and explicit
+handle-allowlist contract. It is not integrated into worker dispatch and makes
+no filesystem or network isolation claim. See [worker isolation prototype](WORKER_ISOLATION.md).
+
 M4.G.2 now integrates aggregate admission and queue accounting into JobManager.
 Returned/status results share immutable reservation-owning handles; cancellation
 alone never releases worker charges. See [current resource ownership and sizing](EXTRACTION_RESOURCES.md#m4g2-manager-integration).

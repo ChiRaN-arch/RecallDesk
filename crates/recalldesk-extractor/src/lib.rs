@@ -1,6 +1,7 @@
 mod consumer;
 pub mod contracts;
 pub mod ipc;
+pub mod isolation;
 pub mod job;
 mod office;
 pub mod pdf;
