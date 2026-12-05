@@ -46,6 +46,13 @@ impl std::ops::Deref for ManagedResult {
         &self.result
     }
 }
+impl ManagedResult {
+    pub(crate) fn validated_content(
+        &self,
+    ) -> Result<crate::ValidatedContent<'_>, crate::ValidatedContentError> {
+        crate::ValidatedContent::from_managed(&self.result)
+    }
+}
 impl Drop for ManagedResult {
     fn drop(&mut self) {
         let old = std::mem::replace(
@@ -104,6 +111,7 @@ struct JobState {
     aggregate_blocked: bool,
     next_id: u64,
     jobs: BTreeMap<crate::JobId, JobRecord>,
+    abandoned: std::collections::BTreeSet<crate::JobId>,
     queue: VecDeque<ExtractionRequest>,
     cancellations: BTreeMap<crate::JobId, Cancellation>,
     shutting_down: bool,
@@ -188,6 +196,7 @@ impl JobManager {
                 aggregate_blocked: false,
                 next_id: 1,
                 jobs: BTreeMap::new(),
+                abandoned: std::collections::BTreeSet::new(),
                 queue: VecDeque::new(),
                 cancellations: BTreeMap::new(),
                 shutting_down: false,
@@ -397,6 +406,34 @@ impl JobManager {
     pub fn resource_snapshot(&self) -> Result<ResourceSnapshot, ResourceError> {
         self.inner.ledger.snapshot()
     }
+    pub(crate) fn reserve_consumer_staging(
+        &self,
+        bytes: u64,
+    ) -> Result<ResourceReservation, ResourceError> {
+        self.inner
+            .ledger
+            .reserve(ResourceAmounts::ZERO.with(Cat::IpcStaging, ResourceBytes(bytes)))
+    }
+    pub(crate) fn response_limit(&self) -> u32 {
+        self.inner.budget.limits.max_ipc_response_bytes
+    }
+    pub(crate) fn resource_budget(&self) -> &ResourceBudget {
+        &self.inner.budget
+    }
+    pub(crate) fn abandon(&self, id: crate::JobId) {
+        let _ = self.cancel(id);
+        if let Ok(mut state) = self.inner.state.lock() {
+            if state
+                .jobs
+                .get(&id)
+                .is_some_and(|record| record.status.result.is_some())
+            {
+                state.jobs.remove(&id);
+            } else if state.jobs.contains_key(&id) {
+                state.abandoned.insert(id);
+            }
+        }
+    }
     pub fn retained_job_count(&self) -> usize {
         self.inner.state.lock().map_or(0, |state| state.jobs.len())
     }
@@ -417,7 +454,9 @@ impl JobManager {
         };
         let result = cancelled_result(&self.inner, id, reservation);
         self.inner.wake.notify_all();
-        if let Some(record) = state.jobs.get_mut(&id) {
+        if state.abandoned.remove(&id) {
+            state.jobs.remove(&id);
+        } else if let Some(record) = state.jobs.get_mut(&id) {
             record.status.state = ExtractionState::Cancelled;
             record.status.result = Some(result);
         }
@@ -608,7 +647,9 @@ fn run_jobs(inner: Arc<Inner>, mut request: ExtractionRequest, mut cancellation:
         if let Some(reservation) = reservation.as_mut() {
             let _ = reservation.replace(next);
         }
-        if let Some(record) = state.jobs.get_mut(&id) {
+        if state.abandoned.remove(&id) {
+            state.jobs.remove(&id);
+        } else if let Some(record) = state.jobs.get_mut(&id) {
             record.status.state = result.state;
             // The shared result owner carries the retained allocation charge.
             record.status.result = Some(Arc::new(ManagedResult {

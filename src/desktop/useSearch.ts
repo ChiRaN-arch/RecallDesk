@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { api, userError } from "./api";
-import type { AppError, Filters, Page, Preferences } from "./types";
+import type { AppError, Filters, Page, Preferences, SearchMode } from "./types";
 let sequence = Date.now() * 1000;
 export function useSearch(
   text: string,
   filters: Filters,
   offset: number,
   preferences: Preferences,
+  mode: SearchMode,
   generation: number | undefined,
   blocked: boolean,
 ) {
@@ -19,6 +20,7 @@ export function useSearch(
   const active = useRef<number | null>(null);
   const key = JSON.stringify({
     text,
+    mode,
     ...filters,
     offset,
     limit: preferences.limit,
@@ -30,13 +32,19 @@ export function useSearch(
     setPage(null);
     setError(null);
     setPending(false);
-    if (blocked || generation === undefined) return;
+    if (
+      blocked ||
+      generation === undefined ||
+      (mode === "content" && text.trim().length === 0)
+    )
+      return;
     const payload = JSON.parse(key) as Filters & {
       text: string;
       offset: number;
       limit: number;
       fuzzy: boolean;
       debounce: number;
+      mode: SearchMode;
     };
     const { debounce, ...request } = payload;
     setPending(true);

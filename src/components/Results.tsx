@@ -13,7 +13,8 @@ import {
   X,
   Copy,
 } from "lucide-react";
-import type { FileRecord, Page } from "../desktop/types";
+import type { ReactNode } from "react";
+import type { ContentCitation, FileRecord, Page } from "../desktop/types";
 import { bytes, date, observed, fileCategory } from "../desktop/format";
 export function FileIcon({ extension }: { extension: string | null }) {
   const ext = extension?.toLowerCase() || "";
@@ -38,9 +39,42 @@ export function FileIcon({ extension }: { extension: string | null }) {
     </span>
   );
 }
+function HighlightedSnippet({ citation }: { citation: ContentCitation }) {
+  const characters = Array.from(citation.snippet);
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  for (const [index, highlight] of citation.highlights.entries()) {
+    if (
+      !Number.isInteger(highlight.startChar) ||
+      !Number.isInteger(highlight.endChar) ||
+      highlight.startChar < cursor ||
+      highlight.endChar <= highlight.startChar ||
+      highlight.endChar > characters.length
+    )
+      continue;
+    if (highlight.startChar > cursor) {
+      parts.push(
+        <span key={`text-${index}`}>
+          {characters.slice(cursor, highlight.startChar).join("")}
+        </span>,
+      );
+    }
+    parts.push(
+      <mark key={`match-${index}`}>
+        {characters.slice(highlight.startChar, highlight.endChar).join("")}
+      </mark>,
+    );
+    cursor = highlight.endChar;
+  }
+  if (cursor < characters.length) {
+    parts.push(<span key="tail">{characters.slice(cursor).join("")}</span>);
+  }
+  return <>{parts}</>;
+}
 export function Results({
   page,
   pending,
+  mode = "filename",
   selected,
   select,
   details,
@@ -51,6 +85,7 @@ export function Results({
 }: {
   page: Page | null;
   pending: boolean;
+  mode?: "filename" | "content";
   selected: string | null;
   select: (file: FileRecord, details?: boolean) => void;
   details: boolean;
@@ -60,6 +95,7 @@ export function Results({
   focusSearch: () => void;
 }) {
   const rows = page?.results || [];
+  const contentMode = mode === "content" || page?.mode === "content";
   return (
     <section
       className={`results ${details ? "with-details" : ""}`}
@@ -69,12 +105,18 @@ export function Results({
       <div className="result-summary" role="status">
         <span>
           {pending
-            ? "Searching your session index…"
+            ? contentMode
+              ? "Searching synthetic demo content…"
+              : "Searching your session index…"
             : page
               ? `${rows.length} results shown${page.hasMore ? " · more in this candidate pool" : ""}`
               : "Your session workspace"}
         </span>
-        <span className="muted tiny">Filename & metadata only</span>
+        <span className="muted tiny">
+          {contentMode
+            ? "Synthetic full-text · LastObserved"
+            : "Filename & metadata only"}
+        </span>
       </div>
       {page?.state === "limited" && (
         <div className="notice">
@@ -142,6 +184,28 @@ export function Results({
                     <div className="match-reason">
                       {row.reason} <span>· Last observed</span>
                     </div>
+                    {row.content?.citations.map((citation, index) => (
+                      <div className="content-match" key={index}>
+                        <div className="content-snippet">
+                          <HighlightedSnippet citation={citation} />
+                        </div>
+                        <div className="content-location">
+                          {citation.location.summary}
+                          {row.content?.state === "partial" && (
+                            <span className="partial-status">
+                              {" "}
+                              · Partial extraction
+                            </span>
+                          )}
+                        </div>
+                        {row.content?.state === "partial" &&
+                          row.content?.warningSummary && (
+                            <div className="content-warning">
+                              {row.content?.warningSummary}
+                            </div>
+                          )}
+                      </div>
+                    ))}
                   </div>
                 </div>
                 <span className="size">{bytes(row.size)}</span>
@@ -166,7 +230,11 @@ export function Results({
               <button
                 className="icon-button"
                 aria-label="Next page"
-                disabled={!page?.hasMore || offset + limit > 1024 || pending}
+                disabled={
+                  !page?.hasMore ||
+                  offset + limit > (page.mode === "content" ? 512 : 1024) ||
+                  pending
+                }
                 onClick={() => paginate(offset + limit)}
               >
                 <ChevronRight size={17} />
@@ -179,11 +247,21 @@ export function Results({
           <span className="empty-icon">
             <Search size={29} strokeWidth={1.4} />
           </span>
-          <h2>{pending ? "Finding your files" : "A place for everything."}</h2>
+          <h2>
+            {pending
+              ? contentMode
+                ? "Searching synthetic demo content"
+                : "Finding your files"
+              : "A place for everything."}
+          </h2>
           <p>
             {pending
-              ? "Reading stored metadata, never your file contents."
-              : "No matching files in the current retrieval. Select a folder and scan it, or load the synthetic demo."}
+              ? contentMode
+                ? "Searching generated demo text; selected-folder contents are unavailable."
+                : "Reading stored metadata, never your file contents."
+              : contentMode
+                ? "No matching synthetic content. Enter terms to search the loaded demo."
+                : "No matching files in the current retrieval. Select a folder and scan it, or load the synthetic demo."}
           </p>
           <button className="text-button" onClick={focusSearch}>
             Start with a filename <span>↗</span>

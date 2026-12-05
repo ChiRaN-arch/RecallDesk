@@ -1,6 +1,7 @@
 //! Local, single-writer metadata storage. No file contents are read.
 mod authorization;
 mod authorized_read;
+mod content;
 mod database;
 mod error;
 mod managed_storage;
@@ -10,6 +11,12 @@ mod query;
 mod resource_budget;
 
 pub use authorized_read::{AuthorizedRead, AuthorizedReadMetadata};
+pub use content::{
+    BorrowedContentSegment, ContentHighlight, ContentHit, ContentLimits, ContentQueryPart,
+    ContentSearchBatch, ContentSearchCitation, ContentSearchFilters, ContentSearchRequest,
+    ContentSearchSource, ContentSegment, ContentSource, ContentState, LocationKind,
+    SyntheticContentObservation, SyntheticContentPublication,
+};
 pub use database::{
     Database, DatabaseOptions, Root, RootOptions, ScanOutcome, Session, SessionState, StoredFile,
 };
@@ -20,6 +27,7 @@ pub use query::{
     Candidate, CandidateBatch, CandidateRequest, CandidateSort, CandidateStage, MetadataFilters,
     RootObservation, SqliteCapabilities, sqlite_capabilities,
 };
+pub use recalldesk_indexer::CancellationToken;
 pub use resource_budget::{ResourceBudget, ResourceBudgetLimits};
 
 /// Returns the intended per-user location. The caller creates the parent directory explicitly.

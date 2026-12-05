@@ -44,10 +44,25 @@ export interface FileRecord {
   reason: string;
   freshness: "LastObserved";
   synthetic: boolean;
+  content: ContentPresentation | null;
+}
+export interface ContentPresentation {
+  state: "completed" | "partial";
+  warningSummary: string;
+  citations: ContentCitation[];
+}
+export interface ContentCitation {
+  snippet: string;
+  highlights: { startChar: number; endChar: number }[];
+  location: {
+    location: Record<string, unknown>;
+    summary: string;
+  };
 }
 export interface SearchInput {
   requestId: number;
   generation: number;
+  mode: SearchMode;
   text: string;
   category: string;
   extension: string;
@@ -60,9 +75,11 @@ export interface SearchInput {
   fuzzy: boolean;
   utcOffsetSeconds: number;
 }
+export type SearchMode = "filename" | "content";
 export interface Page {
   requestId: number;
   generation: number;
+  mode: SearchMode;
   results: FileRecord[];
   state: "complete" | "limited" | "cancelled";
   limits: string[];

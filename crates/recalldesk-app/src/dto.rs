@@ -34,6 +34,7 @@ impl From<recalldesk_database::Error> for AppError {
     fn from(error: recalldesk_database::Error) -> Self {
         use recalldesk_database::Error;
         match error {
+            Error::Cancelled => Self::new("cancelled", "The operation was cancelled."),
             Error::UnauthorizedRoot => Self::new(
                 "unauthorized",
                 "The selected folder is unavailable or no longer authorized.",
@@ -45,6 +46,10 @@ impl From<recalldesk_database::Error> for AppError {
             Error::InvalidInput(_) | Error::InvalidTransition => Self::new(
                 "invalid_operation",
                 "This operation is not valid for the current prototype state.",
+            ),
+            Error::ResourceLimit(_) => Self::new(
+                "resource_limit",
+                "The operation reached a configured resource limit.",
             ),
             _ => Self::new(
                 "database",
@@ -108,6 +113,8 @@ impl Default for Snapshot {
 pub struct SearchInput {
     pub request_id: u64,
     pub generation: u64,
+    #[serde(default)]
+    pub mode: SearchMode,
     pub text: String,
     pub category: String,
     pub extension: String,
@@ -119,6 +126,39 @@ pub struct SearchInput {
     pub offset: usize,
     pub fuzzy: bool,
     pub utc_offset_seconds: i32,
+}
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchMode {
+    #[default]
+    Filename,
+    Content,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentHighlightDto {
+    pub start_char: usize,
+    pub end_char: usize,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentLocationDto {
+    pub location: recalldesk_extractor::SourceLocation,
+    pub summary: String,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentCitationDto {
+    pub snippet: String,
+    pub highlights: Vec<ContentHighlightDto>,
+    pub location: ContentLocationDto,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentPresentationDto {
+    pub state: String,
+    pub warning_summary: String,
+    pub citations: Vec<ContentCitationDto>,
 }
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -137,12 +177,14 @@ pub struct FileDto {
     pub reason: String,
     pub freshness: &'static str,
     pub synthetic: bool,
+    pub content: Option<ContentPresentationDto>,
 }
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageDto {
     pub request_id: u64,
     pub generation: u64,
+    pub mode: SearchMode,
     pub results: Vec<FileDto>,
     pub state: String,
     pub limits: Vec<String>,

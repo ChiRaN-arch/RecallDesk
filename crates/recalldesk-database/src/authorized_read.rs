@@ -13,6 +13,7 @@ pub struct AuthorizedReadMetadata {
     pub root_id: i64,
     pub path: PathBuf,
     pub size: u64,
+    pub modified: Option<(i64, u32)>,
 }
 
 #[derive(Debug)]
@@ -151,6 +152,10 @@ impl Database {
                 root_id,
                 path,
                 size,
+                modified: {
+                    let (s, ns) = crate::database::timestamp(after.modified().ok())?;
+                    crate::database::decode_timestamp(s, ns)?
+                },
             },
             bytes,
         })

@@ -546,6 +546,55 @@ select,
 .match-reason span {
   color: var(--muted);
 }
+.search-mode-switch {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: -7px 0 15px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.search-mode-switch button {
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 10px;
+}
+.search-mode-switch button.active {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.search-mode-switch span {
+  margin-left: 4px;
+}
+.content-match {
+  margin-top: 6px;
+  max-width: 700px;
+  white-space: normal;
+}
+.content-snippet {
+  color: var(--text);
+  font-size: 10px;
+  line-height: 1.45;
+}
+.content-snippet mark {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: #eab30855;
+  color: inherit;
+}
+.content-location,
+.content-warning {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 9px;
+}
+.partial-status,
+.content-warning {
+  color: #d7a85e;
+}
 .mini-tag {
   font-size: 7px;
   letter-spacing: 0.06em;

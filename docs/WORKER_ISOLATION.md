@@ -151,17 +151,15 @@ its mode. G.4 executable trust, native paths and controlled working directory
 remain; environment additions stay local to the test harness. No ACL, loopback
 exemption, firewall or global policy change is used. G.5.1's capability API,
 production gate, JobManager accounting and quarantine remain unchanged.
-Packaging authenticity, broader network coverage, brokered source lifecycle and
-reviewed dispatch integration remain production blockers. The current
-`SpawnedWorker` transport is based on `std::process::Child` and its private
-anonymous-pipe setup; the verified launcher instead owns `CreateProcessW`
-`PROCESS_INFORMATION` and an explicit inherited-handle list. There is no safe
-conversion between those ownership models on stable Rust. Consequently the
-verified AppContainer launcher has not been wired into dispatch: doing so would
-require a native process/pipe owner in `SpawnedWorker` (including cancellation,
-deadline, reservation-quarantine and cleanup paths). Launching the existing
-`Command` first, or falling back after an AppContainer error, would violate the
-fail-closed requirement and is intentionally not implemented.
+Packaging authenticity, broader network coverage, profile cleanup reliability
+and brokered source lifecycle remain production blockers. Windows
+`SpawnedWorker` now uses `WorkerProcess::native_command` and the shared
+AppContainer launcher. `ProcessBackend::Native` owns the native process, thread,
+job and profile alongside the IPC pipes; the supervisor's deadline, cancellation,
+reaping and reservation-quarantine paths operate on that owner. The earlier
+concern that the launcher was not wired into dispatch is superseded. The
+standalone denial probes below test the launch policy; they do not establish
+production packaging authenticity or block every network transport.
 
 Verification: all five focused tests were invoked independently and passed,
 then passed concurrently. The extractor suite has 341 passed, zero failed and
@@ -173,15 +171,15 @@ Local regression output is in `.desktop-review/g52-independent-tests.log`.
 The following sections retain the earlier investigation history; statements
 about the failing combined diagnostic describe that historical state.
 
-## Verdict
+## Original G.5.1 verdict (superseded)
 
 The selected mechanism is a Windows restricted primary token created with
 `OpenProcessToken`, `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE | LUA_TOKEN)`
 and `DuplicateTokenEx(TokenPrimary)`. Future process creation must also use
 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` in a `STARTUPINFOEXW` attribute list. The
-prototype exposes this as an explicit, fail-closed capability plan in
-`recalldesk_extractor::isolation`; it is not wired into `SpawnedWorker` or
-`JobManager`.
+original prototype exposed this as an explicit, fail-closed capability plan in
+`recalldesk_extractor::isolation`. That snapshot predates the native AppContainer
+launcher and current Windows `SpawnedWorker` integration described above.
 
 The original G.5.1 AppContainer assessment was incorrect: package identity and
 signing are not prerequisites for launching an unpackaged Win32 AppContainer.

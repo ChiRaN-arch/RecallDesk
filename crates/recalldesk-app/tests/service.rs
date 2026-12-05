@@ -19,6 +19,7 @@ fn input(service: &Service, id: u64, text: &str) -> SearchInput {
     SearchInput {
         request_id: id,
         generation: service.status().unwrap().generation,
+        mode: SearchMode::Filename,
         text: text.into(),
         category: "all".into(),
         extension: String::new(),
@@ -57,6 +58,7 @@ fn demonstration_uses_real_discovery_search_filters_and_cleanup() {
     status(&service, Request::Initialize);
     let start = Instant::now();
     let loaded = status(&service, Request::LoadDemo);
+    let root_id = loaded.roots[0].id;
     assert_eq!(loaded.records, 96);
     assert!(loaded.demo_loaded);
     assert_eq!(loaded.scan.committed, 96);
@@ -91,6 +93,89 @@ fn demonstration_uses_real_discovery_search_filters_and_cleanup() {
     );
     let unicode = page(&service, 3, "開発メモ");
     assert_eq!(unicode.results.len(), 12);
+    let mut content_query = input(&service, 4, "research");
+    content_query.mode = SearchMode::Content;
+    let Reply::Page(content) = call(&service, Request::Search(content_query)).unwrap() else {
+        panic!("expected full-text page");
+    };
+    assert_eq!(content.mode, SearchMode::Content);
+    assert_eq!(content.results.len(), 12);
+    let citation = &content.results[0].content.as_ref().unwrap().citations[0];
+    assert!(citation.snippet.contains("Research brief"));
+    assert_eq!(citation.location.summary, "Line 1");
+    assert!(!citation.highlights.is_empty());
+    let metadata = call(
+        &service,
+        Request::Metadata {
+            id: content.results[0].id.clone(),
+            generation: content.generation,
+        },
+    )
+    .unwrap();
+    assert!(matches!(metadata, Reply::Metadata(file) if file.content.is_some()));
+
+    let mut image_content_query = input(&service, 5, "synthetic");
+    image_content_query.mode = SearchMode::Content;
+    image_content_query.category = "images".into();
+    let Reply::Page(image_content) = call(&service, Request::Search(image_content_query)).unwrap()
+    else {
+        panic!("expected full-text page");
+    };
+    assert_eq!(image_content.results.len(), 12);
+    assert!(
+        image_content
+            .results
+            .iter()
+            .all(|file| file.extension.as_deref() == Some("png"))
+    );
+
+    let mut full_content_page = input(&service, 6, "synthetic");
+    full_content_page.mode = SearchMode::Content;
+    full_content_page.limit = 100;
+    let Reply::Page(full_content_page) =
+        call(&service, Request::Search(full_content_page)).unwrap()
+    else {
+        panic!("expected full-text page");
+    };
+    assert_eq!(full_content_page.results.len(), 96);
+    assert!(
+        full_content_page
+            .results
+            .iter()
+            .all(|file| file.display_path.len() <= 1024
+                && file.content.as_ref().is_some_and(|content| {
+                    content.citations.len() <= 1
+                        && content.citations.iter().all(|citation| {
+                            citation.snippet.len() <= 512 && citation.highlights.len() <= 32
+                        })
+                }))
+    );
+
+    let old_generation = service.status().unwrap().generation;
+    status(&service, Request::Scan { id: root_id });
+    let mut stale_after_scan = input(&service, 7, "research");
+    stale_after_scan.mode = SearchMode::Content;
+    stale_after_scan.generation = old_generation;
+    match service.submit(Request::Search(stale_after_scan)) {
+        Err(error) => assert_eq!(error.code, "stale_generation"),
+        Ok(_) => panic!("search result from an old observation was accepted"),
+    }
+
+    let mut after_rescan = input(&service, 8, "research");
+    after_rescan.mode = SearchMode::Content;
+    let Reply::Page(after_rescan) = call(&service, Request::Search(after_rescan)).unwrap() else {
+        panic!("expected full-text page after the new observation");
+    };
+    assert_eq!(after_rescan.results.len(), 12);
+
+    let mut over_limit = input(&service, 9, "synthetic");
+    over_limit.mode = SearchMode::Content;
+    over_limit.offset = 513;
+    match service.submit(Request::Search(over_limit)) {
+        Err(error) => assert_eq!(error.code, "invalid_query"),
+        Ok(_) => panic!("over-limit content request was accepted"),
+    }
+
     let unloaded = status(&service, Request::UnloadDemo);
     assert_eq!(unloaded.records, 0);
     assert!(unloaded.roots.is_empty());
@@ -123,6 +208,14 @@ fn selected_roots_require_manual_scan_and_original_contents_are_preserved() {
     );
     assert_eq!(duplicate.roots.len(), 1);
     let root = registered.roots[0].id;
+    let mut content_input = input(&service, 1, "original");
+    content_input.mode = SearchMode::Content;
+    assert_eq!(
+        call(&service, Request::Search(content_input))
+            .unwrap_err()
+            .code,
+        "content_unavailable"
+    );
     let scanned = status(&service, Request::Scan { id: root });
     assert_eq!(scanned.records, 1);
     assert_eq!(scanned.scan.committed, 1);
@@ -140,6 +233,42 @@ fn selected_roots_require_manual_scan_and_original_contents_are_preserved() {
     assert_eq!(fs::read(&file).unwrap(), b"original contents");
     status(&service, Request::Remove { id: root });
     assert_eq!(fs::read(file).unwrap(), b"original contents");
+}
+
+#[test]
+fn content_search_is_generation_guarded_and_root_authorized() {
+    let service = Service::new().unwrap();
+    status(&service, Request::Initialize);
+    let loaded = status(&service, Request::LoadDemo);
+    let mut query = input(&service, 1, "synthetic");
+    query.mode = SearchMode::Content;
+    let first = match call(&service, Request::Search(query.clone())).unwrap() {
+        Reply::Page(page) => page,
+        _ => panic!("expected page"),
+    };
+    assert_eq!(first.results.len(), 25);
+    let root_id = loaded.roots[0].id;
+    status(
+        &service,
+        Request::SetEnabled {
+            id: root_id,
+            enabled: false,
+        },
+    );
+    query.request_id = 2;
+    query.generation = service.status().unwrap().generation;
+    let disabled = match call(&service, Request::Search(query.clone())).unwrap() {
+        Reply::Page(page) => page,
+        _ => panic!("expected page"),
+    };
+    assert!(disabled.results.is_empty());
+
+    query.request_id = 3;
+    query.generation = loaded.generation;
+    match service.submit(Request::Search(query)) {
+        Err(error) => assert_eq!(error.code, "stale_generation"),
+        Ok(_) => panic!("stale content request was accepted"),
+    }
 }
 #[test]
 fn deauthorization_removal_reset_and_generations_reject_stale_metadata() {

@@ -14,7 +14,14 @@ import { defaults, loadPreferences, savePreferences } from "./preferences";
 import { useSearch } from "./useSearch";
 import { Results } from "../components/Results";
 import { ScanProgress } from "../components/ScanProgress";
-import type { FileRecord, Filters, Page, SearchInput, Snapshot } from "./types";
+import type {
+  FileRecord,
+  Filters,
+  Page,
+  SearchInput,
+  SearchMode,
+  Snapshot,
+} from "./types";
 vi.mock("./api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./api")>();
   return {
@@ -69,6 +76,7 @@ const file: FileRecord = {
   reason: "filename prefix",
   freshness: "LastObserved",
   synthetic: true,
+  content: null,
 };
 const filters: Filters = {
   category: "all",
@@ -82,6 +90,7 @@ function page(input: SearchInput, patch: Partial<Page> = {}): Page {
   return {
     requestId: input.requestId,
     generation: input.generation,
+    mode: input.mode ?? "filename",
     results: [],
     state: "complete",
     limits: [],
@@ -167,7 +176,7 @@ describe("desktop prototype IPC boundary", () => {
         page(input, { results: [{ ...file, filename: "new.txt" }] }),
       );
     const hook = renderHook(
-      ({ text }) => useSearch(text, filters, 0, defaults, 1, false),
+      ({ text }) => useSearch(text, filters, 0, defaults, "filename", 1, false),
       { initialProps: { text: "old" } },
     );
     await tick();
@@ -183,13 +192,63 @@ describe("desktop prototype IPC boundary", () => {
     );
     expect(hook.result.current.page?.results[0].filename).toBe("new.txt");
   });
+  it("cancels and rejects replies from a superseded search mode", async () => {
+    let filenameResolve!: (reply: Page) => void;
+    vi.mocked(api.search)
+      .mockImplementationOnce(
+        (input) =>
+          new Promise((resolve) => {
+            filenameResolve = (reply) =>
+              resolve({ ...reply, requestId: input.requestId });
+          }),
+      )
+      .mockImplementation(async (input) =>
+        page(input, {
+          mode: "content",
+          results: [{ ...file, filename: "demo.txt" }],
+        }),
+      );
+    const hook = renderHook(
+      ({ mode }) =>
+        useSearch("synthetic", filters, 0, defaults, mode, 1, false),
+      { initialProps: { mode: "filename" as SearchMode } },
+    );
+    await tick();
+    const oldInput = vi.mocked(api.search).mock.calls[0][0];
+    hook.rerender({ mode: "content" });
+    await tick();
+    expect(api.cancelSearch).toHaveBeenCalledWith(oldInput.requestId);
+    expect(vi.mocked(api.search).mock.calls[1][0].mode).toBe("content");
+    await act(async () =>
+      filenameResolve(
+        page(oldInput, { results: [{ ...file, filename: "old.txt" }] }),
+      ),
+    );
+    expect(hook.result.current.page?.results[0].filename).toBe("demo.txt");
+  });
+  it("does not submit an empty content query", async () => {
+    const hook = renderHook(() =>
+      useSearch("", filters, 0, defaults, "content", 1, false),
+    );
+    await tick();
+    expect(api.search).not.toHaveBeenCalled();
+    expect(hook.result.current.error).toBeNull();
+  });
   it("invalidates a displayed page immediately when authorization generation changes", async () => {
     vi.mocked(api.search).mockImplementation(async (input) =>
       page(input, { results: [file] }),
     );
     const hook = renderHook(
       ({ generation }) =>
-        useSearch("project", filters, 0, defaults, generation, false),
+        useSearch(
+          "project",
+          filters,
+          0,
+          defaults,
+          "filename",
+          generation,
+          false,
+        ),
       { initialProps: { generation: 1 } },
     );
     await tick();
@@ -200,7 +259,8 @@ describe("desktop prototype IPC boundary", () => {
   });
   it("blocks search during database-exclusive work and cancels current requests", async () => {
     const hook = renderHook(
-      ({ blocked }) => useSearch("project", filters, 0, defaults, 1, blocked),
+      ({ blocked }) =>
+        useSearch("project", filters, 0, defaults, "filename", 1, blocked),
       { initialProps: { blocked: false } },
     );
     await tick();
@@ -415,6 +475,49 @@ describe("result and progress contracts", () => {
       />,
     );
     expect(screen.getByText(malicious.filename)).toBeTruthy();
+    expect(document.querySelector("img")).toBeNull();
+  });
+  it("renders Unicode highlights, partial warnings and snippets as text", () => {
+    const unsafe = '<img src=x onerror="alert(1)"> Café';
+    const partial = {
+      ...file,
+      content: {
+        state: "partial" as const,
+        warningSummary: "Some generated segments were omitted.",
+        citations: [
+          {
+            snippet: unsafe,
+            highlights: [
+              { startChar: unsafe.indexOf("Café"), endChar: unsafe.length },
+            ],
+            location: {
+              location: { Line: { number: 1 } },
+              summary: "Line 1",
+            },
+          },
+        ],
+      },
+    };
+    render(
+      <Results
+        page={page({ requestId: 1, generation: 1 } as SearchInput, {
+          mode: "content",
+          results: [partial],
+        })}
+        pending={false}
+        selected={null}
+        select={vi.fn()}
+        details={false}
+        offset={0}
+        limit={25}
+        paginate={vi.fn()}
+        focusSearch={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Café").tagName).toBe("MARK");
+    expect(
+      screen.getByText("Some generated segments were omitted."),
+    ).toBeTruthy();
     expect(document.querySelector("img")).toBeNull();
   });
   it("shows real scan counters and indeterminate progress with cancellation", () => {

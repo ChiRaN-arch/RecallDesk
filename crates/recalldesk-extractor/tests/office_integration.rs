@@ -118,6 +118,508 @@ fn worker_path() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_recalldesk-extractor-worker"))
 }
 
+fn index_pdf_fixture() -> Vec<u8> {
+    use lopdf::content::{Content, Operation};
+    use lopdf::{Document, Object, Stream};
+    let mut doc = Document::with_version("1.7");
+    doc.trailer.set(
+        "ID",
+        Object::Array(vec![
+            Object::string_literal(b"0123456789abcdef"),
+            Object::string_literal(b"fedcba9876543210"),
+        ]),
+    );
+    let pages = doc.new_object_id();
+    let font = doc
+        .add_object(lopdf::dictionary! {"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica"});
+    let resources = doc.add_object(lopdf::dictionary! {"Font"=>lopdf::dictionary!{"F1"=>font}});
+    let content = Content {
+        operations: vec![
+            Operation::new("BT", vec![]),
+            Operation::new("Tf", vec![Object::Name(b"F1".to_vec()), 12.into()]),
+            Operation::new("Td", vec![72.into(), 720.into()]),
+            Operation::new("Tj", vec![Object::string_literal("pdf integration")]),
+            Operation::new("ET", vec![]),
+        ],
+    };
+    let stream = doc.add_object(Stream::new(
+        lopdf::Dictionary::new(),
+        content.encode().unwrap(),
+    ));
+    let page=doc.add_object(lopdf::dictionary!{"Type"=>"Page","Parent"=>pages,"Contents"=>stream,"MediaBox"=>vec![0.into(),0.into(),612.into(),792.into()],"Resources"=>resources});
+    doc.objects.insert(
+        pages,
+        Object::Dictionary(
+            lopdf::dictionary! {"Type"=>"Pages","Kids"=>vec![Object::Reference(page)],"Count"=>1},
+        ),
+    );
+    let catalog = doc.add_object(lopdf::dictionary! {"Type"=>"Catalog","Pages"=>pages});
+    doc.trailer.set("Root", catalog);
+    doc.compress();
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn synthetic_index_bridge_roundtrips_all_supported_formats() {
+    use recalldesk_database::{
+        CancellationToken, ContentLimits, Database, DatabaseOptions, RootOptions,
+    };
+    use recalldesk_extractor::{
+        SyntheticIndexError, decode_index_location, submit_synthetic_index,
+    };
+    let fixture = tempfile::Builder::new()
+        .prefix("m5c-synthetic-")
+        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .unwrap();
+    let cases = [
+        (
+            DocumentFormat::PlainText,
+            "plain.txt",
+            b"plain integration\n".to_vec(),
+        ),
+        (
+            DocumentFormat::SourceCode,
+            "source.rs",
+            b"// source integration\n".to_vec(),
+        ),
+        (DocumentFormat::Pdf, "sample.pdf", index_pdf_fixture()),
+        (DocumentFormat::Office, "sample.docx", docx()),
+        (DocumentFormat::Spreadsheet, "sample.xlsx", xlsx()),
+        (DocumentFormat::Presentation, "sample.pptx", pptx()),
+    ];
+    for (_, name, bytes) in &cases {
+        std::fs::write(fixture.path().join(name), bytes).unwrap();
+    }
+    let mut db =
+        Database::open_synthetic_content_in_memory_limited(DatabaseOptions::default(), 32_768)
+            .unwrap();
+    let root = db
+        .register_root(fixture.path(), RootOptions::default())
+        .unwrap();
+    let scan = db.scan_root(root, &CancellationToken::default()).unwrap();
+    assert_eq!(db.file_count().unwrap(), 6, "scan={scan:?}");
+    let manager = JobManager::new(
+        ResourceBudget::default(),
+        ParserRegistry::with_document_parsers(),
+        Some(worker_path().to_path_buf()),
+    )
+    .unwrap();
+    for (format, name, _bytes) in cases {
+        let path = std::fs::canonicalize(fixture.path().join(name)).unwrap();
+        let file = db.get_file(&path).unwrap().unwrap();
+        let mut ticket = submit_synthetic_index(
+            &manager,
+            &mut db,
+            file.id,
+            root,
+            format,
+            Some(name.into()),
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            match ticket.try_publish(
+                &mut db,
+                ContentLimits::default(),
+                &CancellationToken::default(),
+            ) {
+                Ok(()) => break,
+                Err(SyntheticIndexError::Pending) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
+                result => panic!("{name}: {result:?}"),
+            }
+        }
+        drop(ticket);
+    }
+    let (hits, limited) = db
+        .search_synthetic_content(
+            "integration",
+            ContentLimits::default(),
+            &CancellationToken::default(),
+        )
+        .unwrap();
+    assert!(!limited);
+    let ids: std::collections::BTreeSet<_> = hits.iter().map(|h| h.file_id).collect();
+    assert_eq!(ids.len(), 6);
+    for hit in hits {
+        let decoded = decode_index_location(hit.location_kind, &hit.location_data).unwrap();
+        assert!(!format!("{:?}", decoded.location).is_empty());
+    }
+    assert_eq!(manager.retained_job_count(), 0);
+    let snapshot = manager.resource_snapshot().unwrap();
+    assert_eq!(
+        snapshot.current.get(ResourceCategory::RetainedResults),
+        ResourceBytes(0)
+    );
+    assert_eq!(
+        snapshot.current.get(ResourceCategory::IpcStaging),
+        ResourceBytes(0)
+    );
+    manager.shutdown();
+}
+
+fn index_text_fixture(
+    bytes: &[u8],
+) -> (tempfile::TempDir, recalldesk_database::Database, i64, i64) {
+    use recalldesk_database::{CancellationToken, Database, DatabaseOptions, RootOptions};
+    let dir = tempfile::Builder::new()
+        .prefix("m5c-text-")
+        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .unwrap();
+    let path = dir.path().join("fixture.txt");
+    std::fs::write(&path, bytes).unwrap();
+    let mut db =
+        Database::open_synthetic_content_in_memory_limited(DatabaseOptions::default(), 32_768)
+            .unwrap();
+    let root = db
+        .register_root(dir.path(), RootOptions::default())
+        .unwrap();
+    db.scan_root(root, &CancellationToken::default()).unwrap();
+    let file = db
+        .get_file(&std::fs::canonicalize(path).unwrap())
+        .unwrap()
+        .unwrap();
+    (dir, db, root, file.id)
+}
+fn index_wait(manager: &JobManager, id: JobId) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while manager
+        .status(id)
+        .and_then(|status| status.result)
+        .is_none()
+    {
+        assert!(Instant::now() < deadline, "index job did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn synthetic_index_rejects_stale_disabled_changed_and_failed_replacement() {
+    use recalldesk_database::{CancellationToken, ContentLimits, Error as DbError, RootOptions};
+    use recalldesk_extractor::{SyntheticIndexError, submit_synthetic_index};
+    let bytes = b"stable integration\n".to_vec();
+    let (dir, mut db, root, file) = index_text_fixture(&bytes);
+    let manager = JobManager::new(
+        ResourceBudget::default(),
+        ParserRegistry::with_document_parsers(),
+        Some(worker_path().to_path_buf()),
+    )
+    .unwrap();
+    let submit = |db: &mut recalldesk_database::Database| {
+        submit_synthetic_index(
+            &manager,
+            db,
+            file,
+            root,
+            DocumentFormat::PlainText,
+            Some("fixture.txt".into()),
+            &CancellationToken::default(),
+        )
+    };
+    let mut old = submit(&mut db).unwrap();
+    let mut newer = submit(&mut db).unwrap();
+    index_wait(&manager, newer.job_id());
+    newer
+        .try_publish(
+            &mut db,
+            ContentLimits::default(),
+            &CancellationToken::default(),
+        )
+        .unwrap();
+    drop(newer);
+    index_wait(&manager, old.job_id());
+    assert!(matches!(
+        old.try_publish(
+            &mut db,
+            ContentLimits::default(),
+            &CancellationToken::default()
+        ),
+        Err(SyntheticIndexError::Database(DbError::UnauthorizedRoot))
+    ));
+    drop(old);
+    assert_eq!(
+        db.search_synthetic_content(
+            "stable",
+            ContentLimits::default(),
+            &CancellationToken::default()
+        )
+        .unwrap()
+        .0
+        .len(),
+        1
+    );
+    assert!(matches!(
+        submit_synthetic_index(
+            &manager,
+            &mut db,
+            file,
+            root + 999,
+            DocumentFormat::PlainText,
+            None,
+            &CancellationToken::default()
+        ),
+        Err(SyntheticIndexError::Database(DbError::UnauthorizedRoot))
+    ));
+
+    let mut parser_failed = submit_synthetic_index(
+        &manager,
+        &mut db,
+        file,
+        root,
+        DocumentFormat::Pdf,
+        Some("fixture.pdf".into()),
+        &CancellationToken::default(),
+    )
+    .unwrap();
+    index_wait(&manager, parser_failed.job_id());
+    assert!(matches!(
+        parser_failed.try_publish(
+            &mut db,
+            ContentLimits::default(),
+            &CancellationToken::default()
+        ),
+        Err(SyntheticIndexError::NoContent(_))
+    ));
+    drop(parser_failed);
+    assert_eq!(
+        db.search_synthetic_content(
+            "stable",
+            ContentLimits::default(),
+            &CancellationToken::default()
+        )
+        .unwrap()
+        .0
+        .len(),
+        0
+    );
+
+    let mut cancelled = submit(&mut db).unwrap();
+    index_wait(&manager, cancelled.job_id());
+    let token = CancellationToken::default();
+    token.cancel();
+    assert!(matches!(
+        cancelled.try_publish(&mut db, ContentLimits::default(), &token),
+        Err(SyntheticIndexError::Database(DbError::Cancelled))
+    ));
+    drop(cancelled);
+    let mut limited = submit(&mut db).unwrap();
+    index_wait(&manager, limited.job_id());
+    assert!(matches!(
+        limited.try_publish(
+            &mut db,
+            ContentLimits {
+                max_segment_bytes: 1,
+                ..Default::default()
+            },
+            &CancellationToken::default()
+        ),
+        Err(SyntheticIndexError::Database(DbError::ResourceLimit(_)))
+    ));
+    drop(limited);
+    assert_eq!(
+        db.search_synthetic_content(
+            "stable",
+            ContentLimits::default(),
+            &CancellationToken::default()
+        )
+        .unwrap()
+        .0
+        .len(),
+        0
+    );
+
+    let mut disabled = submit(&mut db).unwrap();
+    index_wait(&manager, disabled.job_id());
+    db.update_root(
+        root,
+        RootOptions {
+            enabled: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        disabled.try_publish(
+            &mut db,
+            ContentLimits::default(),
+            &CancellationToken::default()
+        ),
+        Err(SyntheticIndexError::Database(DbError::UnauthorizedRoot))
+    ));
+    assert!(
+        db.search_synthetic_content(
+            "stable",
+            ContentLimits::default(),
+            &CancellationToken::default()
+        )
+        .unwrap()
+        .0
+        .is_empty()
+    );
+    drop(disabled);
+    db.update_root(root, RootOptions::default()).unwrap();
+
+    let mut changed = submit(&mut db).unwrap();
+    index_wait(&manager, changed.job_id());
+    std::fs::write(
+        dir.path().join("fixture.txt"),
+        b"changed integration payload\n",
+    )
+    .unwrap();
+    db.scan_root(root, &CancellationToken::default()).unwrap();
+    assert!(matches!(
+        changed.try_publish(
+            &mut db,
+            ContentLimits::default(),
+            &CancellationToken::default()
+        ),
+        Err(SyntheticIndexError::Database(DbError::UnauthorizedRoot))
+    ));
+    drop(changed);
+    std::fs::write(
+        dir.path().join("fixture.txt"),
+        b"another length changed payload\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        submit(&mut db),
+        Err(SyntheticIndexError::SourceMismatch)
+    ));
+    assert!(
+        db.search_synthetic_content(
+            "stable",
+            ContentLimits::default(),
+            &CancellationToken::default()
+        )
+        .unwrap()
+        .0
+        .is_empty()
+    );
+    assert_eq!(manager.retained_job_count(), 0);
+    let snapshot = manager.resource_snapshot().unwrap();
+    assert_eq!(
+        snapshot.current.get(ResourceCategory::RetainedResults),
+        ResourceBytes(0)
+    );
+    assert_eq!(
+        snapshot.current.get(ResourceCategory::IpcStaging),
+        ResourceBytes(0)
+    );
+    manager.shutdown();
+}
+
+#[test]
+fn dropped_synthetic_ticket_cancels_and_releases_result_slot() {
+    use recalldesk_database::CancellationToken;
+    use recalldesk_extractor::submit_synthetic_index;
+    let bytes = b"abandoned integration\n".to_vec();
+    let (_dir, mut db, root, file) = index_text_fixture(&bytes);
+    let manager = JobManager::new(
+        ResourceBudget::default(),
+        ParserRegistry::with_document_parsers(),
+        Some(worker_path().to_path_buf()),
+    )
+    .unwrap();
+    let ticket = submit_synthetic_index(
+        &manager,
+        &mut db,
+        file,
+        root,
+        DocumentFormat::PlainText,
+        None,
+        &CancellationToken::default(),
+    )
+    .unwrap();
+    drop(ticket);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while manager.retained_job_count() != 0 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        db.search_synthetic_content(
+            "integration",
+            Default::default(),
+            &CancellationToken::default()
+        )
+        .unwrap()
+        .0
+        .is_empty()
+    );
+    let resources = manager.resource_snapshot().unwrap();
+    assert_eq!(resources.current_total, ResourceBytes(0));
+    assert_eq!(
+        resources.current.get(ResourceCategory::RetainedResults),
+        ResourceBytes(0)
+    );
+    manager.shutdown();
+}
+
+#[test]
+fn synthetic_partial_result_keeps_status_and_coordinate() {
+    use recalldesk_database::{CancellationToken, ContentLimits, ContentState};
+    use recalldesk_extractor::{
+        SourceLocation, SyntheticIndexError, decode_index_location, submit_synthetic_index,
+    };
+    let bytes = b"firstmarker\nsecondmarker\n".to_vec();
+    let (_dir, mut db, root, file) = index_text_fixture(&bytes);
+    let mut budget = ResourceBudget::default();
+    budget.limits.max_segments = 1;
+    let manager = JobManager::new(
+        budget,
+        ParserRegistry::with_document_parsers(),
+        Some(worker_path().to_path_buf()),
+    )
+    .unwrap();
+    let mut ticket = submit_synthetic_index(
+        &manager,
+        &mut db,
+        file,
+        root,
+        DocumentFormat::PlainText,
+        Some("fixture.txt".into()),
+        &CancellationToken::default(),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match ticket.try_publish(
+            &mut db,
+            ContentLimits::default(),
+            &CancellationToken::default(),
+        ) {
+            Ok(()) => break,
+            Err(SyntheticIndexError::Pending) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            result => panic!("partial publication: {result:?}"),
+        }
+    }
+    let hits = db
+        .search_synthetic_content(
+            "firstmarker",
+            ContentLimits::default(),
+            &CancellationToken::default(),
+        )
+        .unwrap()
+        .0;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].state, ContentState::Partial);
+    let location = decode_index_location(hits[0].location_kind, &hits[0].location_data)
+        .unwrap()
+        .location;
+    assert!(matches!(
+        location,
+        SourceLocation::Line { number: 1, .. } | SourceLocation::LineRange { start: 1, .. }
+    ));
+    drop(ticket);
+    manager.shutdown();
+}
+
 fn run(
     request: &ExtractionRequest,
     budget: &ResourceBudget,

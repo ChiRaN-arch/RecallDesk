@@ -117,6 +117,7 @@ pub struct Database {
     pub(crate) conn: Connection,
     _lock: Option<File>,
     options: DatabaseOptions,
+    pub(crate) synthetic_content: bool,
 }
 
 const APPLICATION_ID: i64 = 0x52444332; // RDC2, independent of schema version.
@@ -198,6 +199,16 @@ impl Database {
         db.conn.pragma_update(None, "max_page_count", pages)?;
         Ok(db)
     }
+    /// Isolated synthetic fixture mode for full-text engineering tests.
+    /// The desktop prototype uses `open_in_memory_limited` and cannot publish content.
+    pub fn open_synthetic_content_in_memory_limited(
+        options: DatabaseOptions,
+        pages: u32,
+    ) -> Result<Self> {
+        let mut db = Self::open_in_memory_limited(options, pages)?;
+        db.synthetic_content = true;
+        Ok(db)
+    }
     fn initialize(
         mut conn: Connection,
         lock: Option<File>,
@@ -207,7 +218,7 @@ impl Database {
         conn.busy_timeout(options.busy_timeout)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if !(0..=2).contains(&version) {
+        if !(0..=4).contains(&version) {
             return Err(Error::UnsupportedSchema(version));
         }
         let application_id: i64 =
@@ -247,6 +258,18 @@ impl Database {
             {
                 return Err(Error::InvalidInput("search migration record is missing"));
             }
+            if version >= 3 {
+                for required in 2..=version {
+                    let present: bool = conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=?1)",
+                        [required],
+                        |row| row.get(0),
+                    )?;
+                    if !present {
+                        return Err(Error::InvalidInput("content migration record is missing"));
+                    }
+                }
+            }
         }
         if persistent {
             let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
@@ -270,10 +293,13 @@ impl Database {
                 tx.pragma_update(None, "application_id", APPLICATION_ID)?;
                 tx.commit()?;
             }
-            1 | 2 => {}
+            1..=4 => {}
             v => return Err(Error::UnsupportedSchema(v)),
         }
         crate::migrations::migrate_search(&mut conn)?;
+        crate::migrations::migrate_content(&mut conn)?;
+        crate::migrations::migrate_content_claims(&mut conn)?;
+        crate::content::check_integrity(&conn)?;
         crate::query::register_functions(&conn)?;
         // The lock ensures another instance using this API cannot own a live session.
         conn.execute(
@@ -284,6 +310,7 @@ impl Database {
             conn,
             _lock: lock,
             options,
+            synthetic_content: false,
         })
     }
     /// Registers an existing explicit directory; no scan is started.
@@ -704,6 +731,7 @@ impl Database {
     }
 
     fn write_batch(&mut self, root_id: i64, session_id: i64, batch: &[FileMetadata]) -> Result<()> {
+        let synthetic_content = self.synthetic_content;
         let tx = self.conn.transaction()?;
         let previous: Option<i64> = tx.query_row(
             "SELECT s.files_written FROM sessions s JOIN roots r ON r.id=s.root_id WHERE s.id=?1 AND s.root_id=?2 AND s.state='running' AND r.enabled=1",
@@ -721,6 +749,56 @@ impl Database {
                 let (cs, cn) = timestamp(f.created)?;
                 let (ms, mn) = timestamp(f.modified)?;
                 let (as_, an) = timestamp(f.accessed)?;
+                let size = to_i64(f.size)?;
+                let existing: Option<(i64, i64, Option<i64>, Option<i64>)> = if synthetic_content {
+                    tx.query_row(
+                        "SELECT id,size,modified_s,modified_ns FROM files WHERE path=?1",
+                        [&path],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    )
+                    .optional()?
+                } else {
+                    None
+                };
+                if let Some((file_id, old_size, old_modified_s, old_modified_ns)) = existing {
+                    let observation_changed =
+                        (old_size, old_modified_s, old_modified_ns) != (size, ms, mn);
+                    let stale_session: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM content_sources WHERE file_id=?1 AND root_id=?2 AND session_id<>?3)",
+                        params![file_id, root_id, session_id],
+                        |row| row.get(0),
+                    )?;
+                    if observation_changed || stale_session {
+                        let deleted = if observation_changed {
+                            tx.execute("DELETE FROM content_sources WHERE file_id=?1", [file_id])
+                        } else {
+                            tx.execute(
+                                "DELETE FROM content_sources WHERE file_id=?1 AND root_id=?2",
+                                params![file_id, root_id],
+                            )
+                        }
+                        .map_err(crate::content::content_sql)?;
+                        if deleted > 0 || observation_changed {
+                            let generation: Option<i64> = tx
+                                .query_row(
+                                    "SELECT generation FROM content_claims WHERE file_id=?1",
+                                    [file_id],
+                                    |row| row.get(0),
+                                )
+                                .optional()?;
+                            if let Some(generation) = generation {
+                                let next = generation.checked_add(1).ok_or(Error::NumericRange)?;
+                                if tx.execute(
+                                    "UPDATE content_claims SET generation=?1 WHERE file_id=?2 AND generation=?3",
+                                    params![next, file_id, generation],
+                                )? != 1
+                                {
+                                    return Err(Error::InvalidTransition);
+                                }
+                            }
+                        }
+                    }
+                }
                 let display_filename = f.file_name.to_string_lossy();
                 let changed = insert.execute(params![
                     &path,
@@ -732,7 +810,7 @@ impl Database {
                         .as_ref()
                         .map(|s| encode_native_path(Path::new(s))),
                     f.parent.as_ref().map(|p| encode_native_path(p)),
-                    to_i64(f.size)?,
+                    size,
                     cs,
                     cn,
                     ms,
@@ -807,7 +885,7 @@ pub(crate) fn now_ms() -> Result<i64> {
         .as_millis();
     i64::try_from(ms).map_err(|_| Error::NumericRange)
 }
-fn timestamp(t: Option<SystemTime>) -> Result<(Option<i64>, Option<i64>)> {
+pub(crate) fn timestamp(t: Option<SystemTime>) -> Result<(Option<i64>, Option<i64>)> {
     let Some(t) = t else {
         return Ok((None, None));
     };

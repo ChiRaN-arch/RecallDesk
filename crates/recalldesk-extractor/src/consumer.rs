@@ -19,6 +19,19 @@ pub enum ValidatedContentError {
 }
 
 impl<'a> ValidatedContent<'a> {
+    pub(crate) fn from_managed(
+        result: &'a ExtractionResult,
+    ) -> Result<Self, ValidatedContentError> {
+        if !matches!(
+            result.state,
+            ExtractionState::Completed | ExtractionState::Partial
+        ) {
+            return Err(ValidatedContentError::NoContent(result.state));
+        }
+        // JobManager validated this exact immutable result against its original
+        // request and budget before constructing the private ManagedResult.
+        Ok(Self { result })
+    }
     /// Revalidate against the original request and its resource budget before borrowing.
     /// This allocates during parent validation and bounded result serialization;
     /// subsequent resolution borrows without allocating or revalidating.

@@ -56,7 +56,7 @@ fn actual_m2_migrates_without_losing_metadata_or_membership() {
     assert_eq!(
         conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        2
+        4
     );
     let indexes:i64=conn.query_row("SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('files_search_filename','files_display_filename')",[],|r|r.get(0)).unwrap();
     assert_eq!(indexes, 2);
