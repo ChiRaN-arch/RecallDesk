@@ -1,5 +1,9 @@
 # Extraction engine architecture
 
+M4.E.3.F tightens XLSX parent validation: StoredString is permitted only as a
+formula CachedResult, never as an ordinary Value. See [XLSX extraction](XLSX_EXTRACTION.md)
+for reproduction evidence, acceptance checks and remaining security limitations.
+
 M4.B provides an independent, in-memory extraction architecture. M4.C adds synthetic-only text parsers within that architecture; no personal extraction is enabled.
 
 ## Crate boundaries
@@ -35,7 +39,7 @@ Each frame is 8-byte little-endian header:
 1. Payload length in bytes.
 2. Protocol version.
 
-The JSON envelope contains only the protocol version and exactly one request or result. The current protocol is version 3 and rejects malformed JSON, invalid versions, wrong message combinations and oversized payloads.
+The JSON envelope contains only the protocol version and exactly one request or result. The current protocol is version 4 and rejects malformed JSON, invalid versions, wrong message combinations and oversized payloads.
 
 The parent owns:
 
@@ -114,14 +118,34 @@ High-severity findings resolved: blocked write before deadline supervision, unbo
 
 Publication charges fixed metadata/location representation sizes, canonical identity bytes, association elements and nested table ancestor tuples cumulatively against a separate allowance equal to the decoded-text limit. Existing Work and output limits remain active. See DOCX_EXTRACTION.md for the accounting formula and supported subset.
 
-Protocol version 3 now carries optional `parser_identity` (`docx-core/1` for DOCX). Frame and envelope versions must both match; older versions fail explicitly. The registry marker fails closed without a configured contained worker, while worker dispatch calls the existing bounded DOCX pipeline. Native DOCX probes are debug-only regression tools. No personal extraction is enabled.
+Protocol version 4 carries optional `parser_identity` (`docx-core/1` for DOCX and `xlsx-core/1` for XLSX). Frame and envelope versions must both match; older versions fail explicitly. Registry markers fail closed without a configured contained worker, while worker dispatch calls the existing bounded DOCX and XLSX pipelines. Native format probes are debug-only regression tools. No personal extraction is enabled.
 
 The independent parent validator checks DOCX parser identity, terminal states, recomputed text/count statistics, unique contiguous IDs, canonical package identities, direct association slot uniqueness, part references, body/part ordering, local ordinals, heading levels, table positions, stable nested ancestors and aggregate metadata/location allowances. Empty referenced parts are permitted. Other formats reject DOCX metadata. Failed DOCX extraction returns no staged text or parts. See DOCX_EXTRACTION.md for exact rules and the semantic properties that require original-package reparsing.
 
-All existing Windows Job Object protections, bounded IPC frames, memory caps, admission/queue limits, deadlines, cancellation and cleanup remain active. Existing numeric startup arguments transmit all applicable DOCX/Office resource limits; shared database resource-budget contracts are unchanged. The earlier M4.E.1 validation-only Office fixture remains isolated and does not implement XLSX/PPTX extraction.
+All existing Windows Job Object protections, bounded IPC frames, memory caps, admission/queue limits, deadlines, cancellation and cleanup remain active. Existing numeric startup arguments transmit all applicable DOCX/Office resource limits; shared database resource-budget contracts are unchanged. The earlier M4.E.1 validation-only Office fixture remains isolated from extraction and still does not implement PPTX extraction.
 
 ## M4.E.2 final engineering acceptance (2026-12-05)
 
 Task 6 fixed two reproduced medium-severity parent-validation defects: the supervisor-failure exception now rejects forged parser identities and text/PDF metadata, and the DOCX parent validator independently sums observed per-part table row/cell lower bounds against worker structural caps. Three additional synthetic regressions bring extractor acceptance to 155 passing, zero failed and one existing ignored helper. No parser feature, shared database contract or dependency changed. The release-only absence of the native DOCX probe was verified by an expected compile failure followed by a successful release library check.
 
 Separate decoded-work, retained-type metadata, published part metadata, output and IPC allowances are additive; they are not a global application RSS bound. Worker commit caps do not cover parent deserialization/validation, frame overlap, retained results, container overhead or concurrent queues. M4.G must measure and budget aggregate parent/worker memory and retention; no scheduler redesign is included here. M4.H must close packaging/trust, DLL loading, filesystem/network isolation, privacy/dumps, dependency review and personal-source authorization/lifecycle gates before production activation. See DOCX_EXTRACTION.md for accounting details, validation limits and acceptance evidence. Scoped engineering acceptance does not authorize personal extraction or production release.
+
+## Prepared XLSX source contracts (M4.E.3.D)
+
+`ExtractionResult.worksheets` shares `WorksheetMetadata` once per visible worksheet: logical WorksheetId, name, original workbook ordinal and canonical package identity. `SourceLocation::SpreadsheetCell` references the worksheet ID with row, column, SpreadsheetValueKind and SpreadsheetContentRole. Ordinary values use Value role; formulas and available caches become separate FormulaText and CachedResult segments at the same coordinate, in that order. Hidden sheets expose no metadata/content, while visible empty worksheets retain metadata. These are logical locations, not rendered Excel coordinates or verified calculation results.
+
+Private publication moves validated staged strings into results, recomputes byte/count statistics, enforces actual segment expansion and cumulatively charges worksheet metadata/name/identity bytes and each SourceLocation representation against a separate decoded-text-sized allowance. Existing Work and staging limits remain intact. Cancellation/deadline or late failure returns no partial text or worksheet metadata. See XLSX_EXTRACTION.md for exact limits, visibility policy and remaining aggregate-memory exposure.
+
+Non-XLSX constructors initialize empty worksheet metadata, omitted on serialization and defaulted when absent. At E.3.D, XLSX source-location contracts remained inactive; M4.E.3.E below supersedes that status with explicit protocol v4 semantics and independent parent validation.
+
+## M4.E.3.E contained XLSX worker integration
+
+The registry admits `xlsx-core/1` only for `DocumentFormat::Spreadsheet`, using an admission marker that returns `WorkerExited` if called directly. Actual parsing runs only in the existing supervised worker; there is no in-process fallback. The contained worker reuses the established Office package, XML and XLSX extraction pipeline. Format selection is based on the request's spreadsheet hint and validated package contents, not the filename extension.
+
+Protocol v4 is required consistently in frame headers and JSON envelopes. Protocol v3 and other incompatible versions fail closed. Existing TXT, PDF and DOCX paths continue to use the same frame limits, bounded serialization, supervised pipe reads/writes, Windows Job Object assignment-before-input, resource caps, cancellation/deadlines, termination and reaping. All XLSX-relevant configured limits are sent as numeric worker arguments; no content is logged.
+
+The parent treats responses as untrusted. It verifies job/parser identity, terminal states and failure consistency, forbids DOCX or unrelated-format metadata, and independently checks worksheet IDs, original ordinal order, names, unique canonical package identities, cell references, bounds, deterministic cell ordering, unique roles, formula-before-cache ordering and stored Boolean/numeric/error/date syntax. It recomputes output bytes, segment counts and the decoded-text-sized worksheet/location representation allowance, and enforces the published-count lower bounds implied by observed IDs, ordinals and cell locations. It does not interpret emitted segments as proof of the total rows, cells, hidden sheets or other source elements.
+
+Synthetic subprocess regressions exercise successful multi-sheet extraction (including formulas, caches, typed locations, hidden-sheet omission and visible empty-sheet metadata), custom limits, deadlines/cancellation, malformed and late-failing packages, incompatible IPC and direct-registry rejection. Forged metadata, identities, locations, roles, statistics, resource totals, cross-format fields and supervisor failures are rejected by parent-validation regressions. Existing TXT/PDF/DOCX and worker-lifecycle tests remain required.
+
+Structural response checks cannot independently prove extraction fidelity, source visibility or hidden-content filtering without inspecting the original document. Parser identity is a protocol declaration, not cryptographic attestation. Job Objects enforce process/resource lifecycle limits, not filesystem/network isolation. Personal extraction, automatic indexing, frontend extraction APIs and persistence remain disabled; M4.G/M4.H memory-admission, packaging/trust, sandboxing, privacy and authorization gates remain open.

@@ -1,6 +1,7 @@
 //! Shared synthetic-only Office foundation. No format parser is registered.
 pub(crate) mod docx;
 mod package;
+pub(crate) mod xlsx;
 mod xml;
 
 use crate::{
@@ -576,6 +577,7 @@ pub(crate) fn probe(
         pdf_metadata: None,
         document_parts: vec![],
         parser_identity: None,
+        worksheets: vec![],
     }
 }
 
