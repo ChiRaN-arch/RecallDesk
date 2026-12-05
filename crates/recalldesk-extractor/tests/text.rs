@@ -61,6 +61,108 @@ fn extract(
 }
 
 #[test]
+fn validated_consumer_borrows_content_and_rejects_invalid_results() {
+    use recalldesk_extractor::{ExtractionFailure, ValidatedContent, ValidatedContentError};
+    let budget = ResourceBudget::default();
+    let req = request(DocumentFormat::PlainText, "a.txt", b"one\ntwo");
+    let mut result = extract(DocumentFormat::PlainText, "a.txt", b"one\ntwo");
+    let view = ValidatedContent::validate(&req, &result, &budget).unwrap();
+    let segments: Vec<_> = view.segments().collect();
+    assert_eq!(
+        segments.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
+        ["one", "two"]
+    );
+    assert!(std::ptr::eq(segments[0], &result.segments[0]));
+    assert!(std::ptr::eq(view.result(), &result));
+    for (index, resolved) in view.resolved_segments().enumerate() {
+        let resolved = resolved.unwrap();
+        assert_eq!(resolved.text(), result.segments[index].text);
+        assert!(std::ptr::eq(
+            resolved.location(),
+            &result.segments[index].location
+        ));
+    }
+    result.statistics.segment_count += 1;
+    assert!(matches!(
+        ValidatedContent::validate(&req, &result, &budget),
+        Err(ValidatedContentError::Invalid(_))
+    ));
+
+    let empty_req = request(DocumentFormat::PlainText, "a.txt", b"");
+    let empty = extract(DocumentFormat::PlainText, "a.txt", b"");
+    assert_eq!(
+        ValidatedContent::validate(&empty_req, &empty, &budget)
+            .unwrap()
+            .segments()
+            .count(),
+        0
+    );
+
+    let mut partial_budget = budget.clone();
+    partial_budget.limits.max_segments = 1;
+    let partial = ParserRegistry::with_text_parsers().extract(
+        &req,
+        &partial_budget,
+        &Cancellation::default(),
+    );
+    assert_eq!(partial.state, ExtractionState::Partial);
+    assert_eq!(
+        ValidatedContent::validate(&req, &partial, &partial_budget)
+            .unwrap()
+            .resolved_segments()
+            .count(),
+        1
+    );
+    assert_eq!(
+        ValidatedContent::validate(&req, &partial, &partial_budget)
+            .unwrap()
+            .segments()
+            .count(),
+        1
+    );
+
+    for (state, failure) in [
+        (ExtractionState::Cancelled, ExtractionFailure::Cancelled),
+        (
+            ExtractionState::ParserFailed,
+            ExtractionFailure::ParserFailed("synthetic".into()),
+        ),
+    ] {
+        let mut failed = empty.clone();
+        failed.state = state;
+        failed.failure = Some(failure);
+        assert!(
+            matches!(ValidatedContent::validate(&empty_req, &failed, &budget), Err(ValidatedContentError::NoContent(s)) if s == state)
+        );
+    }
+}
+
+#[test]
+fn consumer_rejects_invalid_budget_and_oversized_input() {
+    use recalldesk_extractor::{ExtractionFailure, ValidatedContent, ValidatedContentError};
+    let req = request(DocumentFormat::PlainText, "budget.txt", &vec![b'x'; 1025]);
+    let result = extract(DocumentFormat::PlainText, "budget.txt", &req.bytes);
+    let mut invalid = ResourceBudget::default();
+    invalid.limits.max_concurrent_jobs = 0;
+    let mut limited = ResourceBudget::default();
+    limited.limits.max_input_bytes = 1024;
+    assert!(invalid.validate().is_err());
+    assert!(limited.validate().is_ok());
+    let rejected: Vec<_> = [&invalid, &limited]
+        .into_iter()
+        .map(|budget| {
+            matches!(
+                ValidatedContent::validate(&req, &result, budget),
+                Err(ValidatedContentError::Invalid(
+                    ExtractionFailure::ResourceLimitExceeded
+                ))
+            )
+        })
+        .collect();
+    assert_eq!(rejected, [true, true]);
+}
+
+#[test]
 fn utf8_ascii_bom_and_empty_documents() {
     let ascii = extract(DocumentFormat::PlainText, "a.txt", b"hello\nworld");
     assert_eq!(ascii.state, ExtractionState::Completed);

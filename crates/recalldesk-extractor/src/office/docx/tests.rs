@@ -76,7 +76,27 @@ fn public_header_footer_headings_and_nested_tables_keep_local_locations() {
         &Cancellation::default(),
     );
     assert_eq!(result.state, ExtractionState::Completed);
+    let content =
+        crate::ValidatedContent::validate(&request(&entries), &result, &ResourceBudget::default())
+            .unwrap();
     for (offset, id) in [(1, DocumentPartId(1)), (4, DocumentPartId(2))] {
+        for index in offset..offset + 3 {
+            let resolved = content.resolve(index).unwrap();
+            assert!(std::ptr::eq(
+                resolved.location(),
+                &result.segments[index].location
+            ));
+            match resolved.metadata() {
+                crate::ResolvedMetadata::DocumentPart(part) => {
+                    assert_eq!(part.id, id);
+                    assert!(std::ptr::eq(
+                        part,
+                        &result.document_parts[id.0 as usize - 1]
+                    ));
+                }
+                _ => panic!("expected header/footer metadata"),
+            }
+        }
         assert_eq!(
             result.segments[offset].location,
             SourceLocation::DocumentPart {
