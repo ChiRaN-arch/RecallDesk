@@ -569,7 +569,7 @@ fn worker_limits_are_propagated_instead_of_using_worker_defaults() {
 }
 
 #[test]
-fn adaptive_recovery_dispatches_an_actual_contained_worker() {
+fn adaptive_pressure_stress_dispatches_two_contained_workers() {
     use recalldesk_extractor::{resources::AggregateResourceLimits, scheduling::*};
     use std::sync::{
         Arc, Mutex,
@@ -596,8 +596,14 @@ fn adaptive_recovery_dispatches_an_actual_contained_worker() {
         battery_saver: Observation::Known(false),
     }));
     let clock = Arc::new(Clock(AtomicU64::new(0)));
+    let mut budget = ResourceBudget::default();
+    budget.limits.max_concurrent_jobs = 2;
+    budget.limits.max_queued_jobs = 2;
+    budget.limits.max_ipc_request_bytes = 1024 * 1024;
+    budget.limits.max_ipc_response_bytes = 1024 * 1024;
+    budget.limits.parsing_duration = Duration::from_secs(15);
     let manager = JobManager::with_scheduling(
-        ResourceBudget::default(),
+        budget.clone(),
         ParserRegistry::new(),
         Some(worker_executable()),
         AggregateResourceLimits::default(),
@@ -609,18 +615,111 @@ fn adaptive_recovery_dispatches_an_actual_contained_worker() {
         clock.clone(),
     )
     .unwrap();
-    let id = manager.submit(request(b"synthetic recovery")).unwrap();
-    assert_eq!(manager.status(id).unwrap().state, ExtractionState::Queued);
+    let queued = manager
+        .submit(request(b"timeout under simulated pressure"))
+        .unwrap();
+    assert_eq!(
+        manager.status(queued).unwrap().state,
+        ExtractionState::Queued
+    );
     observations.lock().unwrap().available_memory = Observation::Known(8 * 1024 * 1024 * 1024);
     clock.0.store(1, Ordering::SeqCst);
     assert_eq!(manager.scheduling_snapshot().unwrap().target, 0);
     clock.0.store(11, Ordering::SeqCst);
     assert_eq!(manager.scheduling_snapshot().unwrap().target, 1);
-    let status = wait(&manager, id);
-    assert_eq!(status.state, ExtractionState::Completed);
-    drop(status);
-    let result = manager.take_result(id).unwrap();
-    assert_eq!(result.statistics.input_bytes, 18);
-    drop(result);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while manager.scheduling_snapshot().unwrap().active_workers < 1 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    clock.0.store(21, Ordering::SeqCst);
+    assert_eq!(manager.scheduling_snapshot().unwrap().target, 2);
+    let second = manager
+        .submit(request(b"timeout under simulated pressure"))
+        .unwrap();
+    let ids = [queued, second];
+    let concurrency_deadline = Instant::now() + Duration::from_secs(5);
+    while manager.scheduling_snapshot().unwrap().active_workers < 2 {
+        assert!(Instant::now() < concurrency_deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let snapshot = manager.resource_snapshot().unwrap();
+    assert_eq!(
+        snapshot
+            .high_water
+            .get(recalldesk_extractor::resources::ResourceCategory::WorkerMemory)
+            .0,
+        2 * budget.limits.max_worker_memory_bytes
+    );
+    eprintln!(
+        "G6 adaptive: active_peak=2 worker_memory_reserved_bytes={} recovered_queued_jobs=1",
+        snapshot
+            .high_water
+            .get(recalldesk_extractor::resources::ResourceCategory::WorkerMemory)
+            .0
+    );
+    for id in ids {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let status = loop {
+            if let Some(status) = manager.status(id)
+                && status.result.is_some()
+            {
+                break status;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(status.state, ExtractionState::Completed);
+        drop(status);
+        drop(manager.take_result(id).unwrap());
+    }
     assert_eq!(manager.resource_snapshot().unwrap().current_total.0, 0);
+    manager.shutdown();
+}
+
+#[test]
+fn repeated_isolated_crash_timeout_and_cancel_release_reservations() {
+    let executable = worker_executable();
+    let manager = JobManager::new(
+        ResourceBudget::default(),
+        ParserRegistry::new(),
+        Some(executable),
+    )
+    .unwrap();
+    for _ in 0..3 {
+        let id = manager.submit(request(b"crash")).unwrap();
+        let status = wait(&manager, id);
+        assert_eq!(status.state, ExtractionState::ParserFailed);
+        drop(status);
+        drop(manager.take_result(id).unwrap());
+        assert_eq!(manager.resource_snapshot().unwrap().current_total.0, 0);
+    }
+    for _ in 0..3 {
+        let id = manager.submit(request(b"timeout")).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(manager.cancel(id));
+        let status = wait(&manager, id);
+        assert_eq!(status.state, ExtractionState::Cancelled);
+        drop(status);
+        drop(manager.take_result(id).unwrap());
+        assert_eq!(manager.resource_snapshot().unwrap().current_total.0, 0);
+    }
+    manager.shutdown();
+
+    let mut budget = ResourceBudget::default();
+    budget.limits.parsing_duration = Duration::from_millis(100);
+    let timeout_manager =
+        JobManager::new(budget, ParserRegistry::new(), Some(worker_executable())).unwrap();
+    for _ in 0..3 {
+        let id = timeout_manager.submit(request(b"timeout")).unwrap();
+        let status = wait(&timeout_manager, id);
+        assert_eq!(status.state, ExtractionState::TimedOut);
+        drop(status);
+        drop(timeout_manager.take_result(id).unwrap());
+        assert_eq!(
+            timeout_manager.resource_snapshot().unwrap().current_total.0,
+            0
+        );
+    }
+    timeout_manager.shutdown();
 }

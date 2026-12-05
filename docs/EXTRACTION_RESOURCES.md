@@ -100,8 +100,9 @@ count, mode, typed restriction and bounded observation availability. Aggregate
 restriction and shutdown can override the policy reason. A snapshot may briefly
 lag a subsequent admission or sample. No job IDs, filenames, paths or extracted
 content are present. System physical/CPU observations, conservative managed
-reservation amounts and measured process RSS are distinct; the latter is not
-collected. No hard RAM ceiling is claimed.
+reservation amounts and process-memory observations are distinct. G.3 did not
+collect process memory; G.6 adds a bounded Windows worker sample below. No hard
+RAM ceiling is claimed.
 
 Seventeen new regressions cover fixed compatibility, healthy ramp/max enforcement,
 low/critical memory and CPU, pause/recovery, unavailable/failed/invalid signals,
@@ -578,3 +579,106 @@ passed. Windows feature unification caused a broader Tauri rebuild, with no
 resource exceptions or system/global configuration changes. No intentionally
 high-memory/CPU workload, unrelated process termination, frontend/persistence
 activation, commit, push, merge or publication occurred. Stopped after M4.G.3.
+
+## M4.G.6 resource and concurrency stress (2026-12-05)
+
+The stress fixtures are synthetic and bounded. Six DOCX/XLSX/PPTX jobs each
+contain approximately 40 KiB of XML text, below the existing 64 KiB XML-token
+limit. They use two concurrent slots, four queue slots and 2 MiB/4 MiB IPC
+request/response limits. A separate saturation phase caps worker reservations
+to one worker and the queue to two. Another test submits three crash, three
+cancel and three deadline-expired jobs, checking that every retained result is
+dropped and the ledger returns to zero. The mixed-job phase retains all six
+results together, verifies the retained-results reservation remains charged,
+then drops the handles and verifies complete release.
+
+Adaptive recovery uses injected memory observations and a manual clock: one job
+is queued while memory is critically low, starts after the healthy recovery
+interval, and a second job submitted after the target reaches two exercises the
+second contained slot. Only one job is pre-queued, so this does not measure
+parallel draining of a multi-job backlog. This does not synthesize pressure on
+the host. The Windows-only lifecycle test holds three synthetic workers open
+for 2.5 seconds, then performs eight additional create/request/reap cycles.
+
+One recorded Windows x64 run:
+
+| Measurement                                   |                                    Observation |
+| --------------------------------------------- | ---------------------------------------------: |
+| Mixed jobs completed                          |                             6 (two per format) |
+| Peak active / queued jobs                     |                                          2 / 4 |
+| Aggregate reservation high-water              |                              594,478,070 bytes |
+| Worker-memory reservation high-water          |                    536,870,912 bytes (512 MiB) |
+| Mixed-job elapsed / throughput                |                         1,975 ms / 3.04 jobs/s |
+| Mixed-job latency p50 / p95                   |                            1,833 ms / 1,945 ms |
+| Worker lifecycle                              | 11 profiles/workers created; 8 repeated cycles |
+| Lifecycle throughput / latency p50 / p95      |                 10.87 cycles/s / 86 ms / 96 ms |
+| Sampled peak worker count                     |                                              3 |
+| Sampled aggregate working set / private bytes |                   13,619,200 / 2,428,928 bytes |
+
+Reservation high-water values are conservative ledger estimates; the worker
+memory category is not measured allocation or an OS-enforced RAM limit. Process
+memory values are separate instantaneous `Get-Process` working-set and
+`PrivateMemorySize64` samples of named worker processes, summed at each 25 ms
+poll. They cover the held-worker lifecycle phase only, are not a guaranteed
+peak, and do not measure parent or whole-application memory.
+
+Reproduce the Rust measurements with:
+
+```powershell
+$env:CARGO_INCREMENTAL = '0'
+cargo test -p recalldesk-extractor --test office_integration g6_isolated_mixed_format_stress_measures_reservations_and_backpressure --locked -j 1 -- --nocapture
+cargo test -p recalldesk-extractor --test office_integration g6_worker_creation_cleanup_stress_holds_workers_for_memory_sampling --locked -j 1 -- --nocapture
+cargo test -p recalldesk-extractor --test extractor adaptive_pressure_stress_dispatches_two_contained_workers --locked -j 1 -- --nocapture
+cargo test -p recalldesk-extractor --test extractor repeated_isolated_crash_timeout_and_cancel_release_reservations --locked -j 1 -- --nocapture
+```
+
+For the memory observation, start this PowerShell sampler in one terminal and
+run the lifecycle command above in another. It samples only the synthetic worker
+executable; the test prints its held PIDs and leaves them alive for 2.5 seconds.
+
+```powershell
+$peakWorkers = 0
+$peakWorking = [int64]0
+$peakPrivate = [int64]0
+$until = (Get-Date).AddSeconds(90)
+while ((Get-Date) -lt $until) {
+    $workers = @(Get-Process -Name 'recalldesk-extractor-worker' -ErrorAction SilentlyContinue)
+    if ($workers.Count -gt 0) {
+        $peakWorkers = [Math]::Max($peakWorkers, $workers.Count)
+        $peakWorking = [Math]::Max($peakWorking, [int64](($workers | Measure-Object WorkingSet64 -Sum).Sum))
+        $peakPrivate = [Math]::Max($peakPrivate, [int64](($workers | Measure-Object PrivateMemorySize64 -Sum).Sum))
+    }
+    Start-Sleep -Milliseconds 25
+}
+"peak_workers=$peakWorkers aggregate_working_set_bytes=$peakWorking aggregate_private_bytes=$peakPrivate"
+```
+
+The observed performance is a single local run, not a benchmark guarantee.
+Memory samples and timings vary by host and build state. No production
+extraction or persistence was activated, no dependency or production deadline
+changed, and no user-selected files or roots were accessed.
+
+Verification used normal Rust test-thread parallelism. Process-local low-memory
+settings were applied to Cargo commands: `CARGO_INCREMENTAL=0`,
+`CARGO_PROFILE_TEST_DEBUG=0`, `CARGO_PROFILE_DEV_DEBUG=0`, and
+`CARGO_PROFILE_{TEST,DEV}_CODEGEN_UNITS=1`; no repository or global build
+configuration was changed.
+
+| Validation                                                                                 | Result                          |
+| ------------------------------------------------------------------------------------------ | ------------------------------- |
+| `cargo test -p recalldesk-extractor --locked -j 1`                                         | 349 passed, 0 failed, 1 ignored |
+| `cargo test --workspace --exclude recalldesk --locked -j 1`                                | 451 passed, 0 failed, 6 ignored |
+| `cargo build -p recalldesk-extractor --locked -j 1`                                        | Passed                          |
+| `cargo build --workspace --exclude recalldesk --locked -j 1`                               | Passed                          |
+| `cargo clippy --workspace --exclude recalldesk --all-targets --locked -j 1 -- -D warnings` | Passed                          |
+| `cargo fmt --all -- --check`                                                               | Passed                          |
+| `npm run format`                                                                           | Passed                          |
+| `git diff --check`                                                                         | Passed                          |
+
+Full `cargo test --workspace`, `cargo build --workspace` and strict
+`cargo clippy --workspace --all-targets` were attempted with the same
+process-local low-memory settings but stopped before reaching project tests or
+linting: rustc could not allocate memory while compiling the desktop
+`windows`/`windows-sys` dependencies. No global memory, paging-file or policy
+settings were changed. The non-desktop workspace members and extractor package
+completed their tests, builds and strict Clippy checks.
