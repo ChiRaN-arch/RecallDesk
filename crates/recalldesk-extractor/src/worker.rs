@@ -29,6 +29,84 @@ fn kill_failed_spawn(child: &mut Child) -> bool {
     child.try_wait().ok().flatten().is_some()
 }
 
+/// Owns every operating-system resource belonging to one worker process.
+///
+/// The current backend is deliberately the safe `std::process::Child` backend.
+/// Keeping process, IPC endpoints, and (on Windows) the Job Object together
+/// gives the future native `CreateProcessW` backend one ownership boundary
+/// without converting native process handles into `Child`.
+struct WorkerProcess {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: Option<ChildStdout>,
+    #[cfg(windows)]
+    job: crate::windows_job::WorkerJob,
+}
+
+impl WorkerProcess {
+    fn new(
+        child: Child,
+        stdin: Option<ChildStdin>,
+        stdout: Option<ChildStdout>,
+        #[cfg(windows)] job: crate::windows_job::WorkerJob,
+    ) -> Result<Self, IpcError> {
+        if stdin.is_none() || stdout.is_none() {
+            return Err(IpcError::Io);
+        }
+        Ok(Self {
+            child,
+            stdin,
+            stdout,
+            #[cfg(windows)]
+            job,
+        })
+    }
+
+    fn process_id(&self) -> u32 {
+        self.child.id()
+    }
+
+    fn try_wait(&mut self) -> Option<std::process::ExitStatus> {
+        self.child.try_wait().ok().flatten()
+    }
+
+    fn take_stdin(&mut self) -> Option<ChildStdin> {
+        self.stdin.take()
+    }
+
+    fn take_stdout(&mut self) -> Option<ChildStdout> {
+        self.stdout.take()
+    }
+
+    fn terminate(&mut self) {
+        #[cfg(windows)]
+        self.job.terminate();
+        let _ = self.child.kill();
+        drop(self.stdin.take());
+        drop(self.stdout.take());
+    }
+
+    fn reaped(&mut self) -> bool {
+        self.child.try_wait().ok().flatten().is_some()
+    }
+
+    /// Waits only for the supplied bounded interval and reports whether the
+    /// owned process was reaped. Native backends can implement this over their
+    /// process handle without exposing that handle to callers.
+    fn wait_bounded(&mut self, timeout: Duration) -> bool {
+        let until = Instant::now() + timeout;
+        loop {
+            if self.reaped() {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
 mod docx_validation;
 mod pptx_validation;
 mod xlsx_validation;
@@ -54,11 +132,7 @@ mod launch_cleanup_tests {
 
 pub struct SpawnedWorker {
     office_probe: bool,
-    child: Child,
-    stdin: Option<ChildStdin>,
-    stdout: Option<ChildStdout>,
-    #[cfg(windows)]
-    job: crate::windows_job::WorkerJob,
+    process: WorkerProcess,
     io_threads: Vec<JoinHandle<()>>,
 }
 impl SpawnedWorker {
@@ -197,13 +271,19 @@ impl SpawnedWorker {
                 IpcError::CleanupUnconfirmed
             });
         }
-        Ok(Self {
-            office_probe: mode == Some("office-package"),
+        let process = match WorkerProcess::new(
             child,
             stdin,
             stdout,
             #[cfg(windows)]
             job,
+        ) {
+            Ok(process) => process,
+            Err(error) => return Err(error),
+        };
+        Ok(Self {
+            office_probe: mode == Some("office-package"),
+            process,
             io_threads: Vec::new(),
         })
     }
@@ -248,8 +328,14 @@ impl SpawnedWorker {
         if started.elapsed() >= deadline {
             return Err(ExtractionFailure::TimedOut);
         }
-        let mut stdin = self.stdin.take().ok_or(ExtractionFailure::WorkerExited)?;
-        let mut stdout = self.stdout.take().ok_or(ExtractionFailure::WorkerExited)?;
+        let mut stdin = self
+            .process
+            .take_stdin()
+            .ok_or(ExtractionFailure::WorkerExited)?;
+        let mut stdout = self
+            .process
+            .take_stdout()
+            .ok_or(ExtractionFailure::WorkerExited)?;
         let max_response = budget.limits.max_ipc_response_bytes;
         let max_request = budget.limits.max_ipc_request_bytes;
         let (tx, rx) = mpsc::sync_channel(1);
@@ -341,20 +427,16 @@ impl SpawnedWorker {
         }
     }
     pub fn process_id(&self) -> u32 {
-        self.child.id()
+        self.process.process_id()
     }
     pub fn cancel(&mut self) {
         let _ = self.shutdown();
     }
     pub fn try_wait(&mut self) -> Option<std::process::ExitStatus> {
-        self.child.try_wait().ok().flatten()
+        self.process.try_wait()
     }
     pub fn shutdown(&mut self) -> bool {
-        #[cfg(windows)]
-        self.job.terminate();
-        let _ = self.child.kill();
-        drop(self.stdin.take());
-        drop(self.stdout.take());
+        self.process.terminate();
         // No unbounded wait/join: ordinary killed workers are reaped, while OS
         // failure to terminate remains a reported operational limitation.
         let until = Instant::now() + Duration::from_millis(250);
@@ -382,8 +464,14 @@ impl SpawnedWorker {
                     index += 1;
                 }
             }
-            if self.child.try_wait().ok().flatten().is_some() && self.io_threads.is_empty() {
-                return true;
+            if self.io_threads.is_empty() {
+                if self
+                    .process
+                    .wait_bounded(until.saturating_duration_since(Instant::now()))
+                {
+                    return true;
+                }
+                return false;
             }
             if Instant::now() >= until {
                 return false;
