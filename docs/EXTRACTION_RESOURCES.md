@@ -682,3 +682,88 @@ linting: rustc could not allocate memory while compiling the desktop
 `windows`/`windows-sys` dependencies. No global memory, paging-file or policy
 settings were changed. The non-desktop workspace members and extractor package
 completed their tests, builds and strict Clippy checks.
+
+## M4.G.7 final resource-control acceptance (2026-12-05)
+
+### Review and confirmed fixes
+
+The G.1-G.6 review confirms the implemented contracts within their documented
+scope:
+
+- The shared manager ledger uses checked aggregate/category accounting and
+  unique RAII reservation ownership. Queued-to-active transitions are atomic;
+  retained results keep their charge through shared handles. Active cancellation
+  does not release charges, and unresolved worker cleanup keeps its reservation
+  quarantined for process lifetime.
+- Adaptive observations only set a concurrency ceiling. The bounded FIFO queue,
+  active worker limit, aggregate reservations and retained-result backpressure
+  remain authoritative; target reductions do not terminate active jobs.
+- Windows synthetic dispatch uses the native AppContainer launcher, a zero-
+  capability token, explicit standard-handle allowlist, Job Object assignment
+  and trust recheck before resume or document bytes. Setup errors fail closed;
+  there is no unrestricted launch fallback. The debug-only executable trust
+  policy still blocks release extraction.
+- Worker deadlines and cancellation are supervised outside blocking IPC. The
+  supervisor terminates workers, cancels blocked I/O and waits for confirmed
+  cleanup before releasing charges. Cleanup uncertainty fails closed and
+  quarantines the charge. The quarantine has no recovery mechanism.
+- G.6 measurements distinguish conservative reservation estimates from sampled
+  worker working set/private bytes. The sample is instantaneous, covers only
+  named synthetic workers in the lifecycle phase, and is not a parent or
+  application memory ceiling or benchmark guarantee.
+
+One confirmed defect was fixed: when cleanup was unresolved and ledger
+accounting had independently become unavailable, `run_jobs` leaked the owned
+reservation as intended but attempted to reserve a zero-sized replacement
+before publishing the terminal failure. That admission correctly failed closed,
+but left the job permanently Running without a result. The worker now publishes
+the cleanup failure while retaining the leaked reservation and keeping future
+admission closed. A poison-injection regression verifies both terminal
+publication and charge retention.
+
+Added adaptive backlog coverage starts two jobs under a recovered target of two,
+queues four more in FIFO order, rejects work beyond the configured bound, and
+verifies that all six jobs complete and all result reservations release. This
+fills G.6's prior gap: the existing stress test measured four queued jobs, but
+adaptive recovery only exercised a single pre-queued job.
+
+The G.4 trust prose was updated to reflect G.5.2.C: Windows dispatch now uses
+`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` for its three standard handles and adds
+only the documented user-profile environment variables to the clean launch
+environment.
+
+### Final verification and verdict
+
+With normal Rust test-thread parallelism and the process-local low-memory
+overrides recorded above:
+
+| Validation                                                        |                          Result |
+| ----------------------------------------------------------------- | ------------------------------: |
+| `cargo test -p recalldesk-extractor --locked -j 1`                | 351 passed, 0 failed, 1 ignored |
+| `cargo test --workspace --exclude recalldesk --locked -j 1`       | 453 passed, 0 failed, 6 ignored |
+| Extractor build and non-desktop workspace build (`--locked -j 1`) |                          Passed |
+| Strict non-desktop workspace Clippy, all targets, warnings denied |                          Passed |
+| `cargo fmt --all -- --check`                                      |                          Passed |
+| `npm run format`                                                  |                          Passed |
+| `git diff --check`                                                |                          Passed |
+
+**Verdict: accepted for extractor and non-desktop synthetic resource-control
+scope.** Full desktop-workspace tests, build and strict Clippy remain unverified
+locally because prior attempts failed during Windows dependency compilation
+from memory exhaustion, before project checks. CI must pass those desktop checks
+before the overall workspace can be considered accepted.
+
+### Remaining production blockers
+
+Acceptance is not production authorization. Release extraction remains disabled
+until worker packaging, protected installation, release identity/signature
+verification, runtime DLL inventory and atomic update/rollback are implemented.
+Additional gates are AppContainer profile cleanup reliability, loader activity
+before worker `main`, full process startup/handle audit, dependency review and
+fuzzing, broader isolation verification, and authorized personal-source
+broker/lifecycle controls. Reservations are logical estimates, not a hard
+whole-application memory ceiling; in-process callbacks and caller-owned copies
+remain outside the guarantee. Cleanup quarantine is process-lifetime only.
+Personal extraction, automatic indexing, permanent persistence and new
+dependencies remain disabled; private managed-storage provisioning is required
+before persistence.

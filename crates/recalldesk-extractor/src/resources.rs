@@ -1,11 +1,11 @@
 //! Aggregate conservative reservations, not measured allocations or an RSS ceiling.
 //!
-//! This standalone M4.G.1 ledger is deliberately not wired into `JobManager`.
-//! Per-job parsing/IPC/OS limits remain in the existing `ResourceBudget`.
-//! Reserve before acquiring a resource; move the non-cloneable token with its
-//! owner. Replace only when the old resources have actually ceased to be owned,
-//! or include both old and new resources during overlap. Cancellation alone is
-//! not a release condition. See `docs/EXTRACTION_RESOURCES.md` for integration.
+//! M4.G.1 introduced the ledger; M4.G.2 wires it into `JobManager` admission,
+//! queued/active dispatch, workers and shared result ownership. These are
+//! conservative reservations, not measured allocations or an RSS ceiling.
+//! Reserve before acquiring a resource and keep each token with its owner.
+//! Cancellation alone is not a release condition. See
+//! `docs/EXTRACTION_RESOURCES.md` for ownership boundaries and limitations.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -337,6 +337,16 @@ impl ResourceLedger {
             last_rejection: state.last_rejection,
             accounting_unavailable: state.unavailable,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn poison_for_test(&self) {
+        let inner = self.inner.clone();
+        let _ = std::thread::spawn(move || {
+            let _state = inner.state.lock().unwrap();
+            panic!("test ledger poison");
+        })
+        .join();
     }
 }
 

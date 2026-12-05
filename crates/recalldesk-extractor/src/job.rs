@@ -578,19 +578,21 @@ fn run_jobs(inner: Arc<Inner>, mut request: ExtractionRequest, mut cancellation:
                 }
             }
         }
-        let Some(mut reservation) = state.reservations.remove(&id) else {
+        let Some(reservation) = state.reservations.remove(&id) else {
             return;
         };
-        if cleanup_failed {
+        let mut reservation = if cleanup_failed {
             // Deliberate quarantine: unresolved OS ownership cannot release its charge.
             std::mem::forget(reservation);
-            reservation = match inner.ledger.reserve(ResourceAmounts::ZERO) {
-                Ok(r) => r,
-                Err(_) => return,
-            };
-        }
+            None
+        } else {
+            Some(reservation)
+        };
         let retained = retained_size(&result).unwrap_or(u64::MAX);
-        if !cleanup_failed && retained > reservation.amounts().get(Cat::RetainedResults).0 {
+        if reservation
+            .as_ref()
+            .is_some_and(|reservation| retained > reservation.amounts().get(Cat::RetainedResults).0)
+        {
             result = extraction_failure(id, ExtractionFailure::ResourceLimitExceeded);
         }
         // Drop input before releasing its category at publication.
@@ -603,13 +605,15 @@ fn run_jobs(inner: Arc<Inner>, mut request: ExtractionRequest, mut cancellation:
                 ResourceBytes(retained_size(&result).unwrap_or(1024).max(1024)),
             )
         };
-        let _ = reservation.replace(next);
+        if let Some(reservation) = reservation.as_mut() {
+            let _ = reservation.replace(next);
+        }
         if let Some(record) = state.jobs.get_mut(&id) {
             record.status.state = result.state;
             // The shared result owner carries the retained allocation charge.
             record.status.result = Some(Arc::new(ManagedResult {
                 result,
-                _reservation: Some(reservation),
+                _reservation: reservation,
                 wake: inner.wake.clone(),
             }));
         }
@@ -1182,6 +1186,48 @@ mod tests {
         assert!(manager.resource_snapshot().unwrap().current_total.0 > 0);
         assert!(manager.submit(request()).is_err());
     }
+
+    #[test]
+    fn unavailable_ledger_still_publishes_cleanup_failure() {
+        struct Unresolved(std::sync::Arc<std::sync::Mutex<Option<ResourceLedger>>>);
+        impl crate::Parser for Unresolved {
+            fn capabilities(&self) -> crate::ParserCapabilities {
+                crate::ParserCapabilities {
+                    name: "unresolved-ledger".into(),
+                    version: 1,
+                    formats: vec![crate::DocumentFormat::Synthetic],
+                }
+            }
+
+            fn extract(
+                &self,
+                request: &ExtractionRequest,
+                _: &ResourceBudget,
+                _: &Cancellation,
+            ) -> ExtractionResult {
+                self.0.lock().unwrap().as_ref().unwrap().poison_for_test();
+                extraction_failure(request.job_id, ExtractionFailure::WorkerCleanupFailed)
+            }
+        }
+
+        let ledger = Arc::new(Mutex::new(None));
+        let mut registry = ParserRegistry::new();
+        registry
+            .register(Box::new(Unresolved(ledger.clone())))
+            .unwrap();
+        let manager = JobManager::new(ResourceBudget::default(), registry, None).unwrap();
+        *ledger.lock().unwrap() = Some(manager.inner.ledger.clone());
+
+        let id = manager.submit(request()).unwrap();
+        let result = completed(&manager, id);
+        assert_eq!(result.failure, Some(ExtractionFailure::WorkerCleanupFailed));
+        drop(result);
+        let snapshot = manager.resource_snapshot().unwrap();
+        assert!(snapshot.accounting_unavailable);
+        assert!(snapshot.current_total.0 > 0);
+        assert!(manager.submit(request()).is_err());
+    }
+
     #[test]
     fn untrusted_worker_is_rejected_before_reservation() {
         let fixture = tempfile::tempdir().unwrap();
@@ -1480,6 +1526,80 @@ mod tests {
         drop(completed(&manager, first));
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
         drop(completed(&manager, second));
+        assert_eq!(
+            manager.resource_snapshot().unwrap().current_total,
+            ResourceBytes(0)
+        );
+    }
+
+    #[test]
+    fn adaptive_drains_bounded_multi_job_backlog() {
+        use std::sync::atomic::Ordering;
+
+        struct BacklogParser(
+            Arc<std::sync::atomic::AtomicBool>,
+            std::sync::mpsc::Sender<crate::JobId>,
+        );
+        impl crate::Parser for BacklogParser {
+            fn capabilities(&self) -> crate::ParserCapabilities {
+                crate::SyntheticEchoParser.capabilities()
+            }
+
+            fn extract(
+                &self,
+                request: &ExtractionRequest,
+                budget: &ResourceBudget,
+                cancellation: &Cancellation,
+            ) -> ExtractionResult {
+                self.1.send(request.job_id).unwrap();
+                while !self.0.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                crate::SyntheticEchoParser.extract(request, budget, cancellation)
+            }
+        }
+
+        let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut registry = ParserRegistry::new();
+        registry
+            .register(Box::new(BacklogParser(gate.clone(), tx)))
+            .unwrap();
+        let mut budget = ResourceBudget::default();
+        budget.limits.max_concurrent_jobs = 2;
+        budget.limits.max_queued_jobs = 4;
+        budget.limits.max_ipc_request_bytes = 1024 * 1024;
+        budget.limits.max_ipc_response_bytes = 1024 * 1024;
+        budget.limits.max_segments = 128;
+        let (manager, _, clock) = adaptive_fixture(budget, registry);
+        assert_eq!(manager.scheduling_snapshot().unwrap().target, 1);
+        clock.0.store(10, Ordering::SeqCst);
+        assert_eq!(manager.scheduling_snapshot().unwrap().target, 2);
+
+        let ids: Vec<_> = (0..6).map(|_| manager.submit(request()).unwrap()).collect();
+        let started: Vec<_> = (0..2)
+            .map(|_| rx.recv_timeout(Duration::from_secs(5)).unwrap())
+            .collect();
+        assert!(started.iter().all(|id| ids[..2].contains(id)));
+        assert_ne!(started[0], started[1]);
+        assert_eq!(manager.scheduling_snapshot().unwrap().active_workers, 2);
+        for id in &ids[2..] {
+            assert_eq!(manager.status(*id).unwrap().state, ExtractionState::Queued);
+        }
+        assert!(manager.submit(request()).is_err());
+        let queued = manager
+            .resource_snapshot()
+            .unwrap()
+            .current
+            .get(Cat::QueuedInput);
+        assert!(queued.0 > 0);
+
+        gate.store(true, Ordering::Release);
+        for id in ids {
+            let result = completed(&manager, id);
+            assert_eq!(result.state, ExtractionState::Completed);
+            drop(result);
+        }
         assert_eq!(
             manager.resource_snapshot().unwrap().current_total,
             ResourceBytes(0)

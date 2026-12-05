@@ -13,12 +13,14 @@ Before G.4 the launcher accepted any absolute regular non-reparse file with the
 expected basename. It inherited all environment variables and the parent working
 directory. That allowed an accidentally selected worker outside the build tree,
 credential-bearing environment inheritance and current-directory/PATH DLL search
-exposure. It already used `Command::new` without a shell, piped only standard
-input/output, nulled stderr, assigned a restrictive Job Object before sending
-bytes, and killed/reaped failed launches. Windows standard library process launch
-does not intentionally pass arbitrary inheritable handles; the three explicit
-standard handles are its IPC surface. There is no custom `CreateProcessW` handle
-allowlist, so a full inherited-handle audit remains a release gate.
+exposure. G.4's standard-library launcher used `Command::new` without a shell,
+piped only standard input/output, nulled stderr and assigned a restrictive Job
+Object before sending bytes. G.5.2.C superseded that Windows launch path with
+native `CreateProcessW` and `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`: dispatch
+explicitly inherits only stdin, stdout and a write-only NUL stderr handle. The
+parent pipe ends are not inheritable. The allowlist is verified in the Windows
+isolation probes; continued review of process startup and handle ownership is a
+release gate.
 
 ## Implemented development policy
 
@@ -38,13 +40,16 @@ image mapping, and manipulated metadata remain possible. Canonicalization alone
 is not an authenticity proof. Custom `CARGO_TARGET_DIR` is unsupported by this
 narrow implicit policy and fails closed.
 
-The launcher clears inherited environment and supplies only `SystemRoot` and
+The launch policy clears inherited environment and supplies `SystemRoot` and
 `WINDIR` from the Windows directory API for system loader/runtime compatibility.
-No PATH, TEMP, TMP, profile, application setting or credential is passed. Its
-working directory is the verified debug worker directory, independent of document
-paths. Standard input/output are pipes and stderr is null. Command arguments are
-Rust `Command` arguments, never shell text. Existing Job Object assignment,
-memory/process limits, deadline, cancellation and cleanup accounting remain.
+The native AppContainer launcher additionally creates a clean user environment
+block and selectively supplies `SystemDrive`, `USERPROFILE` and `LOCALAPPDATA`
+for profile/runtime support. It does not pass PATH, TEMP, TMP, application
+settings or credentials. Its working directory is the verified debug worker
+directory, independent of document paths. Standard input/output are pipes and
+stderr is null. Command arguments are native arguments, never shell text. The
+existing Job Object assignment, memory/process limits, deadline, cancellation
+and cleanup accounting remain.
 
 The worker calls `SetDefaultDllDirectories` at the start of `main` with application
 and System32 directories. This restricts subsequent default DLL resolution, but
