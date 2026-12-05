@@ -20,35 +20,13 @@ pub enum SyntheticWorkerMode {
     Partial,
 }
 
-pub(crate) fn validate_executable(path: &std::path::Path) -> Result<(), IpcError> {
-    let expected = if cfg!(windows) {
-        "recalldesk-extractor-worker.exe"
-    } else {
-        "recalldesk-extractor-worker"
-    };
-    if !path.is_absolute() || path.file_name().and_then(|name| name.to_str()) != Some(expected) {
-        return Err(IpcError::Io);
-    }
-    let metadata = std::fs::symlink_metadata(path).map_err(|_| IpcError::Io)?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
-        return Err(IpcError::Io);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if metadata.file_attributes() & 0x400 != 0 {
-            return Err(IpcError::Io);
-        }
-    }
-    Ok(())
-}
-
-fn kill_failed_spawn(child: &mut Child) {
+fn kill_failed_spawn(child: &mut Child) -> bool {
     let _ = child.kill();
     let until = Instant::now() + Duration::from_millis(250);
     while child.try_wait().ok().flatten().is_none() && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(2));
     }
+    child.try_wait().ok().flatten().is_some()
 }
 
 mod docx_validation;
@@ -95,6 +73,7 @@ impl SpawnedWorker {
             "invalid-version",
             "child-attempt",
             "office-package",
+            "trust-probe",
         ]
         .contains(&mode)
         {
@@ -108,10 +87,10 @@ impl SpawnedWorker {
         mode: Option<&str>,
     ) -> Result<Self, IpcError> {
         budget.validate().map_err(|_| IpcError::OversizedMessage)?;
-        validate_executable(executable)?;
+        let verified = crate::worker_trust::VerifiedWorker::development(executable)?;
         #[cfg(windows)]
         let job = crate::windows_job::WorkerJob::new(budget.limits.max_worker_memory_bytes)?;
-        let mut command = Command::new(executable);
+        let mut command = Command::new(&verified.path);
         command
             .arg("--recalldesk-extractor-worker")
             .stdin(Stdio::piped())
@@ -125,6 +104,8 @@ impl SpawnedWorker {
         if let Some(mode) = mode {
             command.arg("--synthetic-fixture").arg(mode);
         }
+        crate::worker_trust::controlled_environment(&mut command)?;
+        command.current_dir(&verified.directory);
         command.args([
             "--request-limit",
             &budget.limits.max_ipc_request_bytes.to_string(),
@@ -169,19 +150,33 @@ impl SpawnedWorker {
             "--parsing-duration-ns",
             &budget.limits.parsing_duration.as_nanos().to_string(),
         ]);
+        verified.identity_unchanged()?;
         let mut child = command.spawn().map_err(|_| IpcError::Io)?;
         // Trusted worker startup only waits for stdin. No request bytes are sent
         // until assignment succeeds. Never retry without containment or break away.
         #[cfg(windows)]
         if job.assign(&child).is_err() {
-            kill_failed_spawn(&mut child);
-            return Err(IpcError::Io);
+            return Err(if kill_failed_spawn(&mut child) {
+                IpcError::Io
+            } else {
+                IpcError::CleanupUnconfirmed
+            });
+        }
+        if verified.identity_unchanged().is_err() {
+            return Err(if kill_failed_spawn(&mut child) {
+                IpcError::Io
+            } else {
+                IpcError::CleanupUnconfirmed
+            });
         }
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         if stdin.is_none() || stdout.is_none() {
-            kill_failed_spawn(&mut child);
-            return Err(IpcError::Io);
+            return Err(if kill_failed_spawn(&mut child) {
+                IpcError::Io
+            } else {
+                IpcError::CleanupUnconfirmed
+            });
         }
         Ok(Self {
             office_probe: mode == Some("office-package"),
@@ -303,7 +298,8 @@ impl SpawnedWorker {
                     return Err(ExtractionFailure::IpcProtocol);
                 }
                 Ok(Err(IpcError::MalformedMessage)) => return Err(ExtractionFailure::IpcMalformed),
-                Ok(Err(IpcError::Io)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Ok(Err(IpcError::Io | IpcError::CleanupUnconfirmed))
+                | Err(mpsc::RecvTimeoutError::Disconnected) => {
                     // Pipe EOF can race process exit. Give the already-exiting
                     // worker a small bounded interval to publish its exit status.
                     let until = Instant::now() + Duration::from_millis(20);

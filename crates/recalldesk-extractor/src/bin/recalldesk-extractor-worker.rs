@@ -7,6 +7,16 @@ use std::{
     time::Duration,
 };
 fn main() {
+    #[cfg(windows)]
+    if unsafe {
+        windows_sys::Win32::System::LibraryLoader::SetDefaultDllDirectories(
+            windows_sys::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_APPLICATION_DIR
+                | windows_sys::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    } == 0
+    {
+        std::process::exit(2);
+    }
     let args: Vec<_> = std::env::args().collect();
     if args.get(1).map(String::as_str) != Some("--recalldesk-extractor-worker") {
         std::process::exit(2);
@@ -71,9 +81,9 @@ fn main() {
         }
         return;
     }
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    if run_synthetic_worker(stdin.lock(), stdout.lock(), &budget).is_err() {
+    let stdin = io::stdin().lock();
+    let stdout = io::stdout().lock();
+    if run_synthetic_worker(stdin, stdout, &budget).is_err() {
         std::process::exit(3);
     }
 }
@@ -155,6 +165,17 @@ fn fixture(mode: &str, budget: &ResourceBudget) -> Result<(), ()> {
         }
         "hold-open" => {}
         "office-package" => {}
+        "trust-probe" => {
+            if std::env::var_os("PATH").is_some()
+                || std::env::current_dir().map_err(|_| ())?
+                    != std::env::current_exe()
+                        .map_err(|_| ())?
+                        .parent()
+                        .ok_or(())?
+            {
+                return Err(());
+            }
+        }
         _ => return Err(()),
     }
     let frame = ipc::encode_message(

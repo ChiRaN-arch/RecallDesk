@@ -201,7 +201,7 @@ fn utf16_le_be_and_unicode_offsets() {
     let result = extract(DocumentFormat::PlainText, "a.txt", &le);
     assert_eq!(result.state, ExtractionState::Completed);
     assert_eq!(
-        result.text_metadata.unwrap().encoding,
+        result.text_metadata.as_ref().unwrap().encoding,
         DetectedEncoding::Utf16LeBom
     );
     assert_eq!(result.segments.len(), 3);
@@ -223,7 +223,7 @@ fn utf16_le_be_and_unicode_offsets() {
     }
     let result = extract(DocumentFormat::PlainText, "a.txt", &be);
     assert_eq!(
-        result.text_metadata.unwrap().encoding,
+        result.text_metadata.as_ref().unwrap().encoding,
         DetectedEncoding::Utf16BeBom
     );
     assert_eq!(result.segments.len(), 2);
@@ -350,7 +350,7 @@ fn worker_process_extracts_text_end_to_end() {
             assert_eq!(result.state, ExtractionState::Completed);
             assert_eq!(result.segments.len(), 2);
             assert_eq!(
-                result.text_metadata.unwrap().encoding,
+                result.text_metadata.as_ref().unwrap().encoding,
                 DetectedEncoding::Ascii
             );
             break;
@@ -366,7 +366,7 @@ fn bom_multibyte_surrogate_mixed_endings_have_exact_source_ranges() {
     bytes.extend_from_slice("hé\r\n😀\rfin".as_bytes());
     let result = extract(DocumentFormat::PlainText, "bom.txt", &bytes);
     assert_eq!(
-        result.text_metadata.unwrap().encoding,
+        result.text_metadata.as_ref().unwrap().encoding,
         DetectedEncoding::Utf8Bom
     );
     assert_eq!(result.segments.len(), 3);

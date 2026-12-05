@@ -405,7 +405,7 @@ fn worker_process_extracts_pdf_end_to_end() {
                     .iter()
                     .any(|segment| segment.text.contains("Worker PDF"))
             );
-            let metadata = result.pdf_metadata.unwrap();
+            let metadata = result.pdf_metadata.as_ref().unwrap();
             assert_eq!(metadata.total_pages, 1);
             break;
         }

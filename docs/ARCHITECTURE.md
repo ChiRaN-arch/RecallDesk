@@ -1,5 +1,27 @@
 # Architecture
 
+M4.G.4 confines synthetic worker resolution to the local debug Cargo output,
+clears inherited environment, controls working directory and rejects release
+worker launches. See [worker trust policy](WORKER_TRUST.md) for the launch audit,
+DLL limits and production packaging gate.
+
+M4.G.3 adds opt-in native adaptive worker concurrency with injected system
+observations and time, bounded sampling, hysteresis and recovery. Fixed remains
+the default; unchanged aggregate admission remains authoritative. See
+[adaptive dispatch policy and concurrency evidence](EXTRACTION_RESOURCES.md#m4g3-adaptive-worker-dispatch).
+
+M4.G.2 now integrates aggregate admission and queue accounting into JobManager.
+Returned/status results share immutable reservation-owning handles; cancellation
+alone never releases worker charges. See [current resource ownership and sizing](EXTRACTION_RESOURCES.md#m4g2-manager-integration).
+Historical G.1 statements below describe the earlier standalone phase.
+
+M4.G.1 implements a Tauri-independent aggregate extraction reservation ledger
+with atomic category/total admission, ownership-based release and bounded
+diagnostics. It remains separate from `JobManager` until M4.G.2 and changes no
+extraction activation or persistence behavior. See [extraction resource ownership
+and integration boundaries](EXTRACTION_RESOURCES.md); reservations are not measured
+resident memory or a hard application-wide memory ceiling.
+
 The React/TypeScript UI owns presentation; Tauri owns native integration through narrowly scoped commands. M3.1 connects the independent engines through `recalldesk-app`, a Tauri-independent service with one database worker and a bounded queue. Native folder selection authorizes roots in Rust; adding a folder never scans it automatically. Tauri capabilities restrict the local main window to the declared prototype commands.
 
 The independent `recalldesk-database` crate supports SQLite metadata persistence using explicit roots, bounded transactions and conservative recovery. The desktop prototype deliberately uses its in-memory mode, memory-only SQLite temporary work and a main-database page cap. It does not infer missing files. See [database design](DATABASE_DESIGN.md) and the [desktop architecture and lifecycle](DESKTOP_PROTOTYPE.md). Tantivy and ONNX Runtime remain candidates, not implemented components. Discovery reads metadata without opening original contents; future content processing must preserve originals. CPU is the baseline; acceleration is optional.

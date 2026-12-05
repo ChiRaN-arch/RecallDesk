@@ -217,6 +217,24 @@ fn worker_timeout_crash_cancel_and_partial_results() {
     cancel_manager.shutdown();
 }
 
+#[cfg(windows)]
+#[test]
+fn confirmed_worker_failure_releases_managed_reservation() {
+    let manager = JobManager::new(
+        ResourceBudget::default(),
+        ParserRegistry::new(),
+        Some(worker_executable()),
+    )
+    .unwrap();
+    let id = manager.submit(request(b"crash")).unwrap();
+    let status = wait(&manager, id);
+    assert_eq!(status.state, ExtractionState::ParserFailed);
+    drop(status);
+    let result = manager.take_result(id).unwrap();
+    drop(result);
+    assert_eq!(manager.resource_snapshot().unwrap().current_total.0, 0);
+}
+
 #[test]
 fn synthetic_original_file_is_preserved() {
     let dir = tempfile::tempdir().unwrap();
@@ -236,6 +254,19 @@ fn worker_executable() -> PathBuf {
 fn fixture(mode: &str, budget: &ResourceBudget) -> recalldesk_extractor::SpawnedWorker {
     recalldesk_extractor::SpawnedWorker::spawn_synthetic_fixture(&worker_executable(), budget, mode)
         .unwrap()
+}
+#[cfg(windows)]
+#[test]
+fn contained_worker_uses_controlled_environment_and_directory() {
+    let budget = ResourceBudget::default();
+    let mut worker = fixture("trust-probe", &budget);
+    let result = worker.send_request(
+        &request(b"synthetic"),
+        &budget,
+        &Cancellation::default(),
+        Duration::from_secs(3),
+    );
+    assert_eq!(result.unwrap().state, ExtractionState::Completed);
 }
 #[test]
 fn blocked_stdin_has_a_deadline_and_cancellation_and_is_reaped() {
@@ -512,4 +543,61 @@ fn worker_limits_are_propagated_instead_of_using_worker_defaults() {
         .unwrap();
     assert_eq!(result.state, ExtractionState::ResourceLimitExceeded);
     assert_eq!(result.statistics.output_text_bytes, 0);
+}
+
+#[test]
+fn adaptive_recovery_dispatches_an_actual_contained_worker() {
+    use recalldesk_extractor::{resources::AggregateResourceLimits, scheduling::*};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    };
+    struct Clock(AtomicU64);
+    impl SchedulingClock for Clock {
+        fn now(&self) -> Duration {
+            Duration::from_secs(self.0.load(Ordering::SeqCst))
+        }
+    }
+    struct Provider(Arc<Mutex<Observations>>);
+    impl ObservationProvider for Provider {
+        fn observe(&mut self) -> Observations {
+            *self.0.lock().unwrap()
+        }
+    }
+    let observations = Arc::new(Mutex::new(Observations {
+        available_memory: Observation::Known(1),
+        total_memory: Observation::Known(16 * 1024 * 1024 * 1024),
+        cpu_percent: Observation::Known(20),
+        logical_processors: Observation::Known(8),
+        power: Observation::Known(PowerSource::Ac),
+        battery_saver: Observation::Known(false),
+    }));
+    let clock = Arc::new(Clock(AtomicU64::new(0)));
+    let manager = JobManager::with_scheduling(
+        ResourceBudget::default(),
+        ParserRegistry::new(),
+        Some(worker_executable()),
+        AggregateResourceLimits::default(),
+        SchedulingConfig {
+            mode: SchedulingMode::Adaptive,
+            ..SchedulingConfig::default()
+        },
+        Box::new(Provider(observations.clone())),
+        clock.clone(),
+    )
+    .unwrap();
+    let id = manager.submit(request(b"synthetic recovery")).unwrap();
+    assert_eq!(manager.status(id).unwrap().state, ExtractionState::Queued);
+    observations.lock().unwrap().available_memory = Observation::Known(8 * 1024 * 1024 * 1024);
+    clock.0.store(1, Ordering::SeqCst);
+    assert_eq!(manager.scheduling_snapshot().unwrap().target, 0);
+    clock.0.store(11, Ordering::SeqCst);
+    assert_eq!(manager.scheduling_snapshot().unwrap().target, 1);
+    let status = wait(&manager, id);
+    assert_eq!(status.state, ExtractionState::Completed);
+    drop(status);
+    let result = manager.take_result(id).unwrap();
+    assert_eq!(result.statistics.input_bytes, 18);
+    drop(result);
+    assert_eq!(manager.resource_snapshot().unwrap().current_total.0, 0);
 }
