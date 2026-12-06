@@ -20,16 +20,6 @@ pub(crate) fn resolve_extractor(path: &Path) -> Result<VerifiedWorker, WorkerErr
     Ok(verified)
 }
 
-pub(crate) fn apply_controlled_environment(
-    command: &mut std::process::Command,
-) -> Result<(), WorkerError> {
-    command.env_clear();
-    for (key, value) in recalldesk_worker::trust::controlled_environment()? {
-        command.env(key, value);
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,17 +70,5 @@ mod tests {
                 Some(WorkerError::TrustRejected)
             );
         }
-    }
-
-    #[test]
-    fn controlled_environment_drops_inherited_sentinel() {
-        let mut command = std::process::Command::new("ignored");
-        command.env("RECALLDESK_SYNTHETIC_SECRET", "sentinel");
-        apply_controlled_environment(&mut command).unwrap();
-        assert!(
-            !command
-                .get_envs()
-                .any(|(key, _)| key == "RECALLDESK_SYNTHETIC_SECRET")
-        );
     }
 }

@@ -1,5 +1,6 @@
 //! Shared trust and native worker lifecycle contracts.
 
+pub mod supervisor;
 pub mod trust;
 
 #[cfg(windows)]

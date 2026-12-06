@@ -1,12 +1,11 @@
-# Shared native worker architecture proposal
+# Shared native worker architecture
 
-**Status: Step 4.A migration and Step 4.C acceptance complete; Step 4.B
-supervision remains planned.** The independent `recalldesk-worker` crate owns
-the debug executable resolver, exact-child/reparse checks, open-handle
-identity, pre/post-launch identity checks, controlled environment, Windows Job
-Object owner and shared AppContainer launcher. Extractor retains its
-`WorkerError`-to-`IpcError` adapter, IPC and process supervision; the production
-trust gate remains closed.
+**Status: Steps 1–5 complete; inference integration remains planned.** The
+independent `recalldesk-worker` crate owns debug executable trust, controlled
+environment, Windows Job Object and AppContainer launch, process/pipe ownership,
+bounded supervision and cleanup. Extractor retains workload IPC v5, response
+validation, scheduling, resource accounting and a narrow adapter. The
+production trust gate remains closed.
 The goal is an independent `recalldesk-worker` crate that owns reusable
 security-critical process infrastructure while each workload owns its wire
 protocol, request validation and result semantics.
@@ -15,17 +14,17 @@ protocol, request validation and result semantics.
 
 The current and planned ownership boundaries are:
 
-| Current module                                  | Responsibility                                                                                                                                  | Proposed owner                                                                               |
-| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `recalldesk-worker::trust`                      | Debug-profile executable resolution, path/reparse checks, open file identity and pre/post launch identity check, controlled environment         | Shared worker crate (complete)                                                               |
-| extractor `worker_trust.rs`                     | Selects the exact shared extractor debug identity and maps worker errors to extraction IPC errors                                               | Extractor adapter (complete)                                                                 |
-| `recalldesk-worker::windows::appcontainer`      | AppContainer profile/token/capabilities, explicit inherited handle list, native process launch, resume, owned process handles and setup cleanup | Shared worker crate (Step 4.A complete)                                                      |
-| `recalldesk-worker::windows::job`               | One-process Job Object, memory limits, kill-on-close, assignment and termination                                                                | Shared worker crate (complete)                                                               |
-| `worker.rs` process backend and `WorkerProcess` | Owned process, stdin/stdout, exit status, termination and reaping                                                                               | `recalldesk-worker::process`                                                                 |
-| `worker.rs` supervisor half                     | Bounded frame I/O, deadline, cancellation, crash handling, cleanup confirmation and reservation disposition                                     | `recalldesk-worker::supervisor`                                                              |
-| `ipc.rs`                                        | Extraction v5 envelope and extraction frame codec                                                                                               | Remains in extractor; inference protocol v1 remains in inference                             |
-| `isolation.rs` and `appcontainer_probe.rs`      | Existing isolation probes and test evidence                                                                                                     | Production reusable primitives move; probes stay with extractor or become worker crate tests |
-| `resources.rs` / database resource accounting   | Aggregate reservations and retained-result ownership                                                                                            | Remains the owner; worker receives opaque admission/lease types through interfaces           |
+| Current module                                | Responsibility                                                                                                                                  | Proposed owner                                                                               |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `recalldesk-worker::trust`                    | Debug-profile executable resolution, path/reparse checks, open file identity and pre/post launch identity check, controlled environment         | Shared worker crate (complete)                                                               |
+| extractor `worker_trust.rs`                   | Selects the exact shared extractor debug identity and maps worker errors to extraction IPC errors                                               | Extractor adapter (complete)                                                                 |
+| `recalldesk-worker::windows::appcontainer`    | AppContainer profile/token/capabilities, explicit inherited handle list, native process launch, resume, owned process handles and setup cleanup | Shared worker crate (Step 4.A complete)                                                      |
+| `recalldesk-worker::windows::job`             | One-process Job Object, memory limits, kill-on-close, assignment and termination                                                                | Shared worker crate (complete)                                                               |
+| `recalldesk-worker::supervisor::OwnedWorker`  | Owned process, pipes, transport threads, deadlines, cancellation, crash detection, termination and confirmed cleanup                            | Shared supervisor (complete)                                                                 |
+| extractor `worker/supervisor_adapter.rs`      | IPC v5 framing adapter, domain error mapping and cleanup result mapping                                                                         | Extractor adapter (complete)                                                                 |
+| `ipc.rs`                                      | Extraction v5 envelope and extraction frame codec                                                                                               | Remains in extractor; inference protocol v1 remains in inference                             |
+| `isolation.rs` and `appcontainer_probe.rs`    | Existing isolation probes and test evidence                                                                                                     | Production reusable primitives move; probes stay with extractor or become worker crate tests |
+| `resources.rs` / database resource accounting | Aggregate reservations and retained-result ownership                                                                                            | Remains the owner; worker receives opaque admission/lease types through interfaces           |
 
 The extraction binary entry point and all parsers, package validators, source
 authorization, IPC v5 DTOs and response validation remain in extractor. The
@@ -108,15 +107,19 @@ ledger and publication gate. It must never return a successful partial frame.
   verification, explicit handle allowlist, restricted environment, assignment
   before resume, setup cleanup and release denial remain enforced. The
   duplicate extractor launcher was removed.
-- **4.B. Extract supervision:** move `ProcessBackend`, `WorkerProcess`, frame
-  transport/deadline/cancel/reap logic from `worker.rs` into the shared crate.
-  Leave `ipc.rs`, extraction worker request/response validation and
-  `JobManager` policy in extractor. Prove byte-for-byte protocol v5 and the
-  existing extractor test suite unchanged.
-- **5. Switch extractor adapter:** replace internal launch implementation with
-  the shared API without exposing new public escape hatches. Run actual
-  Windows subprocess, AppContainer denial, environment/handle allowlist,
-  memory/deadline/cancellation/crash/cleanup regressions.
+- **4.B. Excluded-handle probe investigation (complete):** distinguish numeric
+  collisions from object signaling, require an allowlisted positive control
+  and an omitted-event negative control. Error 50 remains inconclusive; no
+  Windows error root cause is claimed.
+- **4.C. Shared AppContainer launcher acceptance (complete):** review confirmed
+  suspended creation, trust/token/handle allowlist checks, Job Object assignment
+  before resume, setup cleanup and release denial.
+- **5. Shared supervision and extractor migration (complete):** `OwnedWorker`
+  owns process, pipes and I/O threads in `recalldesk-worker`. Its bounded
+  exchange accepts a workload protocol adapter for framing and returns bytes;
+  extraction validation, JobManager scheduling and resource accounting remain
+  in extractor. IPC v5 is unchanged. Cleanup failure maps to the existing
+  failure path so reservations remain quarantined.
 - **6. Add inference adapter:** use the same trusted debug resolver and owned
   supervisor for inference protocol v1. Validate parent-side response against
   the request/model before publication; enforce inference token/batch/frame,
@@ -208,11 +211,8 @@ Verification on Windows 11 x64, using process-local low-memory Cargo settings:
 
 ## Risks and blockers
 
-The current code uses crate-private types tightly coupled to `IpcError`,
-`ResourceBudget`, extractor build-profile metadata and test helpers. Refactor
-must separate transport errors from workload errors without weakening cleanup
-mapping or adding a dependency cycle. The current executable trust is only a
-development-build identity check, not authenticity. AppContainer/Job Objects
+The current executable trust is only a development-build identity check, not
+authenticity. AppContainer/Job Objects
 are not a complete filesystem/network sandbox, and loader dependencies may be
 resolved before worker `main`. Production signing, protected installation,
 runtime DLL provenance, inference worker packaging, and source-broker lifecycle
@@ -240,7 +240,7 @@ or assignment errors propagate; they do not retry with `Command::spawn`.
 `VerifiedWorker::extractor_debug` denies release builds, verified by the
 standalone release worker suite. `NativeProcess` owns process/thread handles,
 Job Object and AppContainer profile; profile deletion remains best effort.
-Step 4.C does not move process supervision.
+The subsequent Step 5 migration moved supervision into the shared crate.
 
 The Step 4.B probe's `ERROR_NOT_SUPPORTED` result is inconclusive because it
 provides no object-specific signal evidence. Step 4.C makes that attempt fail
@@ -273,3 +273,48 @@ Remaining limits include best-effort AppContainer profile deletion, development
 identity without production authenticity, loader activity before worker `main`,
 and incomplete filesystem/network sandbox coverage. No root cause is claimed
 for error 50.
+
+## Step 5 shared process supervision and extractor acceptance
+
+`recalldesk-worker::supervisor::OwnedWorker` now owns the verified process,
+stdio pipes and transport threads. Its API accepts only a shared
+`VerifiedWorker`, arguments, and memory limit; Windows launch uses the shared
+AppContainer path with no unrestricted fallback. `WorkerProtocol` is limited to
+bounded read/write adaptation, leaving extraction framing, response validation,
+job scheduling and resource accounting in extractor. IPC v5 framing and
+message types are unchanged.
+
+Exchange enforces request/response wire bounds, cancellation and deadlines,
+detects clean exit versus crash after pipe disconnect, and returns raw response
+bytes. The extractor adapter always requests cleanup after exchange; `Drop` is
+a final cleanup backstop. The existing bounded cleanup result maps to the
+extractor cleanup failure path, where unconfirmed worker cleanup retains the
+reservation in quarantine. A Windows regression fills a blocked pipe, verifies
+deadline expiry, and confirms pipe-thread cancellation and process reaping.
+Existing worker timeout, cancellation, crash, malformed frame, Job Object,
+reservation and shutdown tests continue to exercise the migrated path.
+
+Using process-local low-memory Cargo settings on Windows 11 x64:
+
+| Check                                                        | Result                                                                   |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------ |
+| Five isolation probes, serial                                | 5 passed, 0 failed; excluded-event positive and negative controls passed |
+| Worker, extractor and inference suites, all features, serial | 382 passed, 0 failed, 2 ignored                                          |
+| Standalone worker release suite                              | 13 passed, 0 failed, 1 ignored; release launch remains denied            |
+| Strict workspace all-target Clippy                           | Passed with `-D warnings`                                                |
+| Rustfmt, repository-wide Prettier and `git diff --check`     | Passed                                                                   |
+
+The extractor-local controlled-environment helper test was removed when that
+helper became exclusively shared; the shared worker trust suite retains its
+sentinel-environment regression. One blocked-pipe lifecycle regression was
+added. The current aggregate is one passing test below the previously recorded
+383; no isolation, cleanup or reservation test was intentionally removed. The
+earlier 381-to-367 report remains unreproduced and its exact counting source is
+unknown.
+
+Remaining limits are unchanged: AppContainer profile deletion is best effort,
+debug identity is not production authenticity, loader work can precede worker
+`main`, and the tested isolation probes do not establish a complete
+filesystem/network sandbox. The excluded-handle `ERROR_NOT_SUPPORTED` cause is
+unverified. Inference has not been integrated with the supervisor, and release
+worker activation remains denied.

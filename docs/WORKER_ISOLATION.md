@@ -393,3 +393,35 @@ G.5.2 must launch a synthetic probe under the token and handle list, then verify
 Those checks require test-owned ACLs and a documented network policy. Until that
 work lands, production extraction remains disabled and this prototype is not a
 sandbox claim.
+
+## Step 5 shared worker supervision
+
+Process ownership and bounded pipe supervision now live in
+`recalldesk-worker::supervisor::OwnedWorker`. Windows launch continues through
+the verified suspended AppContainer launcher, explicit inherited-handle list,
+token checks and Job Object assignment before resume. The shared API exposes
+bounded bytes and a protocol adapter; extraction framing, response validation,
+scheduling and resource accounting remain outside it. IPC v5 is unchanged.
+
+The owner terminates the worker, closes owned pipe ends, cancels blocked
+synchronous I/O on Windows, joins transport threads and waits within the
+existing cleanup bound. Confirmed process reaping and I/O completion return a
+reaped outcome. If cleanup cannot be confirmed, the extractor's existing
+cleanup-failure path preserves reservation quarantine. `Drop` attempts cleanup
+as a final backstop; callers still explicitly collect cleanup evidence.
+
+On Windows 11 x64, the five isolation probes passed serially, including the
+allowlisted event positive control and omitted-event negative control. The
+excluded-handle attempt observed `DuplicateHandle` error 6 (`CandidateUnavailable`)
+with the parent event unsignaled. This records that the event was not accessed
+in that run; it does not identify why the excluded numeric value was
+unavailable. Error 50 remains inconclusive, is never accepted as a confirmed
+negative, and its Windows cause remains unverified. No broader handle or
+filesystem/network sandbox claim follows from this probe.
+
+A bounded blocked-pipe lifecycle regression also passed: the shared exchange
+timed out, cleanup canceled I/O, and the process was reaped. Existing actual
+worker crash, timeout, cancellation, malformed IPC, Job Object and reservation
+quarantine tests passed after migration. Standalone release tests continue to
+deny release worker construction. Inference integration and production
+activation remain out of scope.
