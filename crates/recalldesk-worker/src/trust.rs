@@ -156,6 +156,15 @@ fn no_links(path: &Path) -> Result<(), WorkerError> {
 impl VerifiedWorker {
     /// Resolve only the fixed Cargo debug output for the extractor worker.
     pub fn extractor_debug() -> Result<Self, WorkerError> {
+        Self::debug_worker("recalldesk-extractor-worker")
+    }
+
+    /// Resolve only the fixed Cargo debug output for the synthetic inference worker.
+    pub fn inference_debug() -> Result<Self, WorkerError> {
+        Self::debug_worker("recalldesk-inference-worker")
+    }
+
+    fn debug_worker(stem: &str) -> Result<Self, WorkerError> {
         // No production trust is conferred by this path. Cargo's local debug
         // output is the only implicit root supported by this native prototype.
         if !development_allowed() {
@@ -169,9 +178,9 @@ impl VerifiedWorker {
             .join("debug");
         let root = std::fs::canonicalize(&native_root).map_err(|_| WorkerError::TrustRejected)?;
         let basename = if cfg!(windows) {
-            "recalldesk-extractor-worker.exe"
+            format!("{stem}.exe")
         } else {
-            "recalldesk-extractor-worker"
+            stem.to_owned()
         };
         Self::within(&native_root.join(basename), &root)
     }
@@ -189,17 +198,23 @@ impl VerifiedWorker {
     }
 
     fn within(path: &Path, root: &Path) -> Result<Self, WorkerError> {
-        let expected = if cfg!(windows) {
-            "recalldesk-extractor-worker.exe"
-        } else {
-            "recalldesk-extractor-worker"
-        };
-        validate_exact_child(path, root, expected)?;
-        no_links(path)?;
-        if std::fs::canonicalize(path.parent().ok_or(WorkerError::TrustRejected)?)
-            .map_err(|_| WorkerError::TrustRejected)?
-            != root
+        let basename = path
+            .file_name()
+            .ok_or(WorkerError::TrustRejected)?
+            .to_string_lossy();
+        if basename != "recalldesk-extractor-worker.exe"
+            && basename != "recalldesk-extractor-worker"
+            && basename != "recalldesk-inference-worker.exe"
+            && basename != "recalldesk-inference-worker"
         {
+            return Err(WorkerError::TrustRejected);
+        }
+        validate_exact_child(path, root, &basename)?;
+        no_links(path)?;
+        let canonical_parent =
+            std::fs::canonicalize(path.parent().ok_or(WorkerError::TrustRejected)?)
+                .map_err(|_| WorkerError::TrustRejected)?;
+        if canonical_parent != root {
             return Err(WorkerError::TrustRejected);
         }
         let file = std::fs::File::open(path).map_err(|_| WorkerError::TrustRejected)?;
@@ -348,7 +363,23 @@ mod tests {
         if option_env!("RECALLDESK_WORKER_BUILD_PROFILE") != Some("debug") {
             assert!(!development_allowed());
             assert!(VerifiedWorker::extractor_debug().is_err());
+            assert!(VerifiedWorker::inference_debug().is_err());
         }
+    }
+
+    #[test]
+    fn inference_worker_resolver_rejects_unrelated_executable() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let path = root.join(if cfg!(windows) {
+            "recalldesk-inference-worker.exe"
+        } else {
+            "recalldesk-inference-worker"
+        });
+        std::fs::write(&path, b"synthetic inference fixture").unwrap();
+        let verified = VerifiedWorker::within(&path, &root).unwrap();
+        assert_eq!(verified.path(), path);
+        assert!(VerifiedWorker::within(&root.join("untrusted-worker.exe"), &root).is_err());
     }
 
     #[test]

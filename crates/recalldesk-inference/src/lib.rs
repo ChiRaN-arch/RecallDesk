@@ -1,4 +1,4 @@
-//! Inference contracts only. No model loader, file access, worker, or app wiring.
+//! Bounded inference contracts and debug-only synthetic shared-worker adapter.
 
 use std::sync::{
     Arc,
@@ -21,6 +21,9 @@ pub const MAX_DIMENSIONS: usize = 1024;
 pub const MAX_ARTIFACTS: usize = 16;
 pub const MAX_ARTIFACT_BYTES: u64 = 160 * 1024 * 1024;
 pub mod protocol;
+#[doc(hidden)]
+pub mod worker;
+pub use worker::SyntheticInferenceWorker;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
@@ -32,6 +35,40 @@ pub enum Error {
     Cancelled,
     InvalidLifecycle,
     ArtifactRejected,
+    WorkerTrustRejected,
+    WorkerFailed,
+    WorkerTimedOut,
+    CleanupUnconfirmed,
+}
+
+/// Fixed synthetic-only manifest shared by the dedicated debug worker and its parent.
+pub fn synthetic_manifest() -> ModelManifest {
+    ModelManifest {
+        identity: ModelIdentity {
+            repository: "synthetic/model".into(),
+            immutable_revision: "synthetic-r1".into(),
+            manifest_version: 1,
+            manifest_sha256: [1; 32],
+        },
+        artifacts: vec![Artifact {
+            name: "synthetic-vocab.json".into(),
+            byte_len: 1,
+            sha256: [2; 32],
+        }],
+        tokenizer: TokenizerContract {
+            revision: "synthetic-t1".into(),
+            vocabulary_artifact: "synthetic-vocab.json".into(),
+            vocabulary_size: 100,
+            max_tokens: MAX_TOKENS,
+            query_prefix: String::new(),
+            passage_prefix: String::new(),
+        },
+        dimensions: 4,
+        pooling_revision: "synthetic-p1".into(),
+        normalization_revision: "synthetic-n1".into(),
+        runtime_compatibility: "synthetic-only".into(),
+        license_notice: "Synthetic fixture; no model artifact".into(),
+    }
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -396,6 +433,23 @@ mod tests {
             license_notice: "synthetic fixture".into(),
         }
     }
+    #[test]
+    fn release_profile_denies_synthetic_worker_launch() {
+        if !cfg!(debug_assertions) {
+            assert_eq!(
+                SyntheticInferenceWorker::infer(
+                    &TokenBatch {
+                        token_ids: vec![vec![1]],
+                    },
+                    &Cancellation::default(),
+                    std::time::Duration::from_secs(1),
+                )
+                .err(),
+                Some(Error::WorkerTrustRejected)
+            );
+        }
+    }
+
     #[test]
     fn malformed_manifests_rejected() {
         let mut m = manifest();

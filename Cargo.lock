@@ -2758,7 +2758,9 @@ name = "recalldesk-inference"
 version = "0.1.0"
 dependencies = [
  "ort",
+ "recalldesk-worker",
  "sha2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

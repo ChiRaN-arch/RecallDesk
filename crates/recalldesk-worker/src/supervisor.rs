@@ -122,6 +122,8 @@ pub struct OwnedWorker {
     stdin: Option<Box<dyn Write + Send>>,
     stdout: Option<Box<dyn Read + Send>>,
     io_threads: Vec<JoinHandle<()>>,
+    #[cfg(feature = "test-hooks")]
+    force_cleanup_unconfirmed: bool,
 }
 
 impl OwnedWorker {
@@ -144,6 +146,8 @@ impl OwnedWorker {
             stdin: Some(stdin),
             stdout: Some(stdout),
             io_threads: Vec::new(),
+            #[cfg(feature = "test-hooks")]
+            force_cleanup_unconfirmed: false,
         })
     }
 
@@ -176,12 +180,8 @@ impl OwnedWorker {
             }
         }
         let command = windows_command_line(verified.path().as_os_str(), arguments);
-        let native = crate::windows::appcontainer::launch(
-            verified.path(),
-            &command,
-            &handles,
-            memory_limit_bytes,
-        )?;
+        let native =
+            crate::windows::appcontainer::launch(verified, &command, &handles, memory_limit_bytes)?;
         drop((child_stdin, child_stdout, stderr));
         Ok((
             ProcessBackend::Native(native),
@@ -241,6 +241,13 @@ impl OwnedWorker {
 
     pub fn try_wait(&mut self) -> Option<ExitStatus> {
         self.process.try_wait()
+    }
+
+    /// Reports an unconfirmed cleanup after performing real shutdown work.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn force_cleanup_unconfirmed_for_test(&mut self) {
+        self.force_cleanup_unconfirmed = true;
     }
 
     /// Writes one bounded request and reads one bounded response. Workload
@@ -417,10 +424,14 @@ impl OwnedWorker {
                 }
             }
             if self.io_threads.is_empty() {
-                return if self
+                let reaped = self
                     .process
-                    .wait_bounded(until.saturating_duration_since(Instant::now()))
-                {
+                    .wait_bounded(until.saturating_duration_since(Instant::now()));
+                #[cfg(feature = "test-hooks")]
+                if self.force_cleanup_unconfirmed {
+                    return CleanupOutcome::CleanupUnconfirmed;
+                }
+                return if reaped {
                     CleanupOutcome::Reaped
                 } else {
                     CleanupOutcome::CleanupUnconfirmed

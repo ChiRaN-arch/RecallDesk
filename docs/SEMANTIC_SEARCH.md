@@ -1,6 +1,7 @@
 # Semantic search architecture (M6.A)
 
-**Status: M6.B.1 contracts implemented; semantic search remains inactive.**
+**Status: M6.B.2.B.2.4 synthetic worker integration implemented; semantic
+search remains inactive.**
 This document proposes the M6 architecture and verification contracts. The
 independent `recalldesk-inference` crate contains bounded model and inference
 contracts plus a deterministic synthetic backend. It adds no model artifact,
@@ -74,6 +75,44 @@ IDs/batches, response count, cancellation, deadlines and lifecycle. This is a
 pure contract/test backend; it does not launch a process or change extraction
 IPC/worker behavior. As of this protocol acceptance run, all 14 inference
 tests pass with all features; strict Clippy, formatting and diff checks pass.
+
+## M6.B.2.B.2.4 synthetic inference worker integration
+
+The protocol now runs in the dedicated `recalldesk-inference-worker` debug
+executable. The parent resolves only that exact Cargo debug output through
+`VerifiedWorker::inference_debug` and uses shared `OwnedWorker` supervision.
+On Windows it receives the existing AppContainer token checks, explicit
+stdin/stdout/NUL handle allowlist, Job Object process and memory limits,
+controlled environment, deadline/cancellation handling, and confirmed cleanup
+before returning embeddings. Trust, containment, protocol or cleanup failures
+fail closed. There is no in-process fallback, inference-specific launcher, or
+separate supervisor. Extractor IPC v5 and its executable resolver are unchanged.
+
+Protocol v1 has a strict bounded binary codec and frame adapter. It accepts at
+most 8 token sequences, 256 tokens per sequence, 40 KiB request/response
+payloads, and 8 output vectors of at most 1024 dimensions each. The synthetic
+manifest produces 4-dimensional deterministic fixture vectors; the worker
+memory limit is 256 MiB. The parent independently binds results to the request
+ID, deadline, model identity and batch count, then validates dimensions,
+finite values and normalization. Actual subprocess regressions pass for valid
+synthetic output, malformed/oversized frames, forged request/model identity,
+cancellation, deadline expiry, process crash and cleanup-failure propagation.
+The cleanup-failure fixture verifies error propagation after a real termination
+and reap attempt; it does not simulate a kernel process that cannot be reaped.
+Release launch denial is covered by the standalone optimized tests.
+
+On Windows 11 x64, the affected worker/extractor/inference suites passed 394
+tests with zero failures and two ignored helpers under process-local
+low-memory Cargo settings. All nine inference subprocess regressions passed;
+standalone release suites passed 14 worker tests (one ignored) and 16 inference
+library tests. Strict all-feature/all-target Clippy, Rustfmt, Prettier and diff
+checks passed.
+
+This milestone authorizes only debug synthetic inference. No model artifact,
+ONNX session/DLL, personal data, app command, indexing, persistence or semantic
+search activation is present. Production model authenticity, runtime packaging,
+managed resource admission across worker lifetime, and protected release
+worker trust remain future gates.
 
 For a future Windows package, provision the CPU DLL offline in app-owned
 storage, pin its exact SHA-256 and size in a trusted release manifest, and

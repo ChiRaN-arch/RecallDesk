@@ -95,17 +95,13 @@ impl Drop for NativeProcess {
 /// Handles must be live, inheritable and retained through this call.
 /// Only the supplied input, output and optional error handles are inherited.
 pub(crate) fn launch(
-    executable: &Path,
+    verified: &crate::trust::VerifiedWorker,
     command: &std::ffi::OsStr,
     handles: &[HANDLE],
     memory: u64,
 ) -> Result<NativeProcess, crate::WorkerError> {
     if !(2..=3).contains(&handles.len()) {
         return Err(crate::WorkerError::LaunchFailed);
-    }
-    let verified = crate::trust::VerifiedWorker::extractor_debug()?;
-    if executable != verified.path() && executable != verified.canonical_path() {
-        return Err(crate::WorkerError::TrustRejected);
     }
     let name = wide(std::ffi::OsStr::new(&format!(
         "RecallDesk.Synthetic.Native.{}.{}",
@@ -349,5 +345,9 @@ pub fn launch_for_probe(
     handles: &[HANDLE],
     memory: u64,
 ) -> Result<NativeProcess, crate::WorkerError> {
-    launch(executable, command, handles, memory)
+    let verified = crate::trust::VerifiedWorker::extractor_debug()?;
+    if executable != verified.path() && executable != verified.canonical_path() {
+        return Err(crate::WorkerError::TrustRejected);
+    }
+    launch(&verified, command, handles, memory)
 }

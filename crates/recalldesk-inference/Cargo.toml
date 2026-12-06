@@ -7,7 +7,20 @@ description = "Bounded local semantic inference contracts and synthetic test bac
 
 [dependencies]
 sha2 = "=0.11.3"
+recalldesk-worker = { path = "../recalldesk-worker" }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-31"], optional = true }
 
 [features]
 onnx-runtime = ["dep:ort"]
+test-hooks = ["recalldesk-worker/test-hooks"]
+
+[dev-dependencies]
+recalldesk-worker = { path = "../recalldesk-worker", features = ["test-hooks"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_LibraryLoader"] }
+
+[[test]]
+name = "worker"
+path = "tests/worker.rs"
+required-features = ["test-hooks"]

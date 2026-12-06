@@ -403,3 +403,50 @@ a separate activation decision. The inference crate must not add another
 launcher, choose capabilities/handles/environment, execute ONNX inside the
 desktop process, or bypass the shared release trust gate. Steps 1–5 acceptance
 does not approve that integration or close the production gates above.
+
+## M6.B.2.B.2.4 synthetic inference worker integration
+
+This implementation explicitly authorizes debug-only synthetic inference in
+the dedicated `recalldesk-inference-worker` executable. The inference crate
+depends on `recalldesk-worker`; dependency direction remains one-way, and the
+shared worker crate has no workload dependency. `VerifiedWorker::inference_debug`
+resolves only the fixed Cargo debug executable and uses the same open-handle
+identity/recheck and release-profile denial as extraction. The inference
+adapter accepts no executable path, arguments, environment or handle list.
+It launches through `OwnedWorker`, which passes the verified identity to the
+sole Windows AppContainer launcher and retains the established token, fixed
+stdio allowlist, Job Object, deadlines, cancellation, termination, I/O joins
+and confirmed-reap checks. Extraction continues to resolve its own exact
+executable and IPC v5 is unchanged.
+
+Protocol v1 now has a strict bounded binary codec and framed pipe adapter.
+Requests are prevalidated at no more than 8 sequences, 256 tokens per sequence
+and 40 KiB payload; responses are limited to 8 vectors, 1024 dimensions per
+vector and 40 KiB payload. The synthetic manifest sets a 4-dimensional output
+and the shared worker memory limit is 256 MiB. Parent-side `ParentGuard` binds
+the response to the request ID, deadline, model identity and expected batch;
+the adapter separately validates vector count, dimension, finiteness and
+normalization before returning. A worker is used for one inference request and
+must be confirmed reaped before any result is published. Trust, containment,
+protocol, deadline, cancellation, crash or cleanup errors return structured
+failure; there is no in-process fallback.
+
+Actual subprocess regressions cover successful synthetic inference, malformed
+and oversized frames, forged request/model identities, cancellation, deadline,
+crash, cleanup-failure propagation and release denial. The cleanup failure
+case exercises the shared supervisor's test-only unconfirmed-cleanup report
+after its actual termination/reap attempt. It verifies propagation, not an OS
+failure to terminate a process.
+
+Verification on Windows 11 x64 used process-local low-memory Cargo settings
+(`CARGO_BUILD_JOBS=1`, `CARGO_INCREMENTAL=0`, test/dev debug info disabled and
+one codegen unit). The affected worker, extractor and inference suites passed
+394 tests with zero failures and two ignored helpers. All nine inference
+subprocess cases passed. Standalone optimized worker tests passed 14 with one
+ignored helper; inference release-library tests passed 16, including explicit
+debug-launch denial. Strict affected-crate all-feature/all-target Clippy with
+`-D warnings`, Rustfmt, Prettier and `git diff --check` passed.
+
+This remains a contract/integration fixture only. No ONNX Runtime session,
+model artifact, personal data, app/UI command, indexing, persistence or
+production worker trust has been activated. Release launch remains denied.

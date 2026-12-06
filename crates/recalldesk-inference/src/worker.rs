@@ -1,0 +1,288 @@
+//! Debug-only synthetic inference process adapter using shared worker trust and supervision.
+use crate::protocol::{Request, Response};
+use crate::{
+    Cancellation, Embeddings, Error, InferenceRuntime, SyntheticRuntime, TokenBatch, protocol,
+};
+use recalldesk_worker::{
+    WorkerError,
+    supervisor::{
+        CancellationToken, OwnedWorker, SupervisionError, TransportLimits, WorkerProtocol,
+    },
+    trust::VerifiedWorker,
+};
+use std::{
+    ffi::OsString,
+    io::{self, Read, Write},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+const WORKER_MEMORY_LIMIT: u64 = 256 * 1024 * 1024;
+const MAX_WIRE_BYTES: usize = protocol::MAX_FRAME_BYTES + protocol::HEADER_BYTES;
+static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
+
+struct InferProtocol;
+impl WorkerProtocol for InferProtocol {
+    type Error = Error;
+
+    fn write_request(
+        &self,
+        writer: &mut dyn Write,
+        request: &[u8],
+        max_wire_bytes: usize,
+    ) -> Result<(), Self::Error> {
+        if request.len() > protocol::MAX_FRAME_BYTES {
+            return Err(Error::InvalidRequest("request payload limit"));
+        }
+        let frame = protocol::frame(request)?;
+        if frame.len() > max_wire_bytes {
+            return Err(Error::InvalidRequest("request wire limit"));
+        }
+        writer.write_all(&frame).map_err(|_| Error::WorkerFailed)
+    }
+
+    fn read_response(
+        &self,
+        reader: &mut dyn Read,
+        max_wire_bytes: usize,
+    ) -> Result<Vec<u8>, Self::Error> {
+        if max_wire_bytes > MAX_WIRE_BYTES {
+            return Err(Error::InvalidRequest("response wire limit"));
+        }
+        protocol::read_frame(reader)
+    }
+
+    fn is_disconnect(&self, _error: &Self::Error) -> bool {
+        true
+    }
+}
+
+impl CancellationToken for Cancellation {
+    fn is_cancelled(&self) -> bool {
+        self.check().is_err()
+    }
+}
+
+/// One bounded synthetic inference request in a dedicated debug worker.
+/// Construction cannot select an executable, environment, handles or capabilities.
+pub struct SyntheticInferenceWorker;
+
+impl SyntheticInferenceWorker {
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn infer_fixture(
+        mode: &str,
+        batch: &TokenBatch,
+        cancellation: &Cancellation,
+        deadline: Duration,
+    ) -> Result<Embeddings, Error> {
+        if ![
+            "malformed",
+            "forged-id",
+            "forged-model",
+            "oversized",
+            "timeout",
+            "crash",
+            "cleanup-failure",
+        ]
+        .contains(&mode)
+        {
+            return Err(Error::InvalidRequest("unknown synthetic worker fixture"));
+        }
+        Self::infer_inner(Some(mode), batch, cancellation, deadline)
+    }
+
+    pub fn infer(
+        batch: &TokenBatch,
+        cancellation: &Cancellation,
+        deadline: Duration,
+    ) -> Result<Embeddings, Error> {
+        Self::infer_inner(None, batch, cancellation, deadline)
+    }
+
+    fn infer_inner(
+        fixture: Option<&str>,
+        batch: &TokenBatch,
+        cancellation: &Cancellation,
+        deadline: Duration,
+    ) -> Result<Embeddings, Error> {
+        let manifest = crate::synthetic_manifest();
+        manifest.validate()?;
+        batch.validate(&manifest.tokenizer)?;
+        cancellation.check()?;
+        if deadline.is_zero() {
+            return Err(Error::WorkerTimedOut);
+        }
+        let request_id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+        if request_id == 0 {
+            return Err(Error::ResourceExhausted);
+        }
+        let deadline_unix_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Error::WorkerTimedOut)?
+            .as_millis()
+            .checked_add(deadline.as_millis())
+            .and_then(|value| u64::try_from(value).ok())
+            .ok_or(Error::WorkerTimedOut)?;
+        let mut guard = protocol::ParentGuard::new(manifest.clone())?;
+        guard.begin(request_id, deadline_unix_ms, batch.token_ids.len())?;
+        let request = protocol::encode_request(&Request::Infer {
+            request_id,
+            deadline_unix_ms,
+            model: manifest.identity.clone(),
+            batch: batch.clone(),
+        })?;
+
+        let verified = VerifiedWorker::inference_debug().map_err(map_launch_error)?;
+        let mut arguments = vec![OsString::from("--recalldesk-inference-worker")];
+        if let Some(mode) = fixture {
+            arguments.push(OsString::from("--fixture"));
+            arguments.push(OsString::from(mode));
+        }
+        let process = OwnedWorker::launch_debug(verified, &arguments, WORKER_MEMORY_LIMIT)
+            .map_err(map_launch_error)?;
+        #[cfg(feature = "test-hooks")]
+        let mut process = process;
+        #[cfg(feature = "test-hooks")]
+        if fixture == Some("cleanup-failure") {
+            process.force_cleanup_unconfirmed_for_test();
+        }
+        let exchange = process.exchange(
+            request,
+            TransportLimits {
+                max_request_bytes: MAX_WIRE_BYTES,
+                max_response_bytes: MAX_WIRE_BYTES,
+            },
+            cancellation,
+            deadline,
+            InferProtocol,
+        );
+        let cleanup = process.shutdown();
+        if !cleanup.is_confirmed() {
+            return Err(Error::CleanupUnconfirmed);
+        }
+        cancellation.check()?;
+        let response = exchange.map_err(map_supervision_error)?;
+        let response = protocol::decode_response(&response)?;
+        match guard.validate_response(response, current_unix_ms()?)? {
+            Response::Result {
+                embeddings,
+                request_id: _,
+            } => {
+                // Parent validation is independent of worker-side validation.
+                embeddings.validate(&manifest, batch.token_ids.len())?;
+                Ok(embeddings)
+            }
+            Response::Cancelled { .. } => Err(Error::Cancelled),
+            Response::Error { .. } | Response::Stopped => Err(Error::WorkerFailed),
+        }
+    }
+}
+
+fn current_unix_ms() -> Result<u64, Error> {
+    u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Error::WorkerTimedOut)?
+            .as_millis(),
+    )
+    .map_err(|_| Error::WorkerTimedOut)
+}
+
+fn map_launch_error(error: WorkerError) -> Error {
+    match error {
+        WorkerError::TrustRejected => Error::WorkerTrustRejected,
+        WorkerError::CleanupUnconfirmed => Error::CleanupUnconfirmed,
+        _ => Error::WorkerFailed,
+    }
+}
+
+fn map_supervision_error(error: SupervisionError<Error>) -> Error {
+    match error {
+        SupervisionError::Cancelled => Error::Cancelled,
+        SupervisionError::TimedOut => Error::WorkerTimedOut,
+        SupervisionError::CleanupUnconfirmed => Error::CleanupUnconfirmed,
+        _ => Error::WorkerFailed,
+    }
+}
+
+/// Entry point used only by the dedicated synthetic inference worker binary.
+pub fn run_synthetic_worker() -> Result<(), Error> {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.first().map(String::as_str) != Some("--recalldesk-inference-worker") {
+        return Err(Error::InvalidLifecycle);
+    }
+    let fixture = if args.len() == 3 && args[1] == "--fixture" {
+        Some(args[2].as_str())
+    } else if args.len() == 1 {
+        None
+    } else {
+        return Err(Error::InvalidRequest("worker arguments"));
+    };
+    let manifest = crate::synthetic_manifest();
+    let cancellation = Cancellation::default();
+    let mut runtime = SyntheticRuntime::default();
+    runtime.load(manifest.clone(), &cancellation)?;
+    let request_bytes = protocol::read_frame(&mut io::stdin().lock())?;
+    let request = protocol::decode_request(&request_bytes)?;
+    let Request::Infer {
+        request_id,
+        deadline_unix_ms,
+        model,
+        batch,
+    } = request
+    else {
+        return Err(Error::InvalidRequest("one inference request expected"));
+    };
+    if fixture == Some("timeout") {
+        std::thread::sleep(Duration::from_secs(10));
+    }
+    if fixture == Some("crash") {
+        std::process::exit(17);
+    }
+    if current_unix_ms()? > deadline_unix_ms {
+        return Err(Error::WorkerTimedOut);
+    }
+    let mut response = protocol::handle_synthetic(
+        &mut runtime,
+        Request::Infer {
+            request_id,
+            deadline_unix_ms,
+            model,
+            batch,
+        },
+        &manifest,
+        &cancellation,
+        current_unix_ms()?,
+    )?;
+    match fixture {
+        Some("malformed") => {
+            io::stdout()
+                .write_all(&[1, 0, 0, 0, 2, 0, 0, 0, 0xff])
+                .map_err(|_| Error::WorkerFailed)?;
+            return Ok(());
+        }
+        Some("oversized") => {
+            let mut frame = Vec::with_capacity(protocol::HEADER_BYTES);
+            frame.extend_from_slice(&((protocol::MAX_FRAME_BYTES as u32) + 1).to_le_bytes());
+            frame.extend_from_slice(&protocol::PROTOCOL_VERSION.to_le_bytes());
+            io::stdout()
+                .write_all(&frame)
+                .map_err(|_| Error::WorkerFailed)?;
+            return Ok(());
+        }
+        Some("forged-id") => {
+            if let Response::Result { request_id, .. } = &mut response {
+                *request_id = request_id.wrapping_add(1);
+            }
+        }
+        Some("forged-model") => {
+            if let Response::Result { embeddings, .. } = &mut response {
+                embeddings.model.immutable_revision = "forged-r".into();
+            }
+        }
+        _ => {}
+    }
+    let response = protocol::encode_response(&response)?;
+    protocol::write_frame(&mut io::stdout().lock(), &response)
+}
