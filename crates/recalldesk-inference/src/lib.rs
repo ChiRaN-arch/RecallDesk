@@ -12,6 +12,11 @@ pub use provisioning::{
     VerifiedArtifact, VerifiedPackage, VerifiedRuntime, verify_package, verify_runtime,
 };
 
+pub use recalldesk_worker::resources::{
+    AggregateResourceLimits as ResourceLedgerLimits, ResourceAmounts, ResourceBytes,
+    ResourceCategory, ResourceLedger,
+};
+
 /// Compile-time binding pin only; no ONNX session or DLL is loaded by this crate.
 #[cfg(feature = "onnx-runtime")]
 pub type PinnedOrtError = ort::Error;
@@ -232,6 +237,19 @@ pub trait ResourceLease {}
 pub trait ResourceAdmission {
     type Lease: ResourceLease;
     fn reserve(&self, bytes: u64) -> Result<Self::Lease, Error>;
+}
+
+impl ResourceLease for recalldesk_worker::resources::ResourceReservation {}
+impl ResourceAdmission for recalldesk_worker::resources::ResourceLedger {
+    type Lease = recalldesk_worker::resources::ResourceReservation;
+
+    fn reserve(&self, bytes: u64) -> Result<Self::Lease, Error> {
+        let amounts = recalldesk_worker::resources::ResourceAmounts::ZERO.with(
+            recalldesk_worker::resources::ResourceCategory::IpcStaging,
+            recalldesk_worker::resources::ResourceBytes(bytes),
+        );
+        self.reserve(amounts).map_err(|_| Error::ResourceExhausted)
+    }
 }
 
 /// Keeps the caller's shared-ledger lease alive through validation and inference.

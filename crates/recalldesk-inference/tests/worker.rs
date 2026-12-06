@@ -201,6 +201,47 @@ fn repeated_parallel_contained_add_tensor_calls() {
 
 #[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
 #[test]
+fn shared_ledger_mixed_admission_release_and_failed_transition() {
+    let _guard = native_lock();
+    use recalldesk_inference::ResourceLedger;
+    let ledger =
+        ResourceLedger::new(recalldesk_inference::ResourceLedgerLimits::default()).unwrap();
+    let _inference = recalldesk_inference::NativeRuntimeWorker::infer_synthetic_admitted(
+        &[1., 2., 3., 4.],
+        &ledger,
+        &Cancellation::default(),
+        Duration::from_secs(15),
+    )
+    .unwrap();
+    assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
+
+    let mut categories = recalldesk_inference::ResourceAmounts::ZERO;
+    for category in recalldesk_inference::ResourceCategory::ALL {
+        categories = categories.with(category, recalldesk_inference::ResourceBytes(64));
+    }
+    let limits = recalldesk_inference::ResourceLedgerLimits {
+        managed_total: recalldesk_inference::ResourceBytes(64),
+        categories,
+    };
+    let ledger = ResourceLedger::new(limits).unwrap();
+    let _held = ledger
+        .reserve(recalldesk_inference::ResourceAmounts::ZERO.with(
+            recalldesk_inference::ResourceCategory::IpcStaging,
+            recalldesk_inference::ResourceBytes(64),
+        ))
+        .unwrap();
+    assert!(
+        ledger
+            .reserve(recalldesk_inference::ResourceAmounts::ZERO.with(
+                recalldesk_inference::ResourceCategory::WorkerMemory,
+                recalldesk_inference::ResourceBytes(1),
+            ))
+            .is_err()
+    );
+}
+
+#[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
+#[test]
 fn model_tensor_input_and_forged_outputs_fail_closed() {
     let _guard = native_lock();
     let run = |input: &[f32]| {

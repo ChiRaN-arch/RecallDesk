@@ -5,6 +5,9 @@ use crate::{
 };
 use recalldesk_worker::{
     WorkerError,
+    resources::{
+        AggregateResourceLimits, ResourceAmounts, ResourceBytes, ResourceCategory, ResourceLedger,
+    },
     supervisor::{
         CancellationToken, OwnedWorker, SupervisionError, TransportLimits, WorkerProtocol,
     },
@@ -92,7 +95,19 @@ impl NativeRuntimeWorker {
         cancellation: &Cancellation,
         deadline: Duration,
     ) -> Result<[f32; 4], Error> {
-        Self::infer_synthetic_inner(input, cancellation, deadline, None)
+        let ledger = ResourceLedger::new(AggregateResourceLimits::default())
+            .map_err(|_| Error::ResourceExhausted)?;
+        Self::infer_synthetic_inner(input, cancellation, deadline, None, Some(&ledger))
+    }
+
+    /// Synthetic debug inference on an application-owned shared ledger.
+    pub fn infer_synthetic_admitted(
+        input: &[f32],
+        ledger: &ResourceLedger,
+        cancellation: &Cancellation,
+        deadline: Duration,
+    ) -> Result<[f32; 4], Error> {
+        Self::infer_synthetic_inner(input, cancellation, deadline, None, Some(ledger))
     }
 
     #[cfg(feature = "test-hooks")]
@@ -114,7 +129,9 @@ impl NativeRuntimeWorker {
         {
             return Err(Error::InvalidRequest("unknown model fixture"));
         }
-        Self::infer_synthetic_inner(input, cancellation, deadline, Some(mode))
+        let ledger = ResourceLedger::new(AggregateResourceLimits::default())
+            .map_err(|_| Error::ResourceExhausted)?;
+        Self::infer_synthetic_inner(input, cancellation, deadline, Some(mode), Some(&ledger))
     }
 
     fn infer_synthetic_inner(
@@ -122,12 +139,30 @@ impl NativeRuntimeWorker {
         cancellation: &Cancellation,
         deadline: Duration,
         fixture: Option<&str>,
+        ledger: Option<&ResourceLedger>,
     ) -> Result<[f32; 4], Error> {
         let input = crate::native_tensor::validate_input(input)?;
         cancellation.check()?;
         if deadline.is_zero() {
             return Err(Error::WorkerTimedOut);
         }
+        const MIB: u64 = 1024 * 1024;
+        let amounts = ResourceAmounts::ZERO
+            .with(ResourceCategory::ModelBytes, ResourceBytes(512))
+            .with(ResourceCategory::RuntimeMemory, ResourceBytes(256 * MIB))
+            .with(ResourceCategory::WorkerMemory, ResourceBytes(256 * MIB))
+            .with(ResourceCategory::TensorBytes, ResourceBytes(32))
+            .with(ResourceCategory::IpcStaging, ResourceBytes(64))
+            .with(ResourceCategory::RetainedResults, ResourceBytes(16));
+        let _lease = if let Some(ledger) = ledger {
+            Some(
+                ledger
+                    .reserve(amounts)
+                    .map_err(|_| Error::ResourceExhausted)?,
+            )
+        } else {
+            None
+        };
         let started = std::time::Instant::now();
         let _runtime = crate::native_loader::prepare_parent(cancellation)?;
         let _model = crate::synthetic_onnx::prepare(cancellation)?;

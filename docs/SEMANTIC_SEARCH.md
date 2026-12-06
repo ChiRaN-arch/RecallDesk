@@ -369,6 +369,21 @@ after execution but does not prove pre-audit code execution was absent. The
 existing ONNX Runtime, protected-installation, VC++/System32, AppContainer,
 filesystem/network and package-production trust blockers prevent activation.
 
+## M6.B.2.C.1 shared resource ledger
+
+The M4.G aggregate ledger implementation is now workload-independent inside
+`recalldesk-worker::resources`. Extraction retains its existing `resources`
+module API as a compatibility re-export, so its limits, reservations, snapshots,
+RAII transitions and cleanup quarantine behavior are unchanged. Inference can
+use the same ledger and model/runtime/tensor/IPC/retained-result categories.
+
+Admission remains an atomic category and managed-total check. Reservation
+tokens own their accounting until dropped or atomically replaced, and inference
+native requests retain their token through process exchange, confirmed shutdown
+and parent result validation. Failed replacements preserve the prior charge.
+The public native helper accepts an application-owned ledger; synthetic inference
+without an explicit ledger uses an isolated default ledger.
+
 M6 is the V0.2 roadmap work for local embeddings and hybrid retrieval. It must
 reuse the existing extraction segments, database authorization boundary, SQLite
 owner, and aggregate resource controls. The current M5 full-text prototype
