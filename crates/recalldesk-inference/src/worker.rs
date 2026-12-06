@@ -75,12 +75,30 @@ pub struct NativeRuntimeWorker;
 #[cfg(all(windows, feature = "onnx-runtime"))]
 impl NativeRuntimeWorker {
     pub fn initialize(cancellation: &Cancellation, deadline: Duration) -> Result<(), Error> {
+        Self::probe(cancellation, deadline, false)
+    }
+
+    /// Revalidates the embedded model in the contained worker after runtime trust checks.
+    /// No ONNX session or execution is performed.
+    pub fn validate_synthetic_model(
+        cancellation: &Cancellation,
+        deadline: Duration,
+    ) -> Result<(), Error> {
+        Self::probe(cancellation, deadline, true)
+    }
+
+    fn probe(cancellation: &Cancellation, deadline: Duration, model: bool) -> Result<(), Error> {
         cancellation.check()?;
         if deadline.is_zero() {
             return Err(Error::WorkerTimedOut);
         }
         let started = std::time::Instant::now();
         let _prepared = crate::native_loader::prepare_parent(cancellation)?;
+        let _model = if model {
+            Some(crate::synthetic_onnx::prepare(cancellation)?)
+        } else {
+            None
+        };
         cancellation.check()?;
         if deadline <= started.elapsed() {
             return Err(Error::WorkerTimedOut);
@@ -90,7 +108,11 @@ impl NativeRuntimeWorker {
             verified,
             &[
                 OsString::from("--recalldesk-inference-worker"),
-                OsString::from("--native-init"),
+                OsString::from(if model {
+                    "--model-validate"
+                } else {
+                    "--native-init"
+                }),
             ],
             WORKER_MEMORY_LIMIT,
         )
@@ -105,8 +127,13 @@ impl NativeRuntimeWorker {
             }
             return Err(Error::WorkerTimedOut);
         };
+        let request: &[u8] = if model {
+            b"model-validate-v1"
+        } else {
+            b"native-init-v1"
+        };
         let exchange = process.exchange(
-            b"native-init-v1".to_vec(),
+            request.to_vec(),
             TransportLimits {
                 max_request_bytes: MAX_WIRE_BYTES,
                 max_response_bytes: MAX_WIRE_BYTES,
@@ -120,7 +147,7 @@ impl NativeRuntimeWorker {
         }
         cancellation.check()?;
         match exchange.map_err(map_supervision_error)?.as_slice() {
-            b"native-ready-v1" => Ok(()),
+            b"native-ready-v1" | b"model-validated-v1" => Ok(()),
             b"native-rejected-v1" => Err(Error::ArtifactRejected),
             b"native-incompatible-v1" => Err(Error::IncompatibleModel),
             b"native-unavailable-v1" => Err(Error::WorkerTrustRejected),
@@ -132,10 +159,16 @@ impl NativeRuntimeWorker {
 #[cfg(all(windows, feature = "onnx-runtime"))]
 pub fn run_native_worker() -> Result<(), Error> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args != ["--recalldesk-inference-worker", "--native-init"] {
+    let model = args == ["--recalldesk-inference-worker", "--model-validate"];
+    if !model && args != ["--recalldesk-inference-worker", "--native-init"] {
         return Err(Error::InvalidLifecycle);
     }
-    if protocol::read_frame(&mut io::stdin().lock())? != b"native-init-v1" {
+    let expected: &[u8] = if model {
+        b"model-validate-v1"
+    } else {
+        b"native-init-v1"
+    };
+    if protocol::read_frame(&mut io::stdin().lock())? != expected {
         return Err(Error::InvalidRequest("native request"));
     }
     if let Err(error) = crate::native_loader::initialize() {
@@ -146,7 +179,12 @@ pub fn run_native_worker() -> Result<(), Error> {
         };
         return protocol::write_frame(&mut io::stdout().lock(), response);
     }
-    protocol::write_frame(&mut io::stdout().lock(), b"native-ready-v1")
+    if model {
+        crate::synthetic_onnx::prepare(&Cancellation::default())?;
+        protocol::write_frame(&mut io::stdout().lock(), b"model-validated-v1")
+    } else {
+        protocol::write_frame(&mut io::stdout().lock(), b"native-ready-v1")
+    }
 }
 
 impl SyntheticInferenceWorker {

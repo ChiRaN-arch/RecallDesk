@@ -1,0 +1,15 @@
+identity=synthetic/onnx-add@v1
+model=synthetic-add-v1.onnx
+size=154
+sha256=06a53038b9fc5776de947b21b216773d70411e66bfd9bebc5fe04f570c9135bc
+ir_version=9
+opset_domain=ai.onnx
+opset_version=13
+operators=Add
+input=input:FLOAT[1,4]
+initializer=bias:FLOAT[4]:1,2,3,4
+output=output:FLOAT[1,4]
+example_input=1,2,3,4
+example_output=2,4,6,8
+external_data=forbidden
+custom_domains=forbidden

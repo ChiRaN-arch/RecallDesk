@@ -129,6 +129,37 @@ fn pinned_native_runtime_initializes_inside_isolated_worker() {
 
 #[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
 #[test]
+fn pinned_synthetic_model_validates_inside_isolated_worker() {
+    recalldesk_inference::NativeRuntimeWorker::validate_synthetic_model(
+        &Cancellation::default(),
+        Duration::from_secs(15),
+    )
+    .unwrap();
+}
+
+#[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
+#[test]
+fn synthetic_model_probe_honors_cancellation_and_deadline() {
+    let cancellation = Cancellation::default();
+    cancellation.cancel();
+    assert_eq!(
+        recalldesk_inference::NativeRuntimeWorker::validate_synthetic_model(
+            &cancellation,
+            Duration::from_secs(1)
+        ),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(
+        recalldesk_inference::NativeRuntimeWorker::validate_synthetic_model(
+            &Cancellation::default(),
+            Duration::ZERO
+        ),
+        Err(Error::WorkerTimedOut)
+    );
+}
+
+#[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
+#[test]
 fn native_runtime_preflight_honors_cancellation_and_deadline() {
     let cancellation = Cancellation::default();
     cancellation.cancel();
@@ -211,6 +242,13 @@ fn native_runtime_missing_and_tampered_artifacts_fail_closed() {
 fn release_profile_denies_native_runtime_worker() {
     assert_eq!(
         recalldesk_inference::NativeRuntimeWorker::initialize(
+            &Cancellation::default(),
+            Duration::from_secs(1)
+        ),
+        Err(Error::WorkerTrustRejected)
+    );
+    assert_eq!(
+        recalldesk_inference::NativeRuntimeWorker::validate_synthetic_model(
             &Cancellation::default(),
             Duration::from_secs(1)
         ),

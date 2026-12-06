@@ -288,6 +288,44 @@ operator/graph limits and a separate activation decision. It must not change
 extraction IPC, add a frontend native-loader path or enable personal data or
 production persistence.
 
+## M6.B.2.B.4.A synthetic ONNX model gate
+
+The generated, Apache-2.0 synthetic fixture is `synthetic-add-v1.onnx` (154
+bytes; SHA-256
+`06a53038b9fc5776de947b21b216773d70411e66bfd9bebc5fe04f570c9135bc`).
+Its pinned manifest has SHA-256
+`7e81aef01c35fa4db13224e955cde1a93a668a1ee225c26c09f4bdeb3d18d54a`.
+The fixture generator uses only Python's standard library. No model package,
+runtime dependency or download is added. The legacy synthetic-token worker is
+separate; this ONNX graph takes direct `FLOAT` tensors, not token IDs.
+
+The approved graph has IR version 9 and standard-domain opset 13. It has one
+`Add` node named `synthetic_add`, input `input: FLOAT[1,4]`, embedded initializer
+`bias: FLOAT[4] = [1,2,3,4]`, and output `output: FLOAT[1,4]`. For input
+`[1,2,3,4]`, the expected output is `[2,4,6,8]`. There are no other nodes,
+operators, attributes, domains, initializers, inputs or outputs. The parser
+accepts only this exact bounded graph structure, not general ONNX. It consumes
+every field, rejecting external tensor data, custom domains, unknown fields,
+symbolic or unbounded dimensions, other types/opsets/operators and changed
+weights. Model bytes are capped at 512 and tensor bytes at 64; lengths and
+allocation arithmetic are checked. Existing artifact verification binds the
+embedded bytes to pinned size and SHA-256 before graph validation.
+
+The parent and contained worker validate independently. The new worker probe
+retains the debug-only `VerifiedWorker`/`OwnedWorker` route, pinned CPU runtime
+loader, deadline, cancellation and 256 MiB Job Object limit. Release rejects
+the probe. This milestone creates no ONNX session and executes no model.
+
+For B.4.B, session creation must consume the validated model token inside the
+same isolated worker after runtime and graph checks. Accept exactly one input
+tensor of four finite `f32` values shaped `[1,4]` (16 bytes) and one output
+tensor of the same shape and type; reserve input/output bytes with checked
+arithmetic before allocation. Reject extra tensors, dynamic shapes, nonfinite
+values, mismatched names/types/sizes and outputs outside a documented numerical
+tolerance. Compare the known result above in a contained CPU-only regression.
+Use only the pinned CPU provider, existing deadline/cancellation and confirmed
+cleanup. No session API or execution is authorized by B.4.A.
+
 M6 is the V0.2 roadmap work for local embeddings and hybrid retrieval. It must
 reuse the existing extraction segments, database authorization boundary, SQLite
 owner, and aggregate resource controls. The current M5 full-text prototype

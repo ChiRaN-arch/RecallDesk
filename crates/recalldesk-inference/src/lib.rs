@@ -6,6 +6,7 @@ use std::sync::{
 };
 
 mod provisioning;
+pub mod synthetic_onnx;
 pub use provisioning::{
     ArtifactStream, OfflineArtifactSource, PackagePolicy, RuntimePolicy, RuntimeSpec,
     VerifiedArtifact, VerifiedPackage, VerifiedRuntime, verify_package, verify_runtime,

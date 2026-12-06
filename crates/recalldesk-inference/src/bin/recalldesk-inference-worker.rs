@@ -9,7 +9,10 @@ fn main() {
         }
     }
     #[cfg(all(windows, feature = "onnx-runtime"))]
-    if std::env::args().nth(2).as_deref() == Some("--native-init") {
+    if matches!(
+        std::env::args().nth(2).as_deref(),
+        Some("--native-init" | "--model-validate")
+    ) {
         if recalldesk_inference::worker::run_native_worker().is_err() {
             std::process::exit(2);
         }
