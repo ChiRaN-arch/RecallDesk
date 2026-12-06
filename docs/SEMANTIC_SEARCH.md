@@ -1,7 +1,8 @@
 # Semantic search architecture (M6.A)
 
-**Status: M6.B.2.B.2.4 synthetic worker integration implemented; semantic
-search remains inactive.**
+**Status: M6.B.2.B.2.4 synthetic worker integration implemented; M6.B.2.B.3
+verified ONNX Runtime loading is blocked on an absent runtime artifact and
+DLL-level trust evidence; semantic search remains inactive.**
 This document proposes the M6 architecture and verification contracts. The
 independent `recalldesk-inference` crate contains bounded model and inference
 contracts plus a deterministic synthetic backend. It adds no model artifact,
@@ -113,6 +114,48 @@ ONNX session/DLL, personal data, app command, indexing, persistence or semantic
 search activation is present. Production model authenticity, runtime packaging,
 managed resource admission across worker lifetime, and protected release
 worker trust remain future gates.
+
+## M6.B.2.B.3 verified ONNX Runtime loading: blocked
+
+The optional `ort = 2.0.0-rc.15` / `ort-sys = 2.0.0-rc.15` feature set remains
+`std`, `load-dynamic`, and `api-31`; its dynamic loader accepts a runtime whose
+reported version is at least 1.31.x. The official
+[Microsoft.ML.OnnxRuntime 1.31.0 NuGet catalog record](https://api.nuget.org/v3/catalog0/data/2026.10.09.04.46.40/microsoft.ml.onnxruntime.1.31.0.json)
+identifies Microsoft as author, the `rel-1.31.0` source branch at commit
+`402979ac1bef89dcd55add41eaa7277c407599eb`, a 159,626,085-byte package, a
+NuGet package SHA-512 of
+`J7arTn+7nrWdZ+PF2Sl9aNW1/Ba5DCt1ywZ3r5l3LKqzj3w8oC7Cl/uagG3Xp1ivuYJYQAMSuew0ef/74f7XCw==`,
+and a package `LICENSE` file. The base `Microsoft.ML.OnnxRuntime` package is
+the CPU package; GPU variants are separate packages and are not enabled here.
+The [ONNX Runtime MIT license](https://github.com/microsoft/onnxruntime/blob/main/LICENSE)
+and [third-party notices](https://github.com/microsoft/onnxruntime/blob/main/ThirdPartyNotices.txt)
+are upstream references. The package metadata confirms a license file, but
+its exact license and notice contents were not inspected. This metadata
+establishes a compatible release candidate, not the identity or redistribution
+contents of an extracted DLL.
+
+No `onnxruntime.dll` or NuGet package is present in the workspace or local
+NuGet package cache. The NuGet SHA-512 authenticates the package archive, not
+the DLL's required SHA-256. No DLL-level digest, archive member inventory,
+native dependency inventory, or package-contained notice verification is
+available without the artifact. No hash has been guessed and no runtime was
+downloaded. Consequently no native load was authorized or attempted, and there
+is no valid-load, native-path, dependency-substitution, loader-deadline, or
+actual ORT memory/cleanup acceptance evidence.
+
+The existing offline verifier rejects untrusted policy digests, wrong
+versions/names, malformed names, missing bytes, size mismatches, and tampering;
+its source contract is not a filesystem-handle or DLL-loader trust boundary.
+The runtime remains disabled in normal builds and no `ort::init_from` call is
+made. Before enabling debug loading, provision the exact CPU package offline
+and record its source and archive digest, extract and pin the DLL's exact
+SHA-256 and size, verify its architecture/version and all non-System32
+dependencies, and review the exact package license/notices. The isolated
+inference worker must then verify a reparse-free trusted path and stable file
+identity, use only a restricted absolute-path Windows load with an allowlisted
+dependency directory, and retain its existing 256 MiB Job Object, deadline,
+and confirmed cleanup boundary. No release path, extraction IPC v5, or
+inference protocol change is authorized by this blocked acceptance.
 
 For a future Windows package, provision the CPU DLL offline in app-owned
 storage, pin its exact SHA-256 and size in a trusted release manifest, and

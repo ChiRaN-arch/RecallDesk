@@ -80,6 +80,29 @@ inheritance boundary, dependency and runtime-library review, and personal-source
 authorization/lifecycle controls. Job Objects provide resource/process-tree
 containment, not filesystem or network isolation.
 
+## M6.B.2.B.3 ONNX Runtime loading gate
+
+The inference worker currently performs synthetic protocol work only. Its
+optional `ort` binding is not loaded, `ORT_DYLIB_PATH` is not read, and the
+worker has no runtime-path argument or fallback loader. No runtime DLL or
+NuGet package is present in the workspace or local NuGet cache. The official
+NuGet catalog identifies a compatible 1.31.0 CPU package and its package-level
+SHA-512, but that does not provide the extracted DLL's pinned SHA-256 or its
+dependency inventory. See the [semantic runtime provenance and blocker](SEMANTIC_SEARCH.md#m6b2b3-verified-onnx-runtime-loading-blocked).
+
+Do not pass a caller-selected DLL path or trust `ORT_DYLIB_PATH`. Any future
+debug-only load must remain inside the verified inference worker and its
+existing AppContainer/Job Object supervision. Before loading, verify an exact
+trusted artifact digest and size through an open stable file handle; reject
+relative/dot-segment paths, path aliases, symlinks/reparse points, writable or
+untrusted roots, and file identity changes. Restrict Windows DLL resolution to
+the verified runtime directory and System32, and separately authenticate each
+non-System32 dependency. Use the existing worker deadline, 256 MiB memory cap,
+and confirmed process/I/O cleanup; a timed-out in-process initialization is not
+acceptable. Because the runtime and dependency evidence are absent, this
+loading policy is not implemented or enabled, release denial is unchanged,
+and extraction IPC v5 is untouched.
+
 ## Windows verification (2026-12-05)
 
 The G.3 baseline was 325 extractor tests passing with one ignored and 427

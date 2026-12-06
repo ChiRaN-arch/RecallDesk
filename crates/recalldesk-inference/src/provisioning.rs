@@ -421,6 +421,20 @@ mod tests {
             ),
             Err(Error::ArtifactRejected)
         ));
+        let incompatible = RuntimeSpec {
+            version: "1.30.0".into(),
+            artifact: spec.artifact.clone(),
+        };
+        assert!(matches!(
+            verify_runtime(
+                &incompatible,
+                &Allow(spec.artifact.sha256),
+                &source,
+                &admission,
+                &Cancellation::default()
+            ),
+            Err(Error::InvalidManifest("runtime specification"))
+        ));
         let runtime = verify_runtime(
             &spec,
             &Allow(spec.artifact.sha256),
@@ -433,6 +447,21 @@ mod tests {
         assert_eq!(admission.live.get(), 1);
         drop(runtime);
         assert_eq!(admission.live.get(), 0);
+        let missing = Source {
+            name: "onnxruntime.dll".into(),
+            bytes: Vec::new(),
+        };
+        assert!(matches!(
+            verify_runtime(
+                &spec,
+                &Allow(spec.artifact.sha256),
+                &missing,
+                &admission,
+                &Cancellation::default()
+            ),
+            Err(Error::ArtifactRejected)
+        ));
+        assert_eq!(admission.live.get(), 0);
         let bad = RuntimeSpec {
             version: "1.31.0".into(),
             artifact: Artifact {
@@ -441,5 +470,17 @@ mod tests {
             },
         };
         assert!(matches!(bad.validate(), Err(Error::InvalidManifest(_))));
+        let unsafe_path = RuntimeSpec {
+            version: "1.31.0".into(),
+            artifact: Artifact {
+                name: "../onnxruntime.dll".into(),
+                byte_len: 4,
+                sha256: digest(b"data"),
+            },
+        };
+        assert!(matches!(
+            unsafe_path.validate(),
+            Err(Error::InvalidManifest("runtime specification"))
+        ));
     }
 }
