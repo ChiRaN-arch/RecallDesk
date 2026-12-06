@@ -17,13 +17,39 @@ use recalldesk_worker::{
 use std::{
     ffi::OsString,
     io::{self, Read, Write},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const WORKER_MEMORY_LIMIT: u64 = 256 * 1024 * 1024;
 const MAX_WIRE_BYTES: usize = protocol::MAX_FRAME_BYTES + protocol::HEADER_BYTES;
 static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(windows)]
+fn sampled_working_set(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::{
+            ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+            Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ},
+        },
+    };
+    let handle =
+        unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let mut counters = PROCESS_MEMORY_COUNTERS {
+        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        ..Default::default()
+    };
+    let ok = unsafe { GetProcessMemoryInfo(handle, &mut counters, counters.cb) } != 0;
+    unsafe { CloseHandle(handle) };
+    ok.then_some(counters.WorkingSetSize as u64)
+}
 
 struct InferProtocol;
 impl WorkerProtocol for InferProtocol {

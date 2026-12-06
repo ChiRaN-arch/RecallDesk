@@ -194,9 +194,40 @@ impl VerifiedMiniLm {
     }
 
     #[cfg(all(windows, feature = "onnx-runtime"))]
+    pub(crate) fn grant_debug_model_read(root: &std::path::Path) -> Result<(), Error> {
+        let model = root.join("model.onnx");
+        let status = std::process::Command::new("icacls.exe")
+            .arg(&model)
+            .args(["/grant", "*S-1-15-2-1:R"])
+            .status()
+            .map_err(|_| Error::ArtifactRejected)?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(Error::ArtifactRejected)
+        }
+    }
+
+    #[cfg(all(windows, feature = "onnx-runtime"))]
+    pub(crate) fn revoke_debug_model_read(root: &std::path::Path) -> Result<(), Error> {
+        let model = root.join("model.onnx");
+        let status = std::process::Command::new("icacls.exe")
+            .arg(&model)
+            .args(["/remove", "*S-1-15-2-1"])
+            .status()
+            .map_err(|_| Error::CleanupUnconfirmed)?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(Error::CleanupUnconfirmed)
+        }
+    }
+
+    #[cfg(all(windows, feature = "onnx-runtime"))]
     pub(crate) fn cleanup_debug_package() -> Result<(), Error> {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/debug/recalldesk-minilm-package");
+        Self::revoke_debug_model_read(&root)?;
         std::fs::remove_dir_all(root).map_err(|_| Error::CleanupUnconfirmed)
     }
 }

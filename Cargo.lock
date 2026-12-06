@@ -2729,6 +2729,7 @@ dependencies = [
  "lopdf",
  "quick-xml",
  "recalldesk-database",
+ "recalldesk-inference",
  "recalldesk-worker",
  "serde",
  "serde_json",
@@ -2760,6 +2761,7 @@ dependencies = [
  "ort",
  "recalldesk-worker",
  "sha2",
+ "unicode-normalization",
  "windows-sys 0.61.2",
 ]
 
