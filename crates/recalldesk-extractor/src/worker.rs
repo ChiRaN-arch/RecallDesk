@@ -337,7 +337,8 @@ impl SpawnedWorker {
         mode: Option<&str>,
     ) -> Result<Self, IpcError> {
         budget.validate().map_err(|_| IpcError::OversizedMessage)?;
-        let verified = crate::worker_trust::VerifiedWorker::development(executable)?;
+        let verified = crate::worker_trust::VerifiedWorker::development(executable)
+            .map_err(crate::worker_trust::map_worker_error)?;
         let mut command = Command::new(&verified.path);
         command
             .arg("--recalldesk-extractor-worker")
@@ -352,7 +353,8 @@ impl SpawnedWorker {
         if let Some(mode) = mode {
             command.arg("--synthetic-fixture").arg(mode);
         }
-        crate::worker_trust::controlled_environment(&mut command)?;
+        crate::worker_trust::controlled_environment(&mut command)
+            .map_err(crate::worker_trust::map_worker_error)?;
         command.current_dir(&verified.directory);
         command.args([
             "--request-limit",
@@ -398,7 +400,9 @@ impl SpawnedWorker {
             "--parsing-duration-ns",
             &budget.limits.parsing_duration.as_nanos().to_string(),
         ]);
-        verified.identity_unchanged()?;
+        verified
+            .identity_unchanged()
+            .map_err(crate::worker_trust::map_worker_error)?;
         #[cfg(windows)]
         let process =
             WorkerProcess::native_command(&command, budget.limits.max_worker_memory_bytes)?;

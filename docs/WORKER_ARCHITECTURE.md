@@ -1,6 +1,11 @@
 # Shared native worker architecture proposal
 
-**Status: design only.** No source modules or dependencies move in this work.
+**Status: migration Step 1 complete.** The independent `recalldesk-worker`
+crate now provides workload-independent error, executable identity, exact-child
+path and cleanup contracts. Extractor trust internals return `WorkerError` and
+map it explicitly to extraction `IpcError` at the spawn boundary. Native launch,
+containment and supervision remain in extractor; the production trust gate
+remains closed.
 The goal is an independent `recalldesk-worker` crate that owns reusable
 security-critical process infrastructure while each workload owns its wire
 protocol, request validation and result semantics.
@@ -82,9 +87,9 @@ ledger and publication gate. It must never return a successful partial frame.
 
 ## Migration sequence
 
-1. **Inventory and freeze contracts:** preserve current extractor launch,
-   worker identity, IPC v5 behavior, Job Object budgets, deadlines, and cleanup
-   transitions as baseline regressions. Add no inference process use yet.
+1. **Inventory and freeze contracts (complete):** preserve current extractor
+   launch, worker identity, IPC v5 behavior, Job Object budgets, deadlines, and
+   cleanup transitions as baseline regressions. Add no inference process use yet.
 2. **Extract trust primitives:** move `worker_trust.rs` to shared crate with
    behavior-preserving tests. Keep extraction's crate-private adapter and
    constructors; release remains closed.
@@ -129,6 +134,24 @@ ledger and publication gate. It must never return a successful partial frame.
 - No unrestricted fallback under any launch, token, containment or IPC error.
   No personal source, persistence, ONNX, GPU or production activation in this
   migration.
+
+## Step 1 verification (Windows 11 x64)
+
+With process-local `CARGO_BUILD_JOBS=1`, `CARGO_INCREMENTAL=0`,
+`CARGO_PROFILE_{TEST,DEV}_DEBUG=0`, and
+`CARGO_PROFILE_{TEST,DEV}_CODEGEN_UNITS=1`:
+
+| Check | Result |
+| --- | --- |
+| `cargo test -p recalldesk-worker -p recalldesk-extractor -p recalldesk-inference --all-features --locked -j 1 --quiet` | 376 passed, 0 failed, 1 ignored (worker 3; extractor 359, including one doc test; inference 14) |
+| `cargo clippy --workspace --all-features --all-targets --locked -j 1 -- -D warnings` | Passed |
+| `cargo fmt --all --check` and `git diff --check` | Passed |
+
+Regression coverage includes all `WorkerError` to `IpcError` variants,
+unconfirmed cleanup mapping, open-handle identity changes, exact-child path
+rejection, and the existing Windows native launch, AppContainer, Job Object,
+IPC, cancellation, crash and reservation-cleanup suites. This is Step 1
+evidence only; migration steps 2–7 and production trust remain open.
 
 ## Risks and blockers
 

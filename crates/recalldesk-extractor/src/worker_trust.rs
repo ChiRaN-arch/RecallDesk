@@ -1,11 +1,23 @@
 /// Native synthetic worker launch policy. Release extraction stays disabled until
 /// the packaged executable and its runtime libraries have verified trust evidence.
 use crate::IpcError;
+use recalldesk_worker::WorkerError;
 use std::path::{Component, Path, PathBuf};
+
+pub(crate) fn map_worker_error(error: WorkerError) -> IpcError {
+    match error {
+        WorkerError::CleanupUnconfirmed => IpcError::CleanupUnconfirmed,
+        WorkerError::TrustRejected | WorkerError::LaunchFailed => IpcError::Io,
+        WorkerError::ProtocolFailed => IpcError::MalformedMessage,
+        WorkerError::TimedOut | WorkerError::Cancelled => IpcError::Io,
+    }
+}
 
 /// Controlled environment: clears all inherited environment variables and
 /// supplies only SystemRoot and WINDIR on Windows.
-pub(crate) fn controlled_environment(command: &mut std::process::Command) -> Result<(), IpcError> {
+pub(crate) fn controlled_environment(
+    command: &mut std::process::Command,
+) -> Result<(), WorkerError> {
     command.env_clear();
     #[cfg(windows)]
     {
@@ -15,7 +27,7 @@ pub(crate) fn controlled_environment(command: &mut std::process::Command) -> Res
         let size =
             unsafe { GetWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
         if size == 0 || size >= buffer.len() {
-            return Err(IpcError::Io);
+            return Err(WorkerError::LaunchFailed);
         }
         let directory = std::ffi::OsString::from_wide(&buffer[..size]);
         command
@@ -33,7 +45,7 @@ pub(crate) struct VerifiedWorker {
     identity: FileIdentity,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct FileIdentity {
     length: u64,
     modified: Option<std::time::SystemTime>,
@@ -44,8 +56,8 @@ struct FileIdentity {
 }
 
 impl FileIdentity {
-    fn from_file(file: &std::fs::File) -> Result<Self, IpcError> {
-        let metadata = file.metadata().map_err(|_| IpcError::Io)?;
+    fn from_file(file: &std::fs::File) -> Result<Self, WorkerError> {
+        let metadata = file.metadata().map_err(|_| WorkerError::TrustRejected)?;
         #[cfg(windows)]
         let (volume, index) = {
             use std::os::windows::io::AsRawHandle;
@@ -54,7 +66,7 @@ impl FileIdentity {
             };
             let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
             if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-                return Err(IpcError::Io);
+                return Err(WorkerError::TrustRejected);
             }
             (
                 info.dwVolumeSerialNumber,
@@ -82,22 +94,23 @@ fn clean_absolute(path: &Path) -> bool {
         })
 }
 
-fn no_links(path: &Path) -> Result<(), IpcError> {
+fn no_links(path: &Path) -> Result<(), WorkerError> {
     let mut prefix = PathBuf::new();
     for component in path.components() {
         prefix.push(component.as_os_str());
         if matches!(component, Component::Prefix(_)) || !prefix.has_root() {
             continue;
         }
-        let metadata = std::fs::symlink_metadata(&prefix).map_err(|_| IpcError::Io)?;
+        let metadata =
+            std::fs::symlink_metadata(&prefix).map_err(|_| WorkerError::TrustRejected)?;
         if metadata.file_type().is_symlink() {
-            return Err(IpcError::Io);
+            return Err(WorkerError::TrustRejected);
         }
         #[cfg(windows)]
         {
             use std::os::windows::fs::MetadataExt;
             if metadata.file_attributes() & 0x400 != 0 {
-                return Err(IpcError::Io);
+                return Err(WorkerError::TrustRejected);
             }
         }
     }
@@ -105,22 +118,22 @@ fn no_links(path: &Path) -> Result<(), IpcError> {
 }
 
 impl VerifiedWorker {
-    pub(crate) fn development(path: &Path) -> Result<Self, IpcError> {
+    pub(crate) fn development(path: &Path) -> Result<Self, WorkerError> {
         // No production trust is conferred by this path. Cargo's local debug
         // output is the only implicit root supported by this native prototype.
         if !development_allowed() {
-            return Err(IpcError::Io);
+            return Err(WorkerError::TrustRejected);
         }
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
             .join("target")
             .join("debug");
-        let root = std::fs::canonicalize(root).map_err(|_| IpcError::Io)?;
+        let root = std::fs::canonicalize(root).map_err(|_| WorkerError::TrustRejected)?;
         Self::within(path, &root)
     }
 
-    fn within(path: &Path, root: &Path) -> Result<Self, IpcError> {
+    fn within(path: &Path, root: &Path) -> Result<Self, WorkerError> {
         let expected = if cfg!(windows) {
             "recalldesk-extractor-worker.exe"
         } else {
@@ -130,23 +143,24 @@ impl VerifiedWorker {
             || !clean_absolute(root)
             || path.file_name() != Some(std::ffi::OsStr::new(expected))
         {
-            return Err(IpcError::Io);
+            return Err(WorkerError::TrustRejected);
         }
         no_links(path)?;
-        if std::fs::canonicalize(path.parent().ok_or(IpcError::Io)?).map_err(|_| IpcError::Io)?
+        if std::fs::canonicalize(path.parent().ok_or(WorkerError::TrustRejected)?)
+            .map_err(|_| WorkerError::TrustRejected)?
             != root
         {
-            return Err(IpcError::Io);
+            return Err(WorkerError::TrustRejected);
         }
-        let file = std::fs::File::open(path).map_err(|_| IpcError::Io)?;
-        let metadata = file.metadata().map_err(|_| IpcError::Io)?;
+        let file = std::fs::File::open(path).map_err(|_| WorkerError::TrustRejected)?;
+        let metadata = file.metadata().map_err(|_| WorkerError::TrustRejected)?;
         if !metadata.is_file()
             || std::fs::symlink_metadata(path)
-                .map_err(|_| IpcError::Io)?
+                .map_err(|_| WorkerError::TrustRejected)?
                 .file_type()
                 .is_symlink()
         {
-            return Err(IpcError::Io);
+            return Err(WorkerError::TrustRejected);
         }
         let identity = FileIdentity::from_file(&file)?;
         Ok(Self {
@@ -157,13 +171,13 @@ impl VerifiedWorker {
         })
     }
 
-    pub(crate) fn identity_unchanged(&self) -> Result<(), IpcError> {
+    pub(crate) fn identity_unchanged(&self) -> Result<(), WorkerError> {
         no_links(&self.path)?;
-        let current = std::fs::File::open(&self.path).map_err(|_| IpcError::Io)?;
+        let current = std::fs::File::open(&self.path).map_err(|_| WorkerError::TrustRejected)?;
         if FileIdentity::from_file(&current)? != self.identity
             || FileIdentity::from_file(&self.file)? != self.identity
         {
-            return Err(IpcError::Io);
+            return Err(WorkerError::TrustRejected);
         }
         Ok(())
     }
@@ -176,6 +190,34 @@ fn development_allowed() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use recalldesk_worker::CleanupOutcome;
+
+    #[test]
+    fn worker_errors_map_explicitly_at_the_ipc_boundary() {
+        for (worker, ipc) in [
+            (WorkerError::TrustRejected, IpcError::Io),
+            (WorkerError::LaunchFailed, IpcError::Io),
+            (WorkerError::ProtocolFailed, IpcError::MalformedMessage),
+            (WorkerError::TimedOut, IpcError::Io),
+            (WorkerError::Cancelled, IpcError::Io),
+            (
+                WorkerError::CleanupUnconfirmed,
+                IpcError::CleanupUnconfirmed,
+            ),
+        ] {
+            assert_eq!(map_worker_error(worker), ipc);
+        }
+        assert_eq!(
+            CleanupOutcome::CleanupUnconfirmed
+                .error()
+                .map_err(map_worker_error),
+            Err(IpcError::CleanupUnconfirmed)
+        );
+        assert_eq!(
+            CleanupOutcome::Reaped.error().map_err(map_worker_error),
+            Ok(())
+        );
+    }
     #[test]
     fn rejects_uncontrolled_paths_and_production_policy() {
         assert!(
@@ -227,7 +269,14 @@ mod tests {
         let verified = VerifiedWorker::within(&path, &root).unwrap();
         assert!(verified.identity_unchanged().is_ok());
         std::fs::write(&path, b"changed synthetic identity bytes").unwrap();
-        assert!(verified.identity_unchanged().is_err());
+        assert_eq!(
+            verified.identity_unchanged(),
+            Err(WorkerError::TrustRejected)
+        );
+        assert_ne!(
+            FileIdentity::from_file(&verified.file).unwrap(),
+            verified.identity
+        );
     }
 
     #[test]

@@ -2729,6 +2729,7 @@ dependencies = [
  "lopdf",
  "quick-xml",
  "recalldesk-database",
+ "recalldesk-worker",
  "serde",
  "serde_json",
  "tempfile",
@@ -2770,6 +2771,10 @@ dependencies = [
  "tempfile",
  "time",
 ]
+
+[[package]]
+name = "recalldesk-worker"
+version = "0.1.0"
 
 [[package]]
 name = "redox_syscall"
