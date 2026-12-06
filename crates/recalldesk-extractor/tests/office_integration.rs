@@ -162,6 +162,7 @@ fn index_pdf_fixture() -> Vec<u8> {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 fn synthetic_index_bridge_roundtrips_all_supported_formats() {
     use recalldesk_database::{
         CancellationToken, ContentLimits, Database, DatabaseOptions, RootOptions,
@@ -298,6 +299,7 @@ fn index_wait(manager: &JobManager, id: JobId) {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 fn synthetic_index_rejects_stale_disabled_changed_and_failed_replacement() {
     use recalldesk_database::{CancellationToken, ContentLimits, Error as DbError, RootOptions};
     use recalldesk_extractor::{SyntheticIndexError, submit_synthetic_index};
@@ -513,6 +515,7 @@ fn synthetic_index_rejects_stale_disabled_changed_and_failed_replacement() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 fn dropped_synthetic_ticket_cancels_and_releases_result_slot() {
     use recalldesk_database::CancellationToken;
     use recalldesk_extractor::submit_synthetic_index;
@@ -560,6 +563,7 @@ fn dropped_synthetic_ticket_cancels_and_releases_result_slot() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 fn synthetic_partial_result_keeps_status_and_coordinate() {
     use recalldesk_database::{CancellationToken, ContentLimits, ContentState};
     use recalldesk_extractor::{
@@ -651,6 +655,7 @@ fn take_result(
 }
 
 #[test]
+#[cfg(debug_assertions)]
 fn contained_worker_roundtrips_all_office_formats_with_isolated_contracts() {
     let budget = ResourceBudget::default();
     let cases = [
@@ -706,6 +711,7 @@ fn contained_worker_roundtrips_all_office_formats_with_isolated_contracts() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 fn job_manager_mixed_formats_are_isolated_and_recover_after_malformed_input() {
     let budget = ResourceBudget::default();
     let manager = JobManager::new(
@@ -763,6 +769,7 @@ fn job_manager_mixed_formats_are_isolated_and_recover_after_malformed_input() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 fn g6_isolated_mixed_format_stress_measures_reservations_and_backpressure() {
     const MIB: u64 = 1024 * 1024;
     let mut budget = ResourceBudget::default();
@@ -957,6 +964,7 @@ fn g6_isolated_mixed_format_stress_measures_reservations_and_backpressure() {
 
 #[cfg(windows)]
 #[test]
+#[cfg(debug_assertions)]
 fn g6_worker_creation_cleanup_stress_holds_workers_for_memory_sampling() {
     let budget = ResourceBudget::default();
     let request = request(DocumentFormat::Synthetic, vec![b'x'; 64 * 1024], 300);
@@ -1051,6 +1059,7 @@ fn direct_registry_office_admission_stays_contained() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 fn resolved_metadata_preserves_ordinals_and_rejects_missing_references() {
     use recalldesk_extractor::{ResolvedMetadata, SourceLocation, ValidatedContent, WorksheetId};
     let budget = ResourceBudget::default();

@@ -1,3 +1,5 @@
+#![cfg(debug_assertions)]
+
 #[allow(dead_code)]
 #[path = "support/office.rs"]
 mod fixtures;

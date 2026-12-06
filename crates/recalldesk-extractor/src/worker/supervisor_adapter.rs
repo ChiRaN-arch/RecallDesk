@@ -292,7 +292,7 @@ fn map_ipc_error(error: IpcError) -> ExtractionFailure {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, windows, debug_assertions))]
 mod launch_cleanup_tests {
     use super::*;
     use std::path::Path;

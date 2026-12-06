@@ -349,6 +349,7 @@ mod handle_evidence_tests {
     }
 }
 
+#[cfg(all(debug_assertions, windows))]
 fn run(mode: &str) {
     let executable = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/debug/recalldesk-extractor-worker.exe");
@@ -356,10 +357,12 @@ fn run(mode: &str) {
     probe(&executable, mode).unwrap();
 }
 #[test]
+#[cfg(all(debug_assertions, windows))]
 fn appcontainer_ipc() {
     run("ipc");
 }
 #[test]
+#[cfg(all(debug_assertions, windows))]
 fn appcontainer_excluded_handle() {
     let executable = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/debug/recalldesk-extractor-worker.exe");
@@ -378,14 +381,17 @@ fn appcontainer_excluded_handle() {
     panic!("no definitive excluded-handle result in {MAX_DEFINITIVE_ATTEMPTS} bounded attempts");
 }
 #[test]
+#[cfg(all(debug_assertions, windows))]
 fn appcontainer_network() {
     run("network");
 }
 #[test]
+#[cfg(all(debug_assertions, windows))]
 fn appcontainer_child() {
     run("child");
 }
 #[test]
+#[cfg(all(debug_assertions, windows))]
 fn appcontainer_filesystem() {
     run("filesystem");
 }

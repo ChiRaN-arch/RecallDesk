@@ -148,6 +148,64 @@ fn native_runtime_preflight_honors_cancellation_and_deadline() {
     );
 }
 
+#[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
+#[test]
+fn native_runtime_actual_cancellation_and_short_deadline_fail_closed() {
+    let cancellation = Cancellation::default();
+    let signal = cancellation.clone();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(60));
+        signal.cancel();
+    });
+    assert_eq!(
+        recalldesk_inference::NativeRuntimeWorker::initialize(
+            &cancellation,
+            Duration::from_secs(5)
+        ),
+        Err(Error::Cancelled)
+    );
+    canceller.join().unwrap();
+    assert!(matches!(
+        recalldesk_inference::NativeRuntimeWorker::initialize(
+            &Cancellation::default(),
+            Duration::from_millis(1)
+        ),
+        Err(Error::WorkerTimedOut | Error::CleanupUnconfirmed)
+    ));
+}
+
+#[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
+#[test]
+fn native_runtime_missing_and_tampered_artifacts_fail_closed() {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/onnxruntime-acquisition/extracted/win-x64");
+    let core = directory.join("onnxruntime.dll");
+    let missing = directory.join("onnxruntime.acceptance-missing");
+    if core.exists() {
+        std::fs::rename(&core, &missing).unwrap();
+        let result = recalldesk_inference::NativeRuntimeWorker::initialize(
+            &Cancellation::default(),
+            Duration::from_secs(5),
+        );
+        std::fs::rename(&missing, &core).unwrap();
+        assert_eq!(result, Err(Error::ArtifactRejected));
+    }
+
+    let helper = directory.join("onnxruntime_providers_shared.dll");
+    if helper.exists() {
+        let backup = directory.join("onnxruntime_providers_shared.acceptance-backup");
+        std::fs::copy(&helper, &backup).unwrap();
+        std::fs::write(&helper, b"tampered acceptance fixture").unwrap();
+        let result = recalldesk_inference::NativeRuntimeWorker::initialize(
+            &Cancellation::default(),
+            Duration::from_secs(5),
+        );
+        std::fs::copy(&backup, &helper).unwrap();
+        std::fs::remove_file(&backup).unwrap();
+        assert_eq!(result, Err(Error::ArtifactRejected));
+    }
+}
+
 #[cfg(all(windows, feature = "onnx-runtime", not(debug_assertions)))]
 #[test]
 fn release_profile_denies_native_runtime_worker() {

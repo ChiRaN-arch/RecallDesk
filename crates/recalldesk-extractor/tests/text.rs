@@ -329,6 +329,7 @@ fn cancellation_prevents_segments() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 fn worker_process_extracts_text_end_to_end() {
     let budget = ResourceBudget::default();
     let executable = std::path::PathBuf::from(env!("CARGO_BIN_EXE_recalldesk-extractor-worker"));
@@ -437,6 +438,7 @@ fn safe_content_hints_do_not_execute_source() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 fn worker_receives_decoded_and_segment_limits() {
     let mut budget = ResourceBudget::default();
     budget.limits.max_decoded_text_bytes = 2048;

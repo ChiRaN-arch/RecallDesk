@@ -1,5 +1,13 @@
 # Architecture
 
+## V1.0 direction and boundaries
+
+The [V1.0 product scope](PRD.md) extends authorized search across supported text, image, audio and video content. M5 owns full-text retrieval; M6 owns local embeddings and hybrid retrieval; M8 and M9 own media-specific observations; M10 owns project-level context. M7 presents these capabilities through a universal quick-search launcher, intelligent previews and bounded natural-language filters. M11 consumes their authorized signals for file relationships, versions, collections, offline-drive history, observed activity and local ranking. Each result must retain source identity, observation/provenance, coverage and limit state. Derived similarity, versions and activity are evidence-based suggestions, not proof of current file state.
+
+New analysis belongs behind Tauri-independent services and the existing database-owned authorization boundary. Future schemas need new migrations; candidate selection must enforce enabled-root membership before limits. Native path blobs remain identity. Work stays bounded, cancellable and resource-adaptive, with CPU-only operation and optional acceleration. Original user files remain read-only; offline-drive memory is retained local observation subject to user controls. Production persistence still requires its managed-storage gate and separate milestone authorization.
+
+Typed results and provenance can support a future V2.0 assistant, but V1.0 does not add an LLM runtime, chat service, prompt storage, generative summary path or assistant UI. The descriptions below record current and historical implementation status; this section is a target architecture, not an activation of planned features.
+
 M4.G.4 confines synthetic worker resolution to the local debug Cargo output,
 clears inherited environment, controls working directory and rejects release
 worker launches. See [worker trust policy](WORKER_TRUST.md) for the launch audit,

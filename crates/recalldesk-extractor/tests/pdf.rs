@@ -387,6 +387,7 @@ fn pdf_cancellation_and_output_limits_are_structured() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 fn worker_process_extracts_pdf_end_to_end() {
     let budget = ResourceBudget::default();
     let executable = std::path::PathBuf::from(env!("CARGO_BIN_EXE_recalldesk-extractor-worker"));
@@ -471,6 +472,7 @@ fn malformed_cycle_is_structured() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 fn custom_worker_page_limit_is_structured() {
     let mut budget = ResourceBudget::default();
     budget.limits.max_document_pages = 1;

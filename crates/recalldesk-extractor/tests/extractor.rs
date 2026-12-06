@@ -1,3 +1,5 @@
+#![cfg(debug_assertions)]
+
 use recalldesk_extractor::{
     AuthorizedSourceIdentity, Cancellation, DocumentFormat, ExtractionFailure, ExtractionRequest,
     ExtractionState, IpcError, IpcMessage, JobManager, Parser, ParserCapabilities, ParserRegistry,

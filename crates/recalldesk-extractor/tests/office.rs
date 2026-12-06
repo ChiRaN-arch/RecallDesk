@@ -39,6 +39,7 @@ fn probe(bytes: Vec<u8>, filename: &str, budget: &ResourceBudget) -> ExtractionS
     result.state
 }
 #[test]
+#[cfg(debug_assertions)]
 fn actual_worker_identifies_all_kinds_despite_wrong_extensions() {
     for kind in ["docx", "xlsx", "pptx"] {
         assert_eq!(
@@ -52,6 +53,7 @@ fn actual_worker_identifies_all_kinds_despite_wrong_extensions() {
     }
 }
 #[test]
+#[cfg(debug_assertions)]
 fn every_applicable_archive_and_xml_limit_reaches_actual_worker() {
     for field in 0..12 {
         let mut b = ResourceBudget::default();
@@ -173,6 +175,7 @@ fn invalid_numeric_worker_arguments_fail_before_reading() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 fn office_worker_receives_its_own_deadline_and_is_reaped() {
     let mut child_budget = ResourceBudget::default();
     child_budget.limits.parsing_duration = Duration::from_nanos(1);

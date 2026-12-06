@@ -1,7 +1,8 @@
 # Semantic search architecture (M6.A)
 
-**Status: M6.B.2.B.3.B debug-only native runtime initialization is implemented;
-model execution and semantic search remain inactive.**
+**Status: M6.B.2.B.3.C independent native-loader security acceptance is
+implemented for the debug-only path; model execution and semantic search remain
+inactive.**
 This document proposes the M6 architecture and verification contracts. The
 independent `recalldesk-inference` crate contains bounded model and inference
 contracts plus a deterministic synthetic backend. It adds no model artifact,
@@ -249,6 +250,43 @@ artifact tree are user writable; Windows may run executable imports before
 before the post-load audit. System32 trust relies on its protected location;
 VC++ signature validation uses offline chain policy without revocation lookup
 or a pinned redistributable digest. These prevent production activation.
+
+## M6.B.2.B.3.C independent native-loader security acceptance
+
+The independent review against the pinned two-DLL manifest confirmed the
+pre-load and post-load inventory, identity, size, SHA-256, PE architecture,
+AppContainer/Job Object, cancellation/deadline and cleanup path. The loader
+now rejects reparse points in file opens with `FILE_FLAG_OPEN_REPARSE_POINT`,
+verifies package-DLL Authenticode before and after loading, and removes
+`LOAD_LIBRARY_SEARCH_USER_DIRS` so default DLL resolution is restricted to
+System32; absolute package loads use the DLL-load-directory/System32 policy.
+The package DLL directory remains user-writable in this debug prototype, so
+the same-user replacement race documented for B.3.B remains a residual risk.
+An existing writable mapping opened before verification is not defeated by
+share locks or post-load module checks.
+
+Targeted B.3.C coverage includes actual contained initialization, missing
+and tampered artifact fixtures, unsafe paths, dependency-substitution origins,
+incompatible ORT/API versions, in-flight cancellation and short deadlines.
+The loader creates and releases only an ORT environment; no session or model
+graph is loaded.
+
+Verified guarantees are limited to exact debug artifacts and host-observed
+System32/VC++ dependencies. Authenticode and module-origin checks occur during
+the current process, but they cannot certify the bytes executed by imports,
+entry points or dynamic providers before a post-load audit. Post-load auditing
+does not prove pre-audit code was absent.
+
+Production remains denied: the worker and runtime need release-signed or
+digest-authenticated, protected installation; stale/host-specific VC++ and
+System32 bytes need a pinned/approved dependency policy; AppContainer profile
+cleanup and broader filesystem/network isolation need separate acceptance;
+and dynamic execution-provider loading remains disabled. The permitted next
+boundary is synthetic ONNX model execution only inside the same debug
+`VerifiedWorker`/`OwnedWorker` probe after model artifact authenticity,
+operator/graph limits and a separate activation decision. It must not change
+extraction IPC, add a frontend native-loader path or enable personal data or
+production persistence.
 
 M6 is the V0.2 roadmap work for local embeddings and hybrid retrieval. It must
 reuse the existing extraction segments, database authorization boundary, SQLite

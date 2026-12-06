@@ -4,11 +4,11 @@ use crate::{Cancellation, Error};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::{CStr, OsStr},
-    fs::{File, OpenOptions},
+    fs::File,
     io::Read,
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
-        fs::{MetadataExt, OpenOptionsExt},
+        fs::MetadataExt,
         io::{AsRawHandle, FromRawHandle},
     },
     path::{Component, Path, PathBuf},
@@ -29,8 +29,8 @@ use windows_sys::Win32::{
     System::{
         LibraryLoader::{
             AddDllDirectory, GetModuleFileNameW, GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
-            LOAD_LIBRARY_SEARCH_SYSTEM32, LOAD_LIBRARY_SEARCH_USER_DIRS, LoadLibraryExW,
-            RemoveDllDirectory, SetDefaultDllDirectories,
+            LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW, RemoveDllDirectory,
+            SetDefaultDllDirectories,
         },
         ProcessStatus::EnumProcessModules,
         SystemInformation::GetSystemDirectoryW,
@@ -146,11 +146,26 @@ fn open_locked(path: &Path) -> Result<File, Error> {
     {
         return Err(rejected());
     }
-    OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
-        .open(path)
-        .map_err(|_| rejected())
+    let name = wide(path.as_os_str());
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            0x80000000,
+            FILE_SHARE_READ,
+            ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+            ptr::null_mut(),
+        )
+    };
+    if handle == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+        return Err(rejected());
+    }
+    let file = unsafe { File::from_raw_handle(handle) };
+    if identity(&file)?.size == 0 {
+        return Err(rejected());
+    }
+    Ok(file)
 }
 
 fn lock_directory(path: &Path) -> Result<File, Error> {
@@ -235,6 +250,8 @@ pub(crate) fn prepare_parent(cancellation: &Cancellation) -> Result<PreparedRunt
     )?;
     machine_amd64(&core)?;
     machine_amd64(&helper)?;
+    verify_authenticode(&directory.join(CORE.0))?;
+    verify_authenticode(&directory.join(HELPER.0))?;
     reparse_free(&directory)?;
     verify_inventory(&directory)?;
     cancellation.check()?;
@@ -377,7 +394,7 @@ fn require_runtime_version(version: &str, api_available: bool) -> Result<(), Err
     }
 }
 
-fn verify_vc_signature(path: &Path) -> Result<(), Error> {
+fn verify_authenticode(path: &Path) -> Result<(), Error> {
     let file = open_locked(path)?;
     let name = wide(path.as_os_str());
     let mut info = WINTRUST_FILE_INFO {
@@ -440,9 +457,11 @@ fn audit_modules(
                 } else {
                     helper_id
                 };
-                if &identity(&open_locked(&canonical)?)? != expected {
+                let module_file = open_locked(&canonical)?;
+                if &identity(&module_file)? != expected {
                     return Err(rejected());
                 }
+                verify_authenticode(&canonical)?;
             }
             ModuleOrigin::System => {
                 if [
@@ -454,7 +473,7 @@ fn audit_modules(
                 .iter()
                 .any(|n| name.eq_ignore_ascii_case(n))
                 {
-                    verify_vc_signature(&canonical)?;
+                    verify_authenticode(&canonical)?;
                 }
             }
         }
@@ -499,13 +518,12 @@ pub(crate) fn initialize() -> Result<(), Error> {
     let (helper_file, helper_id) = verify_file(&helper_path, (HELPER.1, HELPER.2))?;
     machine_amd64(&core_file)?;
     machine_amd64(&helper_file)?;
+    verify_authenticode(&core_path)?;
+    verify_authenticode(&helper_path)?;
     let system = system32()?;
     let worker = std::env::current_exe().map_err(|_| rejected())?;
     audit_modules(&package, &system, &worker, None)?;
-    if unsafe {
-        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_USER_DIRS)
-    } == 0
-    {
+    if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } == 0 {
         return Err(rejected());
     }
     let wide_dir = wide(package.as_os_str());
