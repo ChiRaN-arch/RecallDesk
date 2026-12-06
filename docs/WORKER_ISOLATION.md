@@ -1,5 +1,23 @@
 # M4.G.5.1 Windows worker isolation prototype
 
+## Shared Job Object ownership (migration Step 3)
+
+The reusable Windows Job Object owner now lives in
+`recalldesk-worker::windows::job`; extractor no longer contains a duplicate
+containment implementation. It retains the existing single-process ceiling,
+per-process and aggregate memory limits, kill-on-close behavior, and disabled
+breakaway flags. The AppContainer launcher still creates the process suspended
+and assigns it to the job before identity/token checks and resume. Assignment
+failure remains fail-closed; setup cleanup must confirm process exit, otherwise
+the existing cleanup error and reservation quarantine path is preserved.
+
+`WorkerJob` owns its native handle through `OwnedHandle`. Closing that owner
+kills assigned workers; explicit termination is followed by the existing
+bounded wait before cleanup is considered confirmed. Shared worker tests query
+the configured policy and exercise assignment failure, owner-drop termination,
+and explicit job-wide termination. AppContainer launch, workload IPC and
+supervision are unchanged.
+
 ## G.5.2.C isolated synthetic dispatch
 
 Windows SpawnedWorker now requires the native AppContainer backend. Setup

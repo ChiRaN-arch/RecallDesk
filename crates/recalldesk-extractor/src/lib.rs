@@ -38,6 +38,3 @@ pub use recalldesk_database::ResourceBudget;
 pub use registry::{Parser, ParserRegistry, SyntheticEchoParser};
 pub use synthetic_index::{SyntheticIndexError, SyntheticIndexTicket, submit_synthetic_index};
 pub use worker::{SpawnedWorker, SyntheticWorkerMode};
-
-#[cfg(windows)]
-mod windows_job;

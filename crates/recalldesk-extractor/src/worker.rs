@@ -201,6 +201,12 @@ mod xlsx_validation;
 
 #[cfg(all(test, windows))]
 mod launch_cleanup_tests {
+    #[test]
+    #[ignore = "synthetic child helper launched only by launch cleanup test"]
+    fn job_child() {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+
     fn executable() -> std::path::PathBuf {
         std::fs::canonicalize(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -275,7 +281,11 @@ mod launch_cleanup_tests {
         use std::os::windows::process::CommandExt;
         use std::process::{Command, Stdio};
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", "windows_job::tests::job_child"])
+            .args([
+                "--ignored",
+                "--exact",
+                "worker::launch_cleanup_tests::job_child",
+            ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

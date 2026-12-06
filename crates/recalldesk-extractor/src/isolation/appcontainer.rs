@@ -54,7 +54,7 @@ thread_local! { pub(crate) static FAIL_SETUP: std::cell::Cell<bool> = const { st
 pub(crate) struct NativeProcess {
     pub(crate) child: OwnedHandle,
     _thread: OwnedHandle,
-    job: crate::windows_job::WorkerJob,
+    job: recalldesk_worker::windows::job::WorkerJob,
     _profile: Profile,
     pub(crate) id: u32,
 }
@@ -175,7 +175,7 @@ pub(crate) fn launch(
             return Err(error("attribute update"));
         }
     }
-    let job = crate::windows_job::WorkerJob::new(memory).map_err(|_| "job limits")?;
+    let job = recalldesk_worker::windows::job::WorkerJob::new(memory).map_err(|_| "job limits")?;
     // Use the same canonical path form as the controlled working directory.
     let application = wide(
         verified
@@ -281,7 +281,7 @@ pub(crate) fn launch(
         if FAIL_SETUP.replace(false) {
             return Err("injected postcreation failure".to_owned());
         }
-        if job.assign_handle(child.as_raw_handle()).is_err() {
+        if job.assign_process(&child).is_err() {
             return Err(error("job assignment"));
         }
         verified
