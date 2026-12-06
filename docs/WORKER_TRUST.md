@@ -84,11 +84,14 @@ containment, not filesystem or network isolation.
 
 The inference worker currently performs synthetic protocol work only. Its
 optional `ort` binding is not loaded, `ORT_DYLIB_PATH` is not read, and the
-worker has no runtime-path argument or fallback loader. No runtime DLL or
-NuGet package is present in the workspace or local NuGet cache. The official
-NuGet catalog identifies a compatible 1.31.0 CPU package and its package-level
-SHA-512, but that does not provide the extracted DLL's pinned SHA-256 or its
-dependency inventory. See the [semantic runtime provenance and blocker](SEMANTIC_SEARCH.md#m6b2b3-verified-onnx-runtime-loading-blocked).
+worker has no runtime-path argument or fallback loader. The official
+Microsoft.ML.OnnxRuntime 1.31.0 CPU NuGet package was downloaded once by an
+explicit developer action into the ignored `target/onnxruntime-acquisition/`
+directory and verified against the official catalog's size and SHA-512. The
+extracted x64 artifacts, DLL hashes, PE imports, Authenticode evidence, and
+license/notices hashes are recorded in the [pinned artifact manifest](onnxruntime-1.31.0-win-x64-cpu.json).
+The DLLs have not been loaded. The package's VC++ runtime imports are external
+to the NuGet archive; they were present in System32 on the inspection host.
 
 Do not pass a caller-selected DLL path or trust `ORT_DYLIB_PATH`. Any future
 debug-only load must remain inside the verified inference worker and its
@@ -99,9 +102,8 @@ untrusted roots, and file identity changes. Restrict Windows DLL resolution to
 the verified runtime directory and System32, and separately authenticate each
 non-System32 dependency. Use the existing worker deadline, 256 MiB memory cap,
 and confirmed process/I/O cleanup; a timed-out in-process initialization is not
-acceptable. Because the runtime and dependency evidence are absent, this
-loading policy is not implemented or enabled, release denial is unchanged,
-and extraction IPC v5 is untouched.
+acceptable. Artifact acquisition does not implement or enable this loading
+policy; release denial is unchanged, and extraction IPC v5 is untouched.
 
 ## Windows verification (2026-12-05)
 

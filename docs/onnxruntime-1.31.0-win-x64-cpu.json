@@ -1,0 +1,259 @@
+{
+  "manifest_version": 1,
+  "runtime": {
+    "name": "ONNX Runtime",
+    "version": "1.31.0",
+    "target": "windows-x64-cpu",
+    "loaded_or_executed": false,
+    "package": {
+      "id": "Microsoft.ML.OnnxRuntime",
+      "version": "1.31.0",
+      "published_utc": "2026-10-09T04:38:14.1Z",
+      "official_package_url": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.31.0/microsoft.ml.onnxruntime.1.31.0.nupkg",
+      "official_catalog_url": "https://api.nuget.org/v3/catalog0/data/2026.10.09.04.46.40/microsoft.ml.onnxruntime.1.31.0.json",
+      "repository": "https://github.com/Microsoft/onnxruntime",
+      "source_branch": "rel-1.31.0",
+      "source_commit": "402979ac1bef89dcd55add41eaa7277c407599eb",
+      "archive_size_bytes": 159626085,
+      "catalog_sha512_base64": "J7arTn+7nrWdZ+PF2Sl9aNW1/Ba5DCt1ywZ3r5l3LKqzj3w8oC7Cl/uagG3Xp1ivuYJYQAMSuew0ef/74f7XCw==",
+      "catalog_sha512_hex": "27b6ab4e7fbb9eb59d67e3c5d9297d68d5b5fc16b90c2b75cb0677af99772caab38f7c3ca02ec297fb9a806dd7a758afb98258400312b9ec3479fffbe1fed70b",
+      "nuget_signature_member": {
+        "path": ".signature.p7s",
+        "size_bytes": 26036,
+        "cryptographically_verified": false
+      }
+    },
+    "artifacts": [
+      {
+        "role": "runtime",
+        "package_path": "runtimes/win-x64/native/onnxruntime.dll",
+        "local_path": "target/onnxruntime-acquisition/extracted/win-x64/onnxruntime.dll",
+        "size_bytes": 17253176,
+        "sha256": "0c42dc4e278f0968fdf9ebf1b1e54a74c657a9942e70803e453c91993451cf4c",
+        "pe": {
+          "machine": "AMD64",
+          "machine_hex": "0x8664",
+          "format": "PE32+",
+          "file_version": "1.31.0.20261008.6.402979a",
+          "product_version": "1.31.0.20261008.6.402979a",
+          "original_filename": "onnxruntime.dll"
+        },
+        "authenticode": {
+          "status": "Valid",
+          "verified_on": "2026-12-06",
+          "signer": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US",
+          "issuer": "CN=Microsoft Code Signing PCA 2024, O=Microsoft Corporation, C=US",
+          "thumbprint": "AB172913A2960A224809EE8A0C371CD47A079B72",
+          "certificate_not_after": "2027-04-16T00:29:43+05:30"
+        },
+        "normal_imports": [
+          "KERNEL32.dll",
+          "ADVAPI32.dll",
+          "MSVCP140.dll",
+          "MSVCP140_1.dll",
+          "api-ms-win-core-path-l1-1-0.dll",
+          "dbghelp.dll",
+          "SETUPAPI.dll",
+          "dxgi.dll",
+          "VCRUNTIME140_1.dll",
+          "VCRUNTIME140.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll",
+          "api-ms-win-crt-time-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll"
+        ],
+        "delay_imports": ["SHELL32.dll"],
+        "related_package_module": {
+          "path": "runtimes/win-x64/native/onnxruntime_providers_shared.dll",
+          "evidence": "The package includes this helper and the runtime contains its UTF-16 filename; it is not in the PE normal or delay import tables."
+        }
+      },
+      {
+        "role": "execution-provider-shared-helper",
+        "package_path": "runtimes/win-x64/native/onnxruntime_providers_shared.dll",
+        "local_path": "target/onnxruntime-acquisition/extracted/win-x64/onnxruntime_providers_shared.dll",
+        "size_bytes": 21816,
+        "sha256": "e45d471ea2a842b268c51291b96d53568b0dae10807f43d1fb7dc0eb84e83723",
+        "pe": {
+          "machine": "AMD64",
+          "machine_hex": "0x8664",
+          "format": "PE32+",
+          "file_version": "1.31.0.20261008.6.402979a",
+          "product_version": "1.31.0.20261008.6.402979a",
+          "original_filename": "onnxruntime_providers_shared.dll"
+        },
+        "authenticode": {
+          "status": "Valid",
+          "verified_on": "2026-12-06",
+          "signer": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US",
+          "issuer": "CN=Microsoft Code Signing PCA 2024, O=Microsoft Corporation, C=US",
+          "thumbprint": "AB172913A2960A224809EE8A0C371CD47A079B72",
+          "certificate_not_after": "2027-04-16T00:29:43+05:30"
+        },
+        "normal_imports": [
+          "VCRUNTIME140.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "KERNEL32.dll"
+        ],
+        "delay_imports": []
+      }
+    ],
+    "package_entries_not_extracted": [
+      {
+        "path": "runtimes/win-x64/native/onnxruntime.lib",
+        "size_bytes": 2124,
+        "reason": "Link-time import library; not required for load-dynamic runtime use."
+      },
+      {
+        "path": "runtimes/win-x64/native/onnxruntime_providers_shared.lib",
+        "size_bytes": 2314,
+        "reason": "Link-time import library; not required for load-dynamic runtime use."
+      }
+    ],
+    "dependency_classification": {
+      "package_files": ["onnxruntime.dll", "onnxruntime_providers_shared.dll"],
+      "windows_system_imports": [
+        "KERNEL32.dll",
+        "ADVAPI32.dll",
+        "api-ms-win-core-path-l1-1-0.dll",
+        "dbghelp.dll",
+        "SETUPAPI.dll",
+        "dxgi.dll",
+        "SHELL32.dll"
+      ],
+      "windows_ucrt_api_set_contracts": [
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll"
+      ],
+      "microsoft_vc_runtime_redistributable": [
+        "MSVCP140.dll",
+        "MSVCP140_1.dll",
+        "VCRUNTIME140.dll",
+        "VCRUNTIME140_1.dll"
+      ],
+      "host_observation": {
+        "os_version": "10.0.26200.0",
+        "windows_system_dlls_and_ucrtbase_present_and_authenticode_valid": true,
+        "api_set_contract_names_not_physical_system32_files_on_host": true,
+        "vc_runtime_files_present_and_authenticode_valid": true,
+        "vc_runtime_file_version": "14.51.36247.0",
+        "vc_runtime_files_are_not_in_the_nuget_package": true
+      }
+    },
+    "redistribution_evidence": {
+      "license": {
+        "package_path": "LICENSE",
+        "local_path": "target/onnxruntime-acquisition/extracted/legal/LICENSE",
+        "license": "MIT",
+        "size_bytes": 1094,
+        "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"
+      },
+      "third_party_notices": {
+        "package_path": "ThirdPartyNotices.txt",
+        "local_path": "target/onnxruntime-acquisition/extracted/legal/ThirdPartyNotices.txt",
+        "size_bytes": 344457,
+        "sha256": "c53a76501ef60db6f865f20599f220761201ac4057683acefdab37d861b86622",
+        "section_count": 70,
+        "license_families_observed": [
+          "Apache-2.0",
+          "BSD",
+          "Boost Software License",
+          "Intel Simplified Software License",
+          "MIT",
+          "MPL-2.0",
+          "zlib"
+        ],
+        "component_sections": [
+          "Intel Math Kernel Library (Intel MKL)",
+          "protocolbuffers/protobuf",
+          "madler/zlib",
+          "pybind/pybind11",
+          "onnx",
+          "Eigen",
+          "intel/dnnl",
+          "Microsoft GSL",
+          "Tensorflow",
+          "Microsoft Cognitive Toolkit (CNTK)",
+          "NumPy License",
+          "Pytorch / Caffe2",
+          "Caffe",
+          "The LLVM Compiler Infrastructure",
+          "google/benchmark",
+          "HalideIR",
+          "Distributed Machine Learning Common Codebase",
+          "DLPack: Open In Memory Tensor Structure",
+          "HowardHinnant/date",
+          "FreeBSD: getopt.c file",
+          "google/googletest",
+          "G3log : Asynchronous logger with Dynamic Sinks",
+          "Scikit-learn",
+          "google/re2",
+          "onnx/onnx-tensorrt",
+          "nvidia/cutlass",
+          "Boost",
+          "JDAI-CV/DNNLibrary",
+          "google/flatbuffers",
+          "google/glog",
+          "abseil-cpp",
+          "microsoft/wil",
+          "nlohmann/json",
+          "dcleblanc/SafeInt",
+          "Open MPI",
+          "The Android Open Source Project",
+          "mpi4py",
+          "huggingface/transformers",
+          "msgpack/msgpack-python",
+          "lanpa/tensorboardX",
+          "tensorflow/tensorboard",
+          "cerberus",
+          "MurmurHash3",
+          "gtest-ios-framework",
+          "DLPack",
+          "emsdk",
+          "coremltools",
+          "react-native",
+          "pytorch/cpuinfo",
+          "SQLite Is Public Domain",
+          "google/XNNPACK",
+          "google/sentencepiece, https://github.com/google/sentencepiece",
+          "dlfcn-win32/dlfcn-win32 is licensed under the MIT License",
+          "The Python Imaging Library (PIL) is",
+          "openssl/openssl, https://github.com/openssl/openssl",
+          "Tencent/rapidjson, https://github.com/Tencent/rapidjson",
+          "boostorg/boost, https://github.com/boostorg/boost",
+          "libb64/libb64, https://github.com/libb64/libb64",
+          "posix pthread library, https://sourceforge.net/projects/pthreads4w",
+          "Triton Inference Server & Client, https://github.com/triton-inference-server",
+          "microsoft/mimalloc, https://github.com/microsoft/mimalloc",
+          "TensorFlow.js",
+          "Mbed TLS",
+          "Intel neural-compressor",
+          "FlashAttention, https://github.com/Dao-AILab/flash-attention",
+          "neural-speed",
+          "dawn",
+          "KleidiAI",
+          "microsoft/cpp_client_telemetry, https://github.com/microsoft/cpp_client_telemetry/",
+          "DeepSeek DeepGEMM (https://github.com/deepseek-ai/DeepGEMM)"
+        ],
+        "review_note": "The notice file is package-wide and includes optional and non-Windows components. It does not map each section to the selected Windows x64 DLLs. The Intel MKL section contains the Intel Simplified Software License's redistribution conditions and a no-reverse-engineering clause; binary applicability is not mapped. Preserve the full notice file when redistributing and review component applicability separately."
+      }
+    },
+    "local_development_provisioning": {
+      "archive_path": "target/onnxruntime-acquisition/microsoft.ml.onnxruntime.1.31.0.nupkg",
+      "extracted_directory": "target/onnxruntime-acquisition/extracted",
+      "ignored_by_gitignore": true
+    }
+  }
+}

@@ -1,8 +1,8 @@
 # Semantic search architecture (M6.A)
 
-**Status: M6.B.2.B.2.4 synthetic worker integration implemented; M6.B.2.B.3
-verified ONNX Runtime loading is blocked on an absent runtime artifact and
-DLL-level trust evidence; semantic search remains inactive.**
+**Status: M6.B.2.B.2.4 synthetic worker integration and M6.B.2.B.3.A official
+runtime artifact acquisition are implemented; native DLL loading remains
+disabled and semantic search remains inactive.**
 This document proposes the M6 architecture and verification contracts. The
 independent `recalldesk-inference` crate contains bounded model and inference
 contracts plus a deterministic synthetic backend. It adds no model artifact,
@@ -47,9 +47,10 @@ This selects the ONNX Runtime 1.31 API while leaving the feature disabled in
 ordinary builds. `ort-sys` is pinned transitively to the matching rc.15.
 `download-binaries`, `fetch-models`, `copy-dylibs`, TLS, tracing, ndarray,
 training, GPU and other execution-provider features are not enabled. The
-feature was compiled with strict Clippy; no runtime DLL was downloaded or
-loaded. A future CPU worker must opt in explicitly and use only a pinned,
-locally provisioned 1.31.0 CPU DLL. The [binding release notes](https://github.com/pykeio/ort/releases/tag/v2.0.0-rc.15)
+feature was compiled with strict Clippy; at this foundation milestone no runtime
+DLL had been acquired or loaded. M6.B.2.B.3.A subsequently acquired and pinned
+the 1.31.0 CPU package for developer verification only. The runtime has not
+been loaded. The [binding release notes](https://github.com/pykeio/ort/releases/tag/v2.0.0-rc.15)
 report memory-safety fixes in rc.15; the [crate manifest](https://docs.rs/crate/ort/2.0.0-rc.15/source/Cargo.toml)
 documents its default download feature and optional feature switches.
 
@@ -110,52 +111,81 @@ library tests. Strict all-feature/all-target Clippy, Rustfmt, Prettier and diff
 checks passed.
 
 This milestone authorizes only debug synthetic inference. No model artifact,
-ONNX session/DLL, personal data, app command, indexing, persistence or semantic
-search activation is present. Production model authenticity, runtime packaging,
-managed resource admission across worker lifetime, and protected release
-worker trust remain future gates.
+ONNX session, personal data, app command, indexing, persistence or semantic
+search activation is present. The developer-only runtime package is not bundled
+with the application. Production model authenticity, managed resource admission
+across worker lifetime, and protected release worker trust remain future gates.
 
-## M6.B.2.B.3 verified ONNX Runtime loading: blocked
+## M6.B.2.B.3.A official ONNX Runtime artifact acquisition
 
 The optional `ort = 2.0.0-rc.15` / `ort-sys = 2.0.0-rc.15` feature set remains
-`std`, `load-dynamic`, and `api-31`; its dynamic loader accepts a runtime whose
-reported version is at least 1.31.x. The official
-[Microsoft.ML.OnnxRuntime 1.31.0 NuGet catalog record](https://api.nuget.org/v3/catalog0/data/2026.10.09.04.46.40/microsoft.ml.onnxruntime.1.31.0.json)
-identifies Microsoft as author, the `rel-1.31.0` source branch at commit
-`402979ac1bef89dcd55add41eaa7277c407599eb`, a 159,626,085-byte package, a
-NuGet package SHA-512 of
-`J7arTn+7nrWdZ+PF2Sl9aNW1/Ba5DCt1ywZ3r5l3LKqzj3w8oC7Cl/uagG3Xp1ivuYJYQAMSuew0ef/74f7XCw==`,
-and a package `LICENSE` file. The base `Microsoft.ML.OnnxRuntime` package is
-the CPU package; GPU variants are separate packages and are not enabled here.
-The [ONNX Runtime MIT license](https://github.com/microsoft/onnxruntime/blob/main/LICENSE)
-and [third-party notices](https://github.com/microsoft/onnxruntime/blob/main/ThirdPartyNotices.txt)
-are upstream references. The package metadata confirms a license file, but
-its exact license and notice contents were not inspected. This metadata
-establishes a compatible release candidate, not the identity or redistribution
-contents of an extracted DLL.
+`std`, `load-dynamic`, and `api-31`; ONNX Runtime 1.31.0 is the compatible CPU
+candidate. On 2026-12-06, an explicitly authorized developer-only download
+was made from the official [NuGet flat-container endpoint](https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.31.0/microsoft.ml.onnxruntime.1.31.0.nupkg).
+Before extraction, the archive was checked against the independently retrieved
+[official NuGet catalog record](https://api.nuget.org/v3/catalog0/data/2026.10.09.04.46.40/microsoft.ml.onnxruntime.1.31.0.json):
+159,626,085 bytes and SHA-512
+`J7arTn+7nrWdZ+PF2Sl9aNW1/Ba5DCt1ywZ3r5l3LKqzj3w8oC7Cl/uagG3Xp1ivuYJYQAMSuew0ef/74f7XCw==`.
+The catalog identifies Microsoft as author and source commit
+`402979ac1bef89dcd55add41eaa7277c407599eb` on `rel-1.31.0`.
 
-No `onnxruntime.dll` or NuGet package is present in the workspace or local
-NuGet package cache. The NuGet SHA-512 authenticates the package archive, not
-the DLL's required SHA-256. No DLL-level digest, archive member inventory,
-native dependency inventory, or package-contained notice verification is
-available without the artifact. No hash has been guessed and no runtime was
-downloaded. Consequently no native load was authorized or attempted, and there
-is no valid-load, native-path, dependency-substitution, loader-deadline, or
-actual ORT memory/cleanup acceptance evidence.
+Only these archive members were extracted after the archive hash and exact
+member lengths were verified: `onnxruntime.dll` (17,253,176 bytes,
+SHA-256 `0c42dc4e278f0968fdf9ebf1b1e54a74c657a9942e70803e453c91993451cf4c`)
+and the package's `onnxruntime_providers_shared.dll` helper (21,816 bytes,
+SHA-256 `e45d471ea2a842b268c51291b96d53568b0dae10807f43d1fb7dc0eb84e83723`),
+plus `LICENSE` and `ThirdPartyNotices.txt`. Both DLLs are AMD64 PE32+ and
+report file/product version `1.31.0.20261008.6.402979a`; their Authenticode
+signatures verified with the Microsoft Corporation signer, thumbprint
+`AB172913A2960A224809EE8A0C371CD47A079B72`. The two `.lib` import libraries
+were not extracted. No GPU execution-provider DLL is in the selected x64
+inventory. The detailed artifact hashes, imports, dependency classification,
+license hashes, and all 70 notice-section names are pinned in
+[onnxruntime-1.31.0-win-x64-cpu.json](onnxruntime-1.31.0-win-x64-cpu.json).
 
-The existing offline verifier rejects untrusted policy digests, wrong
-versions/names, malformed names, missing bytes, size mismatches, and tampering;
-its source contract is not a filesystem-handle or DLL-loader trust boundary.
-The runtime remains disabled in normal builds and no `ort::init_from` call is
-made. Before enabling debug loading, provision the exact CPU package offline
-and record its source and archive digest, extract and pin the DLL's exact
-SHA-256 and size, verify its architecture/version and all non-System32
-dependencies, and review the exact package license/notices. The isolated
-inference worker must then verify a reparse-free trusted path and stable file
-identity, use only a restricted absolute-path Windows load with an allowlisted
-dependency directory, and retain its existing 256 MiB Job Object, deadline,
-and confirmed cleanup boundary. No release path, extraction IPC v5, or
-inference protocol change is authorized by this blocked acceptance.
+The core DLL imports Windows system/API-set modules, the Microsoft VC++
+redistributable (`MSVCP140`, `MSVCP140_1`, `VCRUNTIME140`, and
+`VCRUNTIME140_1`), and delay-loads `SHELL32.dll`. Its import table has no
+direct package-DLL dependency; the packaged shared-provider helper is a
+separate module referenced by a wide-string name in the core DLL. Windows and
+VC runtime dependencies were present and Authenticode-valid on the inspection
+host; the VC runtime is not included in the NuGet package. This host observation
+does not guarantee availability on another Windows installation. The package
+archive contains a NuGet `.signature.p7s` member, but the NuGet signature was
+not separately verified; archive SHA-512 and both DLL Authenticode signatures
+were verified.
+
+The extracted `LICENSE` is the ONNX Runtime MIT license (1,094 bytes; SHA-256
+`c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674`).
+`ThirdPartyNotices.txt` is 344,457 bytes (SHA-256
+`c53a76501ef60db6f865f20599f220761201ac4057683acefdab37d861b86622`) and
+contains 70 package-wide sections. Reviewed entries include Intel MKL and its
+Intel Simplified Software License, protobuf, zlib, ONNX, Eigen, oneDNN,
+Microsoft GSL, and other components; the notice text includes BSD, zlib,
+Apache-2.0, MIT, MPL-2.0, Boost, and other component terms. These notices span
+optional and non-Windows components and do not map every license to this
+specific Windows DLL. Preserve the complete notice file for any redistribution
+and complete component-applicability/license review before packaging.
+
+### Reproducible developer acquisition
+
+This is a manual developer operation only; it is not called by RecallDesk,
+Cargo, tests, or application startup. `target/` is ignored by Git. To repeat,
+download the exact official flat-container URL above to
+`target/onnxruntime-acquisition/microsoft.ml.onnxruntime.1.31.0.nupkg`, then
+require size `159626085` and SHA-512 hex
+`27b6ab4e7fbb9eb59d67e3c5d9297d68d5b5fc16b90c2b75cb0677af99772caab38f7c3ca02ec297fb9a806dd7a758afb98258400312b9ec3479fffbe1fed70b`
+before opening the archive. Extract only the four exact paths and lengths
+listed in the manifest, rejecting duplicate names, traversal, links, or
+length mismatches. Recalculate extracted SHA-256 values and confirm the PE
+architecture/version and Authenticode signer against the manifest. Do not
+copy the archive or DLLs into tracked source.
+
+Artifact acquisition does not enable native loading. No DLL was loaded, no
+model executed, no GPU provider activated, and no application download,
+release path, extraction IPC v5, or inference protocol change was added.
+Filesystem-handle/path trust, dependency resolution hardening, and isolated
+worker loading/timeout/cleanup acceptance remain separate gates.
 
 For a future Windows package, provision the CPU DLL offline in app-owned
 storage, pin its exact SHA-256 and size in a trusted release manifest, and
@@ -176,10 +206,12 @@ Windows DLL search-order substitution, verify the staged file immediately
 before load, enforce the worker Job Object cap, and retain reservations through
 confirmed worker and I/O cleanup. The current byte verifier cannot establish
 handle identity, Authenticode publisher identity, DLL dependency trust, or
-safe loading on its own. No runtime or model bytes are packaged yet. Exact
-1.31.0 CPU package hashes, notices and dependency inventory, pinned model
-graph/operator inspection, native containment, and load/reverify race tests
-remain release blockers.
+safe loading on its own. The 1.31.0 developer artifact's package/DLL hashes,
+Authenticode evidence, dependency imports, and license/notice hashes are now
+recorded in the [pinned manifest](onnxruntime-1.31.0-win-x64-cpu.json); those
+files remain under ignored `target/` and are not application contents. Native
+containment and load/reverify race tests, pinned model graph/operator
+inspection, and production trust remain release blockers.
 
 M6 is the V0.2 roadmap work for local embeddings and hybrid retrieval. It must
 reuse the existing extraction segments, database authorization boundary, SQLite
