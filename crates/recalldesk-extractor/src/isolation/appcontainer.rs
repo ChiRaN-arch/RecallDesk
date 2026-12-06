@@ -103,7 +103,7 @@ pub(crate) fn launch(
     if !(2..=3).contains(&handles.len()) {
         return Err("invalid handle allowlist".to_owned());
     }
-    let verified = crate::worker_trust::VerifiedWorker::development(executable)
+    let verified = crate::worker_trust::resolve_extractor(executable)
         .map_err(|_| "executable trust rejected")?;
     let name = wide(std::ffi::OsStr::new(&format!(
         "RecallDesk.Synthetic.Native.{}.{}",
@@ -179,11 +179,11 @@ pub(crate) fn launch(
     // Use the same canonical path form as the controlled working directory.
     let application = wide(
         verified
-            .directory
-            .join(verified.path.file_name().ok_or("image name")?)
+            .directory()
+            .join(verified.path().file_name().ok_or("image name")?)
             .as_os_str(),
     );
-    let directory = wide(verified.directory.as_os_str());
+    let directory = wide(verified.directory().as_os_str());
     let mut startup: STARTUPINFOEXW = unsafe { zeroed() };
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     startup.lpAttributeList = attributes.list;
@@ -193,8 +193,8 @@ pub(crate) fn launch(
     startup.StartupInfo.hStdError = *handles.get(2).unwrap_or(&handles[1]);
     let mut command = wide(command);
     let mut process: PROCESS_INFORMATION = unsafe { zeroed() };
-    let mut policy = std::process::Command::new(&verified.path);
-    crate::worker_trust::controlled_environment(&mut policy)
+    let mut policy = std::process::Command::new(verified.path());
+    crate::worker_trust::apply_controlled_environment(&mut policy)
         .map_err(|_| "controlled environment".to_owned())?;
     // Obtain profile variables from Userenv without inheriting caller variables.
     use windows_sys::Win32::System::Environment::{

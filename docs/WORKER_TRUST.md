@@ -62,7 +62,7 @@ installation directory or replaceable adjacent DLL would defeat this policy.
 ## Production and packaging gate
 
 Release and other non-debug Cargo profiles reject worker resolution and therefore
-cannot launch extraction. The profile is recorded by the extractor build script;
+cannot launch extraction. The profile is recorded by the shared worker build script;
 enabling debug assertions in a release build does not open the development path.
 The current Tauri `bundle` configuration contains icons but no worker sidecar or
 runtime-library declaration. It does not establish a protected installation root,

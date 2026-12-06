@@ -180,8 +180,7 @@ impl JobManager {
         #[cfg(not(test))]
         let _ = registry;
         if let Some(path) = &worker_executable {
-            crate::worker_trust::VerifiedWorker::development(path)
-                .map_err(|_| "untrusted worker")?;
+            crate::worker_trust::resolve_extractor(path).map_err(|_| "untrusted worker")?;
         }
         let inner = Arc::new(Inner {
             budget,

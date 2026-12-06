@@ -6,3 +6,9 @@ license = "Apache-2.0"
 description = "Workload-independent worker trust and lifecycle contracts"
 
 [dependencies]
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_SystemInformation"] }

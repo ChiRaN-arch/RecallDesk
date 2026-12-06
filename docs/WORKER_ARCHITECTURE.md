@@ -1,22 +1,23 @@
 # Shared native worker architecture proposal
 
-**Status: migration Step 1 complete.** The independent `recalldesk-worker`
-crate now provides workload-independent error, executable identity, exact-child
-path and cleanup contracts. Extractor trust internals return `WorkerError` and
-map it explicitly to extraction `IpcError` at the spawn boundary. Native launch,
-containment and supervision remain in extractor; the production trust gate
-remains closed.
+**Status: migration Step 2 complete.** The independent `recalldesk-worker`
+crate owns the debug executable resolver, exact-child/reparse checks, open-handle
+identity, pre/post-launch identity checks and controlled environment. Extractor
+retains only its path-selection and `WorkerError` to `IpcError` adapter. Native
+launch, containment and supervision remain in extractor; the production trust
+gate remains closed.
 The goal is an independent `recalldesk-worker` crate that owns reusable
 security-critical process infrastructure while each workload owns its wire
 protocol, request validation and result semantics.
 
 ## Current boundaries
 
-`recalldesk-extractor` currently owns all of these layers:
+The current and planned ownership boundaries are:
 
 | Current module | Responsibility | Proposed owner |
 | --- | --- | --- |
-| `worker_trust.rs` | Debug-profile executable resolution, path/reparse checks, open file identity and pre/post launch identity check, controlled environment | `recalldesk-worker::trust` |
+| `recalldesk-worker::trust` | Debug-profile executable resolution, path/reparse checks, open file identity and pre/post launch identity check, controlled environment | Shared worker crate (complete) |
+| extractor `worker_trust.rs` | Selects the exact shared extractor debug identity and maps worker errors to extraction IPC errors | Extractor adapter (complete) |
 | `isolation/appcontainer.rs` | AppContainer profile/token/capabilities, explicit inherited handle list, native process launch, resume, owned process handles and setup cleanup | `recalldesk-worker::windows::appcontainer` |
 | `windows_job.rs` | One-process Job Object, memory limits, kill-on-close, assignment and termination | `recalldesk-worker::windows::job` |
 | `worker.rs` process backend and `WorkerProcess` | Owned process, stdin/stdout, exit status, termination and reaping | `recalldesk-worker::process` |
@@ -90,9 +91,9 @@ ledger and publication gate. It must never return a successful partial frame.
 1. **Inventory and freeze contracts (complete):** preserve current extractor
    launch, worker identity, IPC v5 behavior, Job Object budgets, deadlines, and
    cleanup transitions as baseline regressions. Add no inference process use yet.
-2. **Extract trust primitives:** move `worker_trust.rs` to shared crate with
-   behavior-preserving tests. Keep extraction's crate-private adapter and
-   constructors; release remains closed.
+2. **Extract trust primitives (complete):** move executable trust into the
+   shared crate with behavior-preserving tests. Keep extraction's crate-private
+   adapter; release remains closed.
 3. **Extract Windows containment:** move `windows_job.rs` and
    `isolation/appcontainer.rs`; move only reusable launch/process ownership.
    Keep diagnostic probes at the workload edge initially. Require all current
@@ -152,6 +153,25 @@ unconfirmed cleanup mapping, open-handle identity changes, exact-child path
 rejection, and the existing Windows native launch, AppContainer, Job Object,
 IPC, cancellation, crash and reservation-cleanup suites. This is Step 1
 evidence only; migration steps 2–7 and production trust remain open.
+
+## Step 2 verification (Windows 11 x64)
+
+Using the same process-local low-memory test settings as Step 1, the worker,
+extractor and inference all-feature suites passed **379 tests**, with zero
+failures and one ignored test (worker 9; extractor 356 including one doc test;
+inference 14). `cargo test -p recalldesk-worker --release --locked -j 1 --quiet`
+passed 9 tests, including release denial of the debug resolver. Strict
+workspace all-feature/all-target Clippy with `-D warnings`, Rustfmt and
+`git diff --check` passed.
+
+The moved regressions cover exact-child and native path forms, raw dot-component
+rejection, regular-file and link checks, zero-length and partial native ID
+rejection, changed open-handle identity including same-length metadata changes,
+the debug profile gate, and the controlled
+environment allowlist. Extractor's actual Windows AppContainer and Job Object
+launch, cancellation, IPC and cleanup tests passed without moving process
+ownership. The shared resolver exposes only the fixed extractor debug worker;
+the extractor adapter accepts only its native or canonical exact path.
 
 ## Risks and blockers
 

@@ -337,9 +337,9 @@ impl SpawnedWorker {
         mode: Option<&str>,
     ) -> Result<Self, IpcError> {
         budget.validate().map_err(|_| IpcError::OversizedMessage)?;
-        let verified = crate::worker_trust::VerifiedWorker::development(executable)
+        let verified = crate::worker_trust::resolve_extractor(executable)
             .map_err(crate::worker_trust::map_worker_error)?;
-        let mut command = Command::new(&verified.path);
+        let mut command = Command::new(verified.path());
         command
             .arg("--recalldesk-extractor-worker")
             .stdin(Stdio::piped())
@@ -353,9 +353,9 @@ impl SpawnedWorker {
         if let Some(mode) = mode {
             command.arg("--synthetic-fixture").arg(mode);
         }
-        crate::worker_trust::controlled_environment(&mut command)
+        crate::worker_trust::apply_controlled_environment(&mut command)
             .map_err(crate::worker_trust::map_worker_error)?;
-        command.current_dir(&verified.directory);
+        command.current_dir(verified.directory());
         command.args([
             "--request-limit",
             &budget.limits.max_ipc_request_bytes.to_string(),
