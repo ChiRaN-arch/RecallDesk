@@ -77,6 +77,20 @@ pub struct ManagedInferenceResult {
     _reservation: ResourceReservation,
 }
 
+#[cfg(all(windows, feature = "onnx-runtime"))]
+pub struct ManagedMiniLmResult {
+    value: Vec<f32>,
+    _reservation: ResourceReservation,
+}
+
+#[cfg(all(windows, feature = "onnx-runtime"))]
+impl std::ops::Deref for ManagedMiniLmResult {
+    type Target = [f32];
+    fn deref(&self) -> &Self::Target {
+        &self.value
+    }
+}
+
 impl std::ops::Deref for ManagedInferenceResult {
     type Target = Embeddings;
     fn deref(&self) -> &Self::Target {
@@ -112,6 +126,152 @@ impl std::ops::Deref for ManagedNativeResult {
 
 #[cfg(all(windows, feature = "onnx-runtime"))]
 impl NativeRuntimeWorker {
+    /// Executes one fixed-shape MiniLM request in the contained debug worker.
+    /// The result is unpooled `[1,128,384]` data; pooling is a later milestone.
+    pub fn infer_minilm(
+        package: &crate::minilm::VerifiedMiniLm,
+        encoding: &crate::tokenizer::MiniLmEncoding,
+        ledger: &ResourceLedger,
+        cancellation: &Cancellation,
+        deadline: Duration,
+    ) -> Result<ManagedMiniLmResult, Error> {
+        crate::minilm_tensor::validate_input(encoding)?;
+        if package.manifest() != &crate::minilm::pinned_manifest() {
+            return Err(Error::IncompatibleModel);
+        }
+        cancellation.check()?;
+        if deadline.is_zero() || !crate::minilm::current_cpu_supports_avx2() {
+            return Err(if deadline.is_zero() {
+                Error::WorkerTimedOut
+            } else {
+                Error::IncompatibleModel
+            });
+        }
+        const MIB: u64 = 1024 * 1024;
+        let mut lease = ledger
+            .reserve(
+                ResourceAmounts::ZERO
+                    .with(ResourceCategory::ModelBytes, ResourceBytes(23_766_939))
+                    // Leave the tokenizer's verified vocabulary lease inside
+                    // the existing 256 MiB runtime-memory ceiling.
+                    .with(ResourceCategory::RuntimeMemory, ResourceBytes(252 * MIB))
+                    .with(
+                        ResourceCategory::WorkerMemory,
+                        ResourceBytes(WORKER_MEMORY_LIMIT),
+                    )
+                    .with(
+                        ResourceCategory::TensorBytes,
+                        ResourceBytes((128 * 3 * 4 + 128 * 384 * 4) as u64),
+                    )
+                    .with(
+                        ResourceCategory::IpcStaging,
+                        ResourceBytes(2 * MAX_WIRE_BYTES as u64),
+                    )
+                    .with(
+                        ResourceCategory::RetainedResults,
+                        ResourceBytes(128 * 384 * 4),
+                    ),
+            )
+            .map_err(|_| Error::ResourceExhausted)?;
+        let started = std::time::Instant::now();
+        let _runtime = crate::native_loader::prepare_parent(cancellation)?;
+        cancellation.check()?;
+        package.stage_debug_package()?;
+        let id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+        if id == 0 {
+            return Err(Error::ResourceExhausted);
+        }
+        let verified = match VerifiedWorker::inference_debug() {
+            Ok(verified) => verified,
+            Err(error) => {
+                let _ = crate::minilm::VerifiedMiniLm::cleanup_debug_package();
+                return Err(map_launch_error(error));
+            }
+        };
+        let mut process = match OwnedWorker::launch_debug(
+            verified,
+            &[
+                OsString::from("--recalldesk-inference-worker"),
+                OsString::from("--minilm-run"),
+            ],
+            WORKER_MEMORY_LIMIT,
+        ) {
+            Ok(process) => process,
+            Err(error) => {
+                let _ = crate::minilm::VerifiedMiniLm::cleanup_debug_package();
+                if error == WorkerError::CleanupUnconfirmed {
+                    std::mem::forget(lease);
+                }
+                return Err(map_launch_error(error));
+            }
+        };
+        let Some(remaining) = deadline
+            .checked_sub(started.elapsed())
+            .filter(|duration| !duration.is_zero())
+        else {
+            if !process.shutdown().is_confirmed() {
+                std::mem::forget(lease);
+                return Err(Error::CleanupUnconfirmed);
+            }
+            if crate::minilm::VerifiedMiniLm::cleanup_debug_package().is_err() {
+                std::mem::forget(lease);
+                return Err(Error::CleanupUnconfirmed);
+            }
+            return Err(Error::WorkerTimedOut);
+        };
+        let request = crate::minilm_tensor::encode_request(id, encoding)?;
+        let exchange = process.exchange(
+            request,
+            TransportLimits {
+                max_request_bytes: MAX_WIRE_BYTES,
+                max_response_bytes: MAX_WIRE_BYTES,
+            },
+            cancellation,
+            remaining,
+            InferProtocol,
+        );
+        if !process.shutdown().is_confirmed() {
+            std::mem::forget(lease);
+            return Err(Error::CleanupUnconfirmed);
+        }
+        if crate::minilm::VerifiedMiniLm::cleanup_debug_package().is_err() {
+            std::mem::forget(lease);
+            return Err(Error::CleanupUnconfirmed);
+        }
+        cancellation.check()?;
+        let response = exchange.map_err(map_supervision_error)?;
+        if response.starts_with(b"minilm-error:") {
+            return Err(match response.as_slice() {
+                b"minilm-error:incompatible" => Error::IncompatibleModel,
+                b"minilm-error:artifact" => Error::ArtifactRejected,
+                b"minilm-error:invalid" => Error::InvalidEmbedding("MiniLM worker output"),
+                b"minilm-error:init" => Error::WorkerTrustRejected,
+                b"minilm-error:package-artifact" => {
+                    Error::InvalidRequest("MiniLM staged model verification")
+                }
+                b"minilm-error:package-read" => Error::InvalidRequest("MiniLM staged model read"),
+                b"minilm-error:package-resource" => Error::ResourceExhausted,
+                b"minilm-error:package-cancel" => Error::Cancelled,
+                b"minilm-error:package" => {
+                    Error::InvalidRequest("MiniLM package worker verification")
+                }
+                b"minilm-error:audit" => Error::WorkerTrustRejected,
+                _ => Error::WorkerFailed,
+            });
+        }
+        let values = crate::minilm_tensor::decode_response(&response, id)?;
+        lease
+            .replace(ResourceAmounts::ZERO.with(
+                ResourceCategory::RetainedResults,
+                ResourceBytes((128 * 384 * 4) as u64),
+            ))
+            .map_err(|_| Error::ResourceExhausted)?;
+        Ok(ManagedMiniLmResult {
+            value: values,
+            _reservation: lease,
+        })
+    }
+
     pub fn initialize(cancellation: &Cancellation, deadline: Duration) -> Result<(), Error> {
         Self::probe(cancellation, deadline, false)
     }
@@ -397,6 +557,7 @@ pub fn run_native_worker() -> Result<(), Error> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let model = args == ["--recalldesk-inference-worker", "--model-validate"];
     let run = args == ["--recalldesk-inference-worker", "--model-run"];
+    let minilm_run = args == ["--recalldesk-inference-worker", "--minilm-run"];
     #[cfg(feature = "test-hooks")]
     let fixture = if args.len() == 3
         && args[0] == "--recalldesk-inference-worker"
@@ -418,10 +579,70 @@ pub fn run_native_worker() -> Result<(), Error> {
     let fixture: Option<&str> = None;
     if !model
         && !run
+        && !minilm_run
         && fixture.is_none()
         && args != ["--recalldesk-inference-worker", "--native-init"]
     {
         return Err(Error::InvalidLifecycle);
+    }
+    if minilm_run {
+        let request = protocol::read_frame(&mut io::stdin().lock())?;
+        let (id, input_ids, attention_mask, token_type_ids) =
+            crate::minilm_tensor::decode_request(&request)?;
+        if let Err(error) = crate::native_loader::initialize() {
+            let marker = match error {
+                Error::IncompatibleModel => b"minilm-error:incompatible".as_slice(),
+                Error::ArtifactRejected => b"minilm-error:artifact".as_slice(),
+                _ => b"minilm-error:init".as_slice(),
+            };
+            protocol::write_frame(&mut io::stdout().lock(), marker)?;
+            return Ok(());
+        }
+        let root = std::env::current_exe()
+            .map_err(|_| Error::ArtifactRejected)?
+            .parent()
+            .ok_or(Error::ArtifactRejected)?
+            .join("recalldesk-minilm-package");
+        let model_bytes = match std::fs::read(root.join("model.onnx")) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                protocol::write_frame(&mut io::stdout().lock(), b"minilm-error:package-read")?;
+                return Ok(());
+            }
+        };
+        if let Err(error) = crate::minilm::verify_staged_model(&model_bytes) {
+            let marker = match error {
+                Error::IncompatibleModel => b"minilm-error:incompatible".as_slice(),
+                _ => b"minilm-error:package-artifact".as_slice(),
+            };
+            protocol::write_frame(&mut io::stdout().lock(), marker)?;
+            return Ok(());
+        }
+        let result =
+            crate::minilm_tensor::execute(&model_bytes, input_ids, attention_mask, token_type_ids);
+        if let Err(error) = crate::native_loader::audit_after_execution() {
+            protocol::write_frame(&mut io::stdout().lock(), b"minilm-error:audit")?;
+            let _ = error;
+            return Ok(());
+        }
+        let values = match result {
+            Ok(values) => values,
+            Err(error) => {
+                let marker = match error {
+                    Error::IncompatibleModel => b"minilm-error:incompatible".as_slice(),
+                    Error::ArtifactRejected => b"minilm-error:artifact".as_slice(),
+                    Error::InvalidEmbedding(_) => b"minilm-error:invalid".as_slice(),
+                    _ => b"minilm-error:worker".as_slice(),
+                };
+                protocol::write_frame(&mut io::stdout().lock(), marker)?;
+                let _ = error;
+                return Ok(());
+            }
+        };
+        return protocol::write_frame(
+            &mut io::stdout().lock(),
+            &crate::minilm_tensor::encode_response(id, &values)?,
+        );
     }
     if run || fixture.is_some() {
         let request = protocol::read_frame(&mut io::stdin().lock())?;

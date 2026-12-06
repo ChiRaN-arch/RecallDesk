@@ -11,7 +11,7 @@ fn main() {
     #[cfg(all(windows, feature = "onnx-runtime"))]
     if matches!(
         std::env::args().nth(2).as_deref(),
-        Some("--native-init" | "--model-validate" | "--model-run")
+        Some("--native-init" | "--model-validate" | "--model-run" | "--minilm-run")
     ) {
         if recalldesk_inference::worker::run_native_worker().is_err() {
             std::process::exit(2);

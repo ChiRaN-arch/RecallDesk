@@ -168,6 +168,46 @@ impl VerifiedMiniLm {
     pub fn artifact(&self, path: &str) -> Option<&[u8]> {
         self.0.artifact(path)
     }
+
+    /// Stage verified assets in the debug worker's controlled directory. The
+    /// worker reopens and rehashes every file; this is not a production path.
+    #[cfg(all(windows, feature = "onnx-runtime"))]
+    pub(crate) fn stage_debug_package(&self) -> Result<std::path::PathBuf, Error> {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/debug/recalldesk-minilm-package");
+        let _ = std::fs::remove_dir_all(&root);
+        for artifact in &self.manifest().artifacts {
+            let path = root.join(&artifact.name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|_| Error::ArtifactRejected)?;
+            }
+            std::fs::write(
+                path,
+                self.artifact(&artifact.name)
+                    .ok_or(Error::ArtifactRejected)?,
+            )
+            .map_err(|_| Error::ArtifactRejected)?;
+        }
+        std::fs::write(root.join("model.onnx"), self.model_bytes()?)
+            .map_err(|_| Error::ArtifactRejected)?;
+        Ok(root)
+    }
+
+    #[cfg(all(windows, feature = "onnx-runtime"))]
+    pub(crate) fn cleanup_debug_package() -> Result<(), Error> {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/debug/recalldesk-minilm-package");
+        std::fs::remove_dir_all(root).map_err(|_| Error::CleanupUnconfirmed)
+    }
+}
+
+pub(crate) fn verify_staged_model(bytes: &[u8]) -> Result<(), Error> {
+    if bytes.len() != MODEL_BYTES as usize
+        || Sha256::digest(bytes).as_slice() != digest(MODEL_SHA256)
+    {
+        return Err(Error::ArtifactRejected);
+    }
+    validate_graph(bytes)
 }
 
 /// Runtime AVX2 detection; the artifact is unavailable on any other target.

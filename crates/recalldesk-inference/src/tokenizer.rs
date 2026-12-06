@@ -25,7 +25,7 @@ pub struct MiniLmEncoding {
     pub input_ids: Vec<Vec<u32>>,
     pub attention_mask: Vec<Vec<u32>>,
     pub token_type_ids: Vec<Vec<u32>>,
-    _lease: ResourceReservation,
+    pub(crate) _lease: ResourceReservation,
 }
 
 impl MiniLmEncoding {

@@ -971,6 +971,30 @@ Tokenizer correctness is now verified for these reference cases; full model
 execution, ONNX numerical behavior, CPU-provider compatibility, and production
 activation remain later gates.
 
+### M6.B.3.C.3 contained MiniLM ONNX execution
+
+The debug worker now has a bounded `--minilm-run` contract for one fixed
+`[1,128]` token batch and returns the unpooled `[1,128,384]` FLOAT output.
+Parent and worker independently enforce the pinned identity, AVX2 gate, model
+SHA-256/size, graph contract, three INT64 inputs (`input_ids`,
+`attention_mask`, `token_type_ids`), one FLOAT output (`last_hidden_state`),
+finite values, and exact dimensions. CPU Execution Provider, one intra-op
+thread, disabled parallel execution, and disabled graph optimization are used
+inside the existing AppContainer worker. Model/runtime/tensor/IPC/retained
+reservations are acquired before launch/allocation and retained through
+confirmed cleanup or result ownership; release and quarantine behavior remains
+shared with the synthetic path.
+
+The shared bounded frame cap is 256 KiB to carry the 196,608-byte unpooled
+output. The acquired model session executes successfully in a direct ORT
+diagnostic test (initial session plus execution measured at approximately
+0.58 s on the acceptance host; this is not a pooled embedding benchmark).
+The contained acquired-model test is currently blocked because the existing
+AppContainer profile cannot read the app-owned staged model file, while the
+same worker can read the verified ORT runtime. No worker-memory increase was
+made; the existing 256 MiB limit remains unchanged. Resolving the blocker
+requires a reviewed inherited-handle or AppContainer read-ACL mechanism.
+
 ### Reproducible synthetic retrieval benchmark
 
 Use a checked-in generator specification (not generated model files), fixed

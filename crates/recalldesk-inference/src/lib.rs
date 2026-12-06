@@ -6,6 +6,8 @@ use std::sync::{
 };
 
 pub mod minilm;
+#[cfg(all(windows, feature = "onnx-runtime"))]
+mod minilm_tensor;
 mod onnx_protobuf;
 mod provisioning;
 pub mod synthetic_onnx;
@@ -38,7 +40,7 @@ mod native_loader;
 #[cfg(all(windows, feature = "onnx-runtime"))]
 mod native_tensor;
 #[cfg(all(windows, feature = "onnx-runtime"))]
-pub use worker::{ManagedNativeResult, NativeRuntimeWorker};
+pub use worker::{ManagedMiniLmResult, ManagedNativeResult, NativeRuntimeWorker};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {

@@ -7,7 +7,9 @@ use std::io::{Read, Write};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const HEADER_BYTES: usize = 8;
-pub const MAX_FRAME_BYTES: usize = 40 * 1024;
+/// Bounded IPC payload cap: accommodates one unpooled MiniLM output
+/// (`128 * 384 * sizeof(f32)`) while remaining far below staging limits.
+pub const MAX_FRAME_BYTES: usize = 256 * 1024;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     Infer {

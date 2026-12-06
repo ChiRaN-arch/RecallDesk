@@ -259,6 +259,67 @@ fn pinned_synthetic_model_validates_inside_isolated_worker() {
 
 #[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
 #[test]
+#[ignore = "requires the developer-acquired MiniLM package and verified ORT runtime"]
+fn acquired_minilm_executes_contained_cpu_session() {
+    use recalldesk_inference::{
+        Artifact, ArtifactStream, OfflineArtifactSource, ResourceLedger, ResourceLedgerLimits,
+    };
+    use std::{fs::File, path::PathBuf};
+    struct LocalSource(PathBuf);
+    impl OfflineArtifactSource for LocalSource {
+        fn open(&self, artifact: &Artifact) -> Result<ArtifactStream, Error> {
+            let file =
+                File::open(self.0.join(&artifact.name)).map_err(|_| Error::ArtifactRejected)?;
+            Ok(ArtifactStream {
+                name: artifact.name.clone(),
+                reader: Box::new(file),
+            })
+        }
+    }
+    let _guard = native_lock();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/model-acquisition/sentence-transformers--all-MiniLM-L6-v2");
+    let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
+    let package = recalldesk_inference::minilm::prepare(
+        &LocalSource(root),
+        &ledger,
+        &Cancellation::default(),
+    )
+    .unwrap();
+    let tokenizer = recalldesk_inference::tokenizer::MiniLmTokenizer::from_verified(
+        &package,
+        &ledger,
+        &Cancellation::default(),
+    )
+    .unwrap();
+    let encoding = tokenizer
+        .encode_batch(&["Hello, Unicode 世界!"], &ledger, &Cancellation::default())
+        .unwrap();
+    let started = std::time::Instant::now();
+    let result = recalldesk_inference::NativeRuntimeWorker::infer_minilm(
+        &package,
+        &encoding,
+        &ledger,
+        &Cancellation::default(),
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    eprintln!(
+        "MiniLM first contained inference: {:?}, output={} floats",
+        started.elapsed(),
+        result.len()
+    );
+    assert_eq!(result.len(), 128 * 384);
+    assert!(result.iter().all(|value| value.is_finite()));
+    drop(result);
+    drop(encoding);
+    drop(tokenizer);
+    drop(package);
+    assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
+}
+
+#[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
+#[test]
 fn actual_contained_add_tensor_results() {
     let _guard = native_lock();
     for (input, expected) in [
