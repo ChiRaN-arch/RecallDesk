@@ -1,7 +1,7 @@
 # Semantic search architecture (M6.A)
 
-**Status: M6.B.2.B.3.C independent native-loader security acceptance is
-implemented for the debug-only path; model execution and semantic search remain
+**Status: M6.B.2.B.4.C independent synthetic ONNX inference acceptance is
+implemented for the debug-only path; real model execution and semantic search remain
 inactive.**
 This document proposes the M6 architecture and verification contracts. The
 independent `recalldesk-inference` crate contains bounded model and inference
@@ -325,6 +325,49 @@ values, mismatched names/types/sizes and outputs outside a documented numerical
 tolerance. Compare the known result above in a contained CPU-only regression.
 Use only the pinned CPU provider, existing deadline/cancellation and confirmed
 cleanup. No session API or execution is authorized by B.4.A.
+
+## M6.B.2.B.4.B contained tensor execution
+
+The debug-only inference worker now creates an ONNX Runtime session from the
+validated embedded bytes after the pinned native-loader checks. It explicitly
+selects CPU, disables graph optimization, limits intra-op threads to one,
+disables parallel execution and memory patterns, and registers no custom
+operators or optional providers. The only request is one finite `FLOAT[1,4]`
+tensor. The worker checks the session input/output names, types and shapes,
+then checks the actual output shape, finite values and Add result within
+`1e-6`. The parent independently checks the bounded response's request ID,
+tensor metadata, finite values and expected result. The session, tensors,
+environment and validated model token are scoped to one worker request; the
+supervisor confirms shutdown before returning. A post-execution module audit
+checks for unexpected loaded modules.
+
+The fixture is not an embedding model and is not connected to personal files,
+indexing or the UI. Release builds still reject the native worker. Existing
+debug DLL installation and trust limitations in [worker trust](WORKER_TRUST.md)
+remain; this probe does not approve production activation.
+
+## M6.B.2.B.4.C independent synthetic ONNX acceptance
+
+The independent acceptance review verifies that the parent and contained worker
+independently pin the same 154-byte embedded graph by SHA-256 and exact size,
+then the worker commits only those verified bytes to an ONNX session. Session
+inputs and outputs are restricted to one finite `FLOAT[1,4]` tensor, and the
+implementation allows only CPU, disables graph optimization, parallel execution
+and memory patterns, and uses one intra-op thread. The parent repeats response
+shape/type/value and request-ID validation independently from the worker.
+
+Native positive regressions cover `[1,2,3,4]`, zero and negative inputs.
+Forged output, shape and request-ID responses are rejected. NaN, infinity,
+wrong shape and f32 overflow are rejected. Cancellation, deadline, cleanup
+failure, missing/tampered runtime DLL and release-denial regressions remain
+fail-closed. Native artifact tampering is serialized within the integration-test
+binary; repeated concurrent calls use separate isolated worker processes.
+
+Verified guarantees are limited to the synthetic Add graph and its isolated
+debug-worker process. Post-execution auditing can detect unexpected modules
+after execution but does not prove pre-audit code execution was absent. The
+existing ONNX Runtime, protected-installation, VC++/System32, AppContainer,
+filesystem/network and package-production trust blockers prevent activation.
 
 M6 is the V0.2 roadmap work for local embeddings and hybrid retrieval. It must
 reuse the existing extraction segments, database authorization boundary, SQLite

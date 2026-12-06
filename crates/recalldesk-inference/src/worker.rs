@@ -87,6 +87,99 @@ impl NativeRuntimeWorker {
         Self::probe(cancellation, deadline, true)
     }
 
+    pub fn infer_synthetic(
+        input: &[f32],
+        cancellation: &Cancellation,
+        deadline: Duration,
+    ) -> Result<[f32; 4], Error> {
+        Self::infer_synthetic_inner(input, cancellation, deadline, None)
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn infer_synthetic_fixture(
+        mode: &str,
+        input: &[f32],
+        cancellation: &Cancellation,
+        deadline: Duration,
+    ) -> Result<[f32; 4], Error> {
+        if ![
+            "forged-output",
+            "forged-shape",
+            "forged-id",
+            "timeout",
+            "cleanup-failure",
+        ]
+        .contains(&mode)
+        {
+            return Err(Error::InvalidRequest("unknown model fixture"));
+        }
+        Self::infer_synthetic_inner(input, cancellation, deadline, Some(mode))
+    }
+
+    fn infer_synthetic_inner(
+        input: &[f32],
+        cancellation: &Cancellation,
+        deadline: Duration,
+        fixture: Option<&str>,
+    ) -> Result<[f32; 4], Error> {
+        let input = crate::native_tensor::validate_input(input)?;
+        cancellation.check()?;
+        if deadline.is_zero() {
+            return Err(Error::WorkerTimedOut);
+        }
+        let started = std::time::Instant::now();
+        let _runtime = crate::native_loader::prepare_parent(cancellation)?;
+        let _model = crate::synthetic_onnx::prepare(cancellation)?;
+        cancellation.check()?;
+        if deadline <= started.elapsed() {
+            return Err(Error::WorkerTimedOut);
+        }
+        let id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+        if id == 0 {
+            return Err(Error::ResourceExhausted);
+        }
+        let mut args = vec![
+            OsString::from("--recalldesk-inference-worker"),
+            OsString::from("--model-run"),
+        ];
+        if let Some(mode) = fixture {
+            args.push(OsString::from(mode));
+        }
+        let verified = VerifiedWorker::inference_debug().map_err(map_launch_error)?;
+        let mut process = OwnedWorker::launch_debug(verified, &args, WORKER_MEMORY_LIMIT)
+            .map_err(map_launch_error)?;
+        #[cfg(feature = "test-hooks")]
+        if fixture == Some("cleanup-failure") {
+            process.force_cleanup_unconfirmed_for_test();
+        }
+        let remaining = deadline
+            .checked_sub(started.elapsed())
+            .filter(|duration| !duration.is_zero());
+        let Some(remaining) = remaining else {
+            if !process.shutdown().is_confirmed() {
+                return Err(Error::CleanupUnconfirmed);
+            }
+            return Err(Error::WorkerTimedOut);
+        };
+        let exchange = process.exchange(
+            crate::native_tensor::encode_request(id, &input),
+            TransportLimits {
+                max_request_bytes: MAX_WIRE_BYTES,
+                max_response_bytes: MAX_WIRE_BYTES,
+            },
+            cancellation,
+            remaining,
+            InferProtocol,
+        );
+        if !process.shutdown().is_confirmed() {
+            return Err(Error::CleanupUnconfirmed);
+        }
+        cancellation.check()?;
+        let response = exchange.map_err(map_supervision_error)?;
+        crate::native_tensor::decode_response(&response, id, &input)
+    }
+
     fn probe(cancellation: &Cancellation, deadline: Duration, model: bool) -> Result<(), Error> {
         cancellation.check()?;
         if deadline.is_zero() {
@@ -160,8 +253,52 @@ impl NativeRuntimeWorker {
 pub fn run_native_worker() -> Result<(), Error> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let model = args == ["--recalldesk-inference-worker", "--model-validate"];
-    if !model && args != ["--recalldesk-inference-worker", "--native-init"] {
+    let run = args == ["--recalldesk-inference-worker", "--model-run"];
+    #[cfg(feature = "test-hooks")]
+    let fixture = if args.len() == 3
+        && args[0] == "--recalldesk-inference-worker"
+        && args[1] == "--model-run"
+        && [
+            "forged-output",
+            "forged-shape",
+            "forged-id",
+            "timeout",
+            "cleanup-failure",
+        ]
+        .contains(&args[2].as_str())
+    {
+        Some(args[2].as_str())
+    } else {
+        None
+    };
+    #[cfg(not(feature = "test-hooks"))]
+    let fixture: Option<&str> = None;
+    if !model
+        && !run
+        && fixture.is_none()
+        && args != ["--recalldesk-inference-worker", "--native-init"]
+    {
         return Err(Error::InvalidLifecycle);
+    }
+    if run || fixture.is_some() {
+        let request = protocol::read_frame(&mut io::stdin().lock())?;
+        let (id, input) = crate::native_tensor::decode_request(&request)?;
+        if fixture == Some("timeout") {
+            std::thread::sleep(Duration::from_secs(10));
+        }
+        crate::native_loader::initialize()?;
+        let model = crate::synthetic_onnx::prepare(&Cancellation::default())?;
+        let result = crate::native_tensor::execute(&model, &input);
+        crate::native_loader::audit_after_execution()?;
+        let result = result?;
+        let mut response = crate::native_tensor::encode_response(id, &result);
+        match fixture {
+            Some("forged-output") => response[22..26].copy_from_slice(&100f32.to_le_bytes()),
+            Some("forged-shape") => response[15] = 5,
+            Some("forged-id") => response[4] ^= 1,
+            _ => {}
+        }
+        return protocol::write_frame(&mut io::stdout().lock(), &response);
     }
     let expected: &[u8] = if model {
         b"model-validate-v1"

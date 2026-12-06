@@ -28,6 +28,8 @@ pub use worker::SyntheticInferenceWorker;
 #[cfg(all(windows, feature = "onnx-runtime"))]
 mod native_loader;
 #[cfg(all(windows, feature = "onnx-runtime"))]
+mod native_tensor;
+#[cfg(all(windows, feature = "onnx-runtime"))]
 pub use worker::NativeRuntimeWorker;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

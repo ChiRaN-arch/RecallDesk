@@ -3,6 +3,18 @@ use recalldesk_inference::{Cancellation, Error};
 use recalldesk_inference::{SyntheticInferenceWorker, TokenBatch};
 use std::time::Duration;
 
+// The tamper regression temporarily changes the shared debug DLL files. Guard
+// every native probe in this test binary so parallel test scheduling is safe.
+#[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
+static NATIVE_ARTIFACT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
+fn native_lock() -> std::sync::MutexGuard<'static, ()> {
+    NATIVE_ARTIFACT_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+}
+
 #[cfg(debug_assertions)]
 fn batch() -> TokenBatch {
     TokenBatch {
@@ -120,6 +132,7 @@ fn cleanup_failure_propagates_after_subprocess_cleanup_attempt() {
 #[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
 #[test]
 fn pinned_native_runtime_initializes_inside_isolated_worker() {
+    let _guard = native_lock();
     recalldesk_inference::NativeRuntimeWorker::initialize(
         &Cancellation::default(),
         Duration::from_secs(15),
@@ -130,6 +143,7 @@ fn pinned_native_runtime_initializes_inside_isolated_worker() {
 #[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
 #[test]
 fn pinned_synthetic_model_validates_inside_isolated_worker() {
+    let _guard = native_lock();
     recalldesk_inference::NativeRuntimeWorker::validate_synthetic_model(
         &Cancellation::default(),
         Duration::from_secs(15),
@@ -139,7 +153,141 @@ fn pinned_synthetic_model_validates_inside_isolated_worker() {
 
 #[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
 #[test]
+fn actual_contained_add_tensor_results() {
+    let _guard = native_lock();
+    for (input, expected) in [
+        ([1., 2., 3., 4.], [2., 4., 6., 8.]),
+        ([0., 0., 0., 0.], [1., 2., 3., 4.]),
+        ([-1., -2., -3., -4.], [0., 0., 0., 0.]),
+    ] {
+        let actual = recalldesk_inference::NativeRuntimeWorker::infer_synthetic(
+            &input,
+            &Cancellation::default(),
+            Duration::from_secs(15),
+        )
+        .unwrap();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
+#[test]
+fn repeated_parallel_contained_add_tensor_calls() {
+    let _guard = native_lock();
+    std::thread::scope(|scope| {
+        let mut threads = Vec::new();
+        for worker in 0..4 {
+            threads.push(scope.spawn(move || {
+                for iteration in 0..3 {
+                    let input = [worker as f32 + 1., iteration as f32 + 2., 3., 4.];
+                    let actual = recalldesk_inference::NativeRuntimeWorker::infer_synthetic(
+                        &input,
+                        &Cancellation::default(),
+                        Duration::from_secs(15),
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        actual,
+                        [input[0] + 1., input[1] + 2., input[2] + 3., input[3] + 4.,]
+                    );
+                }
+            }));
+        }
+        for thread in threads {
+            thread.join().unwrap();
+        }
+    });
+}
+
+#[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
+#[test]
+fn model_tensor_input_and_forged_outputs_fail_closed() {
+    let _guard = native_lock();
+    let run = |input: &[f32]| {
+        recalldesk_inference::NativeRuntimeWorker::infer_synthetic(
+            input,
+            &Cancellation::default(),
+            Duration::from_secs(5),
+        )
+    };
+    assert!(matches!(run(&[1., 2., 3.]), Err(Error::InvalidRequest(_))));
+    assert!(matches!(
+        run(&[f32::NAN, 0., 0., 0.]),
+        Err(Error::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        run(&[f32::INFINITY, 0., 0., 0.]),
+        Err(Error::InvalidRequest(_))
+    ));
+    for (fixture, expected) in [
+        ("forged-output", Error::InvalidEmbedding("tensor values")),
+        ("forged-shape", Error::InvalidEmbedding("tensor metadata")),
+        ("forged-id", Error::IncompatibleModel),
+    ] {
+        assert_eq!(
+            recalldesk_inference::NativeRuntimeWorker::infer_synthetic_fixture(
+                fixture,
+                &[1., 2., 3., 4.],
+                &Cancellation::default(),
+                Duration::from_secs(15),
+            ),
+            Err(expected)
+        );
+    }
+}
+
+#[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
+#[test]
+fn model_tensor_cancellation_timeout_and_cleanup() {
+    let _guard = native_lock();
+    let cancelled = Cancellation::default();
+    cancelled.cancel();
+    assert_eq!(
+        recalldesk_inference::NativeRuntimeWorker::infer_synthetic(
+            &[1., 2., 3., 4.],
+            &cancelled,
+            Duration::from_secs(1),
+        ),
+        Err(Error::Cancelled)
+    );
+    let cancellation = Cancellation::default();
+    let signal = cancellation.clone();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(60));
+        signal.cancel();
+    });
+    let result = recalldesk_inference::NativeRuntimeWorker::infer_synthetic_fixture(
+        "timeout",
+        &[1., 2., 3., 4.],
+        &cancellation,
+        Duration::from_secs(5),
+    );
+    canceller.join().unwrap();
+    assert_eq!(result, Err(Error::Cancelled));
+    assert_eq!(
+        recalldesk_inference::NativeRuntimeWorker::infer_synthetic_fixture(
+            "timeout",
+            &[1., 2., 3., 4.],
+            &Cancellation::default(),
+            Duration::from_millis(80),
+        ),
+        Err(Error::WorkerTimedOut)
+    );
+    assert_eq!(
+        recalldesk_inference::NativeRuntimeWorker::infer_synthetic_fixture(
+            "cleanup-failure",
+            &[1., 2., 3., 4.],
+            &Cancellation::default(),
+            Duration::from_secs(15),
+        ),
+        Err(Error::CleanupUnconfirmed)
+    );
+}
+
+#[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
+#[test]
 fn synthetic_model_probe_honors_cancellation_and_deadline() {
+    let _guard = native_lock();
     let cancellation = Cancellation::default();
     cancellation.cancel();
     assert_eq!(
@@ -161,6 +309,7 @@ fn synthetic_model_probe_honors_cancellation_and_deadline() {
 #[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
 #[test]
 fn native_runtime_preflight_honors_cancellation_and_deadline() {
+    let _guard = native_lock();
     let cancellation = Cancellation::default();
     cancellation.cancel();
     assert_eq!(
@@ -182,6 +331,7 @@ fn native_runtime_preflight_honors_cancellation_and_deadline() {
 #[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
 #[test]
 fn native_runtime_actual_cancellation_and_short_deadline_fail_closed() {
+    let _guard = native_lock();
     let cancellation = Cancellation::default();
     let signal = cancellation.clone();
     let canceller = std::thread::spawn(move || {
@@ -208,6 +358,7 @@ fn native_runtime_actual_cancellation_and_short_deadline_fail_closed() {
 #[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
 #[test]
 fn native_runtime_missing_and_tampered_artifacts_fail_closed() {
+    let _guard = native_lock();
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/onnxruntime-acquisition/extracted/win-x64");
     let core = directory.join("onnxruntime.dll");
@@ -251,6 +402,14 @@ fn release_profile_denies_native_runtime_worker() {
         recalldesk_inference::NativeRuntimeWorker::validate_synthetic_model(
             &Cancellation::default(),
             Duration::from_secs(1)
+        ),
+        Err(Error::WorkerTrustRejected)
+    );
+    assert_eq!(
+        recalldesk_inference::NativeRuntimeWorker::infer_synthetic(
+            &[1., 2., 3., 4.],
+            &Cancellation::default(),
+            Duration::from_secs(1),
         ),
         Err(Error::WorkerTrustRejected)
     );

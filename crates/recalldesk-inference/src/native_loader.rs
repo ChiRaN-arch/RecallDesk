@@ -75,6 +75,27 @@ fn source_directory() -> Result<PathBuf, Error> {
     Ok(workspace.join("target/onnxruntime-acquisition/extracted/win-x64"))
 }
 
+pub(crate) fn pinned_runtime_path() -> Result<PathBuf, Error> {
+    Ok(source_directory()?.join(CORE.0))
+}
+
+/// Recheck module origins after session execution; the parent keeps the pinned
+/// package handles locked until the worker is confirmed stopped.
+pub(crate) fn audit_after_execution() -> Result<(), Error> {
+    let package = source_directory()?;
+    verify_inventory(&package)?;
+    let (core, core_id) = verify_file(&package.join(CORE.0), (CORE.1, CORE.2))?;
+    let (helper, helper_id) = verify_file(&package.join(HELPER.0), (HELPER.1, HELPER.2))?;
+    let result = audit_modules(
+        &package,
+        &system32()?,
+        &std::env::current_exe().map_err(|_| rejected())?,
+        Some((&core_id, &helper_id)),
+    );
+    drop((core, helper));
+    result
+}
+
 fn clean_path(path: &Path) -> bool {
     if !path.is_absolute()
         || !path.components().all(|c| {

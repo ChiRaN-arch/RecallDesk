@@ -1,4 +1,4 @@
-//! Pinned, embedded ONNX graph gate. No session, model path, or runtime load.
+//! Pinned, embedded ONNX graph gate. Model preflight creates no session or runtime load.
 use crate::{
     Artifact, ArtifactStream, Cancellation, Error, ModelIdentity, ModelManifest,
     OfflineArtifactSource, PackagePolicy, ResourceAdmission, ResourceLease, TokenizerContract,
