@@ -692,6 +692,45 @@ single-job, non-incremental, no-debug-info builds, affected locked all-feature
 tests passed 422 with two expected helpers ignored; optimized inference passed 30. Strict workspace all-feature/all-target Clippy with warnings denied passed.
 No real model, permanent storage, or production launch was enabled.
 
+## M6.B.2.C.3 independent shared-resource acceptance
+
+A Windows-only debug acceptance test runs the actual synthetic extractor worker
+and pinned synthetic ONNX Runtime inference worker on one application-supplied
+ledger. It holds both processes during pressure tests, confirms category and
+managed-total rejection without a third worker, then completes four successful
+extraction/inference pairs after the pressure clears. It checks retained-result
+ownership across a cloned extraction result, final zero balance, and no double
+release. Shared-ledger crash, timeout, cancellation and forged-response paths
+release after confirmed cleanup. The injected native cleanup-failure report
+quarantines its full charge and rejects another native admission. Existing
+extractor compatibility and release-denial suites remain separate checks.
+
+The local debug run completed **8 successful operations in 3,954 ms** (2.02
+operations/s); pair completion latency was 995 ms at p50 and 999 ms at p95
+across four pairs. The ledger reported a **678,519,843-byte aggregate peak** and
+**402,653,184-byte worker-memory peak**, within the 700 MiB aggregate ceiling.
+An OS ToolHelp sampler observed **two concurrent direct worker processes** over
+622 samples at roughly 10 ms intervals. Sampled parent working set peaked at
+24,891,392 bytes; the simultaneous direct-child working-set sum peaked at
+44,777,472 bytes. The latter can undercount if opening a child process for
+sampling fails. These working-set samples are observed RAM, while ledger values
+are deliberately conservative reservations; they are not interchangeable.
+Process enumeration and sampling are coarse and may miss short peaks. The run
+uses tiny synthetic data, a debug build, a pinned addition graph and one local
+Windows host; it does not establish real embedding-model throughput, quality,
+packaged runtime memory, or production capacity. Production launch remains
+denied. No personal files or real model were used.
+
+Verification used process-local single-job, non-incremental, no-debug-info
+Cargo settings and locked dependencies. Workspace all-feature/all-target tests
+passed **552** with **8 expected ignored**; workspace build and strict Clippy
+passed. Standalone optimized worker tests passed **38** with one ignored helper;
+optimized inference passed **30**, including release denial. Frontend typecheck,
+lint, build, formatting and **21 tests** passed. Rust formatting and diff checks
+passed. Remaining production blockers are worker/package authenticity, managed
+private storage, real-model license and redistribution review, and measured
+performance and quality on representative workloads.
+
 ## Verified sources and unresolved claims
 
 Sources checked 2026-12-06:
