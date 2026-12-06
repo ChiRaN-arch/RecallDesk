@@ -44,22 +44,22 @@ impl Drop for Attributes {
         }
     }
 }
-pub(super) fn error(stage: &str) -> String {
+pub fn error(stage: &str) -> String {
     format!("{stage}: Windows error {}", unsafe { GetLastError() })
 }
 
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-#[cfg(test)]
-thread_local! { pub(crate) static FAIL_SETUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-pub(crate) struct NativeProcess {
-    pub(crate) child: OwnedHandle,
+#[cfg(feature = "test-hooks")]
+thread_local! { pub static FAIL_SETUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+pub struct NativeProcess {
+    pub child: OwnedHandle,
     _thread: OwnedHandle,
-    job: recalldesk_worker::windows::job::WorkerJob,
+    job: crate::windows::job::WorkerJob,
     _profile: Profile,
-    pub(crate) id: u32,
+    pub id: u32,
 }
 impl NativeProcess {
-    pub(crate) fn status(&self) -> Result<Option<std::process::ExitStatus>, String> {
+    pub fn status(&self) -> Result<Option<std::process::ExitStatus>, String> {
         use std::os::windows::process::ExitStatusExt;
         match unsafe { WaitForSingleObject(self.child.as_raw_handle(), 0) } {
             WAIT_TIMEOUT => Ok(None),
@@ -73,16 +73,16 @@ impl NativeProcess {
             _ => Err(error("process wait")),
         }
     }
-    pub(crate) fn terminate(&self) {
+    pub fn terminate(&self) {
         unsafe {
             self.job.terminate();
             TerminateProcess(self.child.as_raw_handle(), 1);
         }
     }
-    pub(crate) fn cleanup(&self) -> Result<(), String> {
+    pub fn cleanup(&self) -> Result<(), crate::WorkerError> {
         self.terminate();
         if unsafe { WaitForSingleObject(self.child.as_raw_handle(), 3000) } != WAIT_OBJECT_0 {
-            return Err(error("cleanup unconfirmed"));
+            return Err(crate::WorkerError::CleanupUnconfirmed);
         }
         Ok(())
     }
@@ -94,17 +94,19 @@ impl Drop for NativeProcess {
 }
 /// Handles must be live, inheritable and retained through this call.
 /// Only the supplied input, output and optional error handles are inherited.
-pub(crate) fn launch(
+pub fn launch(
     executable: &Path,
     command: &std::ffi::OsStr,
     handles: &[HANDLE],
     memory: u64,
-) -> Result<NativeProcess, String> {
+) -> Result<NativeProcess, crate::WorkerError> {
     if !(2..=3).contains(&handles.len()) {
-        return Err("invalid handle allowlist".to_owned());
+        return Err(crate::WorkerError::LaunchFailed);
     }
-    let verified = crate::worker_trust::resolve_extractor(executable)
-        .map_err(|_| "executable trust rejected")?;
+    let verified = crate::trust::VerifiedWorker::extractor_debug()?;
+    if executable != verified.path() && executable != verified.canonical_path() {
+        return Err(crate::WorkerError::TrustRejected);
+    }
     let name = wide(std::ffi::OsStr::new(&format!(
         "RecallDesk.Synthetic.Native.{}.{}",
         std::process::id(),
@@ -122,7 +124,7 @@ pub(crate) fn launch(
         )
     };
     if hr < 0 {
-        return Err(format!("CreateAppContainerProfile: HRESULT {hr:#x}"));
+        return Err(crate::WorkerError::LaunchFailed);
     }
     let profile = Profile(name);
     let sid = Sid(raw_sid);
@@ -137,12 +139,12 @@ pub(crate) fn launch(
         InitializeProcThreadAttributeList(std::ptr::null_mut(), 2, 0, &mut bytes);
     }
     if bytes == 0 {
-        return Err(error("attribute size"));
+        return Err(crate::WorkerError::LaunchFailed);
     }
     let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
     let list = storage.as_mut_ptr().cast();
     if unsafe { InitializeProcThreadAttributeList(list, 2, 0, &mut bytes) } == 0 {
-        return Err(error("attribute initialize"));
+        return Err(crate::WorkerError::LaunchFailed);
     }
     let attributes = Attributes {
         _storage: storage,
@@ -172,15 +174,20 @@ pub(crate) fn launch(
             )
         } == 0
         {
-            return Err(error("attribute update"));
+            return Err(crate::WorkerError::LaunchFailed);
         }
     }
-    let job = recalldesk_worker::windows::job::WorkerJob::new(memory).map_err(|_| "job limits")?;
+    let job = crate::windows::job::WorkerJob::new(memory)?;
     // Use the same canonical path form as the controlled working directory.
     let application = wide(
         verified
             .directory()
-            .join(verified.path().file_name().ok_or("image name")?)
+            .join(
+                verified
+                    .path()
+                    .file_name()
+                    .ok_or(crate::WorkerError::TrustRejected)?,
+            )
             .as_os_str(),
     );
     let directory = wide(verified.directory().as_os_str());
@@ -194,8 +201,12 @@ pub(crate) fn launch(
     let mut command = wide(command);
     let mut process: PROCESS_INFORMATION = unsafe { zeroed() };
     let mut policy = std::process::Command::new(verified.path());
-    crate::worker_trust::apply_controlled_environment(&mut policy)
-        .map_err(|_| "controlled environment".to_owned())?;
+    policy.env_clear();
+    for (key, value) in
+        crate::trust::controlled_environment().map_err(|_| crate::WorkerError::LaunchFailed)?
+    {
+        policy.env(key, value);
+    }
     // Obtain profile variables from Userenv without inheriting caller variables.
     use windows_sys::Win32::System::Environment::{
         CreateEnvironmentBlock, DestroyEnvironmentBlock,
@@ -209,12 +220,12 @@ pub(crate) fn launch(
         )
     } == 0
     {
-        return Err(error("parent token query"));
+        return Err(crate::WorkerError::LaunchFailed);
     }
     let token = unsafe { OwnedHandle::from_raw_handle(raw_token) };
     let mut block = std::ptr::null_mut();
     if unsafe { CreateEnvironmentBlock(&mut block, token.as_raw_handle(), 0) } == 0 {
-        return Err(error("CreateEnvironmentBlock"));
+        return Err(crate::WorkerError::LaunchFailed);
     }
     let mut offset = 0usize;
     while offset < 32768 {
@@ -246,13 +257,11 @@ pub(crate) fn launch(
     for (key, value) in policy.get_envs() {
         environment.extend(key.encode_wide());
         environment.push(b'=' as u16);
-        environment.extend(value.ok_or("environment missing")?.encode_wide());
+        environment.extend(value.ok_or(crate::WorkerError::LaunchFailed)?.encode_wide());
         environment.push(0);
     }
     environment.push(0);
-    verified
-        .identity_unchanged()
-        .map_err(|_| "prelaunch identity".to_owned())?;
+    verified.identity_unchanged()?;
     if unsafe {
         CreateProcessW(
             application.as_ptr(),
@@ -271,25 +280,21 @@ pub(crate) fn launch(
         )
     } == 0
     {
-        return Err(error("CreateProcessW AppContainer"));
+        return Err(crate::WorkerError::LaunchFailed);
     }
     let child = unsafe { OwnedHandle::from_raw_handle(process.hProcess) };
     let thread = unsafe { OwnedHandle::from_raw_handle(process.hThread) };
     // Every path after creation terminates and waits, including setup failure.
-    let result: Result<(), String> = (|| {
-        #[cfg(test)]
+    let result: Result<(), crate::WorkerError> = (|| {
+        #[cfg(feature = "test-hooks")]
         if FAIL_SETUP.replace(false) {
-            return Err("injected postcreation failure".to_owned());
+            return Err(crate::WorkerError::LaunchFailed);
         }
-        if job.assign_process(&child).is_err() {
-            return Err(error("job assignment"));
-        }
-        verified
-            .identity_unchanged()
-            .map_err(|_| "postassignment identity".to_owned())?;
+        job.assign_process(&child)?;
+        verified.identity_unchanged()?;
         let mut raw_token = std::ptr::null_mut();
         if unsafe { OpenProcessToken(child.as_raw_handle(), TOKEN_QUERY, &mut raw_token) } == 0 {
-            return Err(error("token open"));
+            return Err(crate::WorkerError::LaunchFailed);
         }
         let token = unsafe { OwnedHandle::from_raw_handle(raw_token) };
         let mut is_container = 0u32;
@@ -305,14 +310,14 @@ pub(crate) fn launch(
         } == 0
             || is_container != 1
         {
-            return Err(error("TokenIsAppContainer"));
+            return Err(crate::WorkerError::LaunchFailed);
         }
         let previous_suspend_count = unsafe { ResumeThread(thread.as_raw_handle()) };
         if previous_suspend_count == u32::MAX {
-            return Err(error("resume"));
+            return Err(crate::WorkerError::LaunchFailed);
         }
         if previous_suspend_count != 1 {
-            return Err("unexpected suspend count".to_owned());
+            return Err(crate::WorkerError::LaunchFailed);
         }
         Ok(())
     })();
@@ -321,7 +326,7 @@ pub(crate) fn launch(
             TerminateProcess(child.as_raw_handle(), 1);
         }
         if unsafe { WaitForSingleObject(child.as_raw_handle(), 3000) } != WAIT_OBJECT_0 {
-            return Err("cleanup unconfirmed".to_owned());
+            return Err(crate::WorkerError::CleanupUnconfirmed);
         }
         return Err(error);
     }

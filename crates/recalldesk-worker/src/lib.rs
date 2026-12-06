@@ -1,5 +1,4 @@
-//! Shared worker executable trust and lifecycle contracts.
-//! Native launch remains owned by recalldesk-extractor in this migration step.
+//! Shared trust and native worker lifecycle contracts.
 
 pub mod trust;
 

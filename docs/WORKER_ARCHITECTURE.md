@@ -1,11 +1,11 @@
 # Shared native worker architecture proposal
 
-**Status: migration Step 3 complete.** The independent `recalldesk-worker`
+**Status: migration Step 4.A complete.** The independent `recalldesk-worker`
 crate owns the debug executable resolver, exact-child/reparse checks, open-handle
-identity, pre/post-launch identity checks, controlled environment and reusable
-Windows Job Object owner. Extractor retains its path-selection and
-`WorkerError`-to-`IpcError` adapter, AppContainer launch, IPC and process
-supervision; the production trust gate remains closed.
+identity, pre/post-launch identity checks, controlled environment, Windows Job
+Object owner and shared AppContainer launcher. Extractor retains its
+`WorkerError`-to-`IpcError` adapter, IPC and process supervision; the production
+trust gate remains closed.
 The goal is an independent `recalldesk-worker` crate that owns reusable
 security-critical process infrastructure while each workload owns its wire
 protocol, request validation and result semantics.
@@ -18,7 +18,7 @@ The current and planned ownership boundaries are:
 | --- | --- | --- |
 | `recalldesk-worker::trust` | Debug-profile executable resolution, path/reparse checks, open file identity and pre/post launch identity check, controlled environment | Shared worker crate (complete) |
 | extractor `worker_trust.rs` | Selects the exact shared extractor debug identity and maps worker errors to extraction IPC errors | Extractor adapter (complete) |
-| extractor `isolation/appcontainer.rs` | AppContainer profile/token/capabilities, explicit inherited handle list, native process launch, resume, owned process handles and setup cleanup | Remains in extractor for this step |
+| `recalldesk-worker::windows::appcontainer` | AppContainer profile/token/capabilities, explicit inherited handle list, native process launch, resume, owned process handles and setup cleanup | Shared worker crate (Step 4.A complete) |
 | `recalldesk-worker::windows::job` | One-process Job Object, memory limits, kill-on-close, assignment and termination | Shared worker crate (complete) |
 | `worker.rs` process backend and `WorkerProcess` | Owned process, stdin/stdout, exit status, termination and reaping | `recalldesk-worker::process` |
 | `worker.rs` supervisor half | Bounded frame I/O, deadline, cancellation, crash handling, cleanup confirmation and reservation disposition | `recalldesk-worker::supervisor` |
@@ -101,7 +101,13 @@ ledger and publication gate. It must never return a successful partial frame.
    The suspended process is assigned before identity/token checks and resume;
    failed assignment remains fail-closed and existing setup cleanup must still
    confirm process exit.
-4. **Extract supervision:** move `ProcessBackend`, `WorkerProcess`, frame
+4.A. **Migrate the shared AppContainer launcher (complete):** extractor's
+   production worker and denial probes use `recalldesk-worker` trust, Job
+   Object, error and owned-process contracts. Suspended creation, token
+   verification, explicit handle allowlist, restricted environment, assignment
+   before resume, setup cleanup and release denial remain enforced. The
+   duplicate extractor launcher was removed.
+4.B. **Extract supervision:** move `ProcessBackend`, `WorkerProcess`, frame
    transport/deadline/cancel/reap logic from `worker.rs` into the shared crate.
    Leave `ipc.rs`, extraction worker request/response validation and
    `JobManager` policy in extractor. Prove byte-for-byte protocol v5 and the

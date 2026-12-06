@@ -3,8 +3,6 @@
 //! Windows synthetic dispatch uses the shared AppContainer launcher.
 //! The earlier restricted-token capability API remains for regression coverage.
 
-#[cfg(windows)]
-pub(crate) mod appcontainer;
 #[cfg(all(windows, test))]
 mod appcontainer_probe;
 

@@ -117,13 +117,14 @@ the child ends inheritable, and closes those local child ends after creation.
 Both backends retain the existing supervisor deadline, I/O cancellation and
 confirmed-cleanup checks. JobManager reservation/quarantine code is unchanged.
 
-All five standalone probes and the native backend now use the single launcher
-in isolation/appcontainer.rs. It verifies trust before creation, supplies the
+All five standalone probes and the native backend use the shared launcher in
+`recalldesk-worker::windows::appcontainer`. It verifies trust before creation, supplies the
 controlled environment, creates suspended with a two-handle allowlist and zero
 capabilities, assigns the memory-limited one-process job, rechecks executable
 identity and TokenIsAppContainer, then requires suspend count one on resume.
 Every postcreation setup error terminates and waits; an unconfirmed wait is
-reported explicitly. Normal dispatch still selects the Child backend.
+reported explicitly. Windows dispatch selects the native backend; other
+platforms retain the Child backend.
 
 Native tests exercise IPC v5 through actual pipes, process status, cancellation,
 endpoint closure, repeat cleanup and rejection of an untrusted executable.

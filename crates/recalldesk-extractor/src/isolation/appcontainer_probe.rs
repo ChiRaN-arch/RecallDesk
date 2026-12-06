@@ -1,5 +1,5 @@
 //! Independently supervised denial regressions using the shared native launcher.
-use super::appcontainer::error;
+use recalldesk_worker::windows::appcontainer::error;
 use std::{
     mem::size_of,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -100,7 +100,13 @@ fn probe(executable: &Path, mode: &str) -> Result<(), String> {
         udp_address.port()
     ));
 
-    let native = super::appcontainer::launch(executable, &command, &handles, 256 * 1024 * 1024)?;
+    let native = recalldesk_worker::windows::appcontainer::launch(
+        executable,
+        &command,
+        &handles,
+        256 * 1024 * 1024,
+    )
+    .map_err(|error| format!("shared AppContainer launch: {error:?}"))?;
     let child = &native.child;
     let result = (|| {
         if unsafe { WaitForSingleObject(child.as_raw_handle(), 5000) } != WAIT_OBJECT_0 {
@@ -211,7 +217,9 @@ fn probe(executable: &Path, mode: &str) -> Result<(), String> {
         eprintln!("{mode}: exit=0; transcript validated");
         Ok(())
     })();
-    native.cleanup()?;
+    native
+        .cleanup()
+        .map_err(|error| format!("shared AppContainer cleanup: {error:?}"))?;
     eprintln!("{mode}: cleanup confirmed");
     result
 }

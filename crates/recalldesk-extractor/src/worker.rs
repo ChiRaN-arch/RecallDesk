@@ -38,7 +38,7 @@ enum ProcessBackend {
     #[cfg(not(windows))]
     Standard(std::process::Child),
     #[cfg(windows)]
-    Native(crate::isolation::appcontainer::NativeProcess),
+    Native(recalldesk_worker::windows::appcontainer::NativeProcess),
 }
 struct WorkerProcess {
     child: ProcessBackend,
@@ -99,19 +99,13 @@ impl WorkerProcess {
             command.extend([34, 32]);
         }
         let command = std::ffi::OsString::from_wide(&command);
-        let child = crate::isolation::appcontainer::launch(
+        let child = recalldesk_worker::windows::appcontainer::launch(
             std::path::Path::new(policy.get_program()),
             &command,
             &handles,
             memory,
         )
-        .map_err(|error| {
-            if error.contains("cleanup unconfirmed") {
-                IpcError::CleanupUnconfirmed
-            } else {
-                IpcError::Io
-            }
-        })?;
+        .map_err(crate::worker_trust::map_worker_error)?;
         drop((input, output, stderr));
         Ok(Self {
             child: ProcessBackend::Native(child),
@@ -216,12 +210,12 @@ mod launch_cleanup_tests {
     }
     #[test]
     fn isolated_dispatch_reaps_partially_failed_launch() {
-        crate::isolation::appcontainer::FAIL_SETUP.set(true);
+        recalldesk_worker::windows::appcontainer::FAIL_SETUP.set(true);
         assert!(matches!(
             super::SpawnedWorker::spawn(&executable()),
             Err(crate::IpcError::Io)
         ));
-        assert!(!crate::isolation::appcontainer::FAIL_SETUP.get());
+        assert!(!recalldesk_worker::windows::appcontainer::FAIL_SETUP.get());
     }
     #[test]
     fn native_failed_setup_rejects_untrusted_image() {
