@@ -102,6 +102,55 @@ filesystem read/write/create each failed with access denied (error 5), child
 creation failed with access denied (error 5), and IPC v5 round-tripped the
 synthetic request. Every probe exited normally and cleanup was confirmed.
 
+## Step 4.B excluded-handle probe investigation
+
+The recurring failure was reproduced in 20 serial, bounded launches before
+the fix: runs 6, 8 and 10 failed because the child `DuplicateHandle` call
+returned Win32 error 50 (`ERROR_NOT_SUPPORTED`), then exited with diagnostic
+code 28. All three processes were reaped and cleanup was confirmed. The other
+17 runs passed. This is evidence of an over-specific probe assertion; it does
+not establish why the child handle value maps to an operation that returns 50.
+
+Step 4.B initially recognized error 50 as a separate kernel-rejected result,
+but counted that attempt as a passing negative. Step 4.C corrects this: error
+50 is inconclusive because no object-specific signal was observed, and that
+attempt cannot count as confirmed isolation. The test retries only this
+inconclusive outcome up to 20 times, logs each retry and requires a definitive
+negative result; all other unexpected errors fail immediately. When duplication succeeds, the child calls
+`SetEvent` on the duplicate and the parent observes its own excluded event:
+`ERROR_INVALID_HANDLE` from `SetEvent`, or a signaled different event with the
+parent event still unsignaled, identifies a numeric alias. If the parent event
+itself becomes signaled, the probe fails as unauthorized inheritance. A
+positive control explicitly includes the same event in the launch handle list;
+the child duplicates and signals it, and the parent must observe it signaled.
+The negative probe omits it and requires the parent event to remain unsignaled.
+Classifier regressions cover unavailable, kernel-rejected, non-event alias,
+different-event alias, true signal and unexpected-error cases.
+
+The Step 4.B 20-run series passed under its then-current classification. In
+Step 4.C, 20 repeated bounded test invocations passed with zero inconclusive
+attempts; every invocation passed its positive control, obtained the
+`DuplicateHandle` error-6 negative result, and confirmed cleanup for both
+launches. An inconclusive attempt cannot satisfy the test. No error-50 root
+cause is claimed, and this probe does not prove handle behavior on other
+Windows builds.
+
+The test-count audit needs a correction in the historical record. The Step 4.A
+launcher migration commit (`a2d7e87`) removes no `#[test]` declarations and
+does not relocate tests; its launcher source move preserves the test modules.
+Thus the reported decrease from 381 to 367 cannot be attributed to a removed,
+relocated, consolidated or skipped test in that commit. On the current Windows
+11 x64 checkout, rerunning the three affected packages with all features
+produced 383 passed, zero failed and two ignored, including the two new
+deterministic handle-classifier regressions. The 367 figure was not reproduced;
+its origin remains unresolved until the environment and exact counting command
+for that report are available.
+
+Step 4.B verification used process-local `CARGO_BUILD_JOBS=1` and
+`CARGO_INCREMENTAL=0`. The release worker suite passed 13 tests with one ignored;
+strict workspace all-target Clippy, Rust formatting, and `git diff --check`
+passed.
+
 The sections below preserve earlier milestone evidence and historical state;
 their statements about unchanged dispatch are superseded by G.5.2.C/G.5.3.
 

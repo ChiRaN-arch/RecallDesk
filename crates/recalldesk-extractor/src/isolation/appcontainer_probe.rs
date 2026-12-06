@@ -6,6 +6,41 @@ use std::{
     path::Path,
 };
 use windows_sys::Win32::{Foundation::*, Security::SECURITY_ATTRIBUTES, System::Threading::*};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ExcludedHandleEvidence {
+    CandidateUnavailable,
+    CandidateRejectedByKernel(u32),
+    NumericCollisionNonEvent,
+    NumericCollisionOtherEvent,
+}
+
+fn require_definitive_excluded_handle_result(evidence: ExcludedHandleEvidence) -> Result<(), u32> {
+    match evidence {
+        ExcludedHandleEvidence::CandidateRejectedByKernel(code) => Err(code),
+        _ => Ok(()),
+    }
+}
+
+fn classify_excluded_handle(
+    duplicate_error: Option<u32>,
+    signal_error: Option<u32>,
+    parent_event_signaled: bool,
+) -> Result<ExcludedHandleEvidence, String> {
+    if parent_event_signaled {
+        return Err("excluded parent event was signaled: unauthorized inheritance".to_owned());
+    }
+    match (duplicate_error, signal_error) {
+        (Some(ERROR_INVALID_HANDLE), None) => Ok(ExcludedHandleEvidence::CandidateUnavailable),
+        (Some(ERROR_NOT_SUPPORTED), None) => Ok(ExcludedHandleEvidence::CandidateRejectedByKernel(
+            ERROR_NOT_SUPPORTED,
+        )),
+        (None, Some(ERROR_INVALID_HANDLE)) => Ok(ExcludedHandleEvidence::NumericCollisionNonEvent),
+        (None, None) => Ok(ExcludedHandleEvidence::NumericCollisionOtherEvent),
+        (Some(code), _) => Err(format!("DuplicateHandle failed unexpectedly: {code}")),
+        (_, Some(code)) => Err(format!("SetEvent failed unexpectedly: {code}")),
+    }
+}
 fn transcript(path: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let mut bytes = Vec::new();
@@ -53,8 +88,16 @@ fn probe(executable: &Path, mode: &str) -> Result<(), String> {
     std::fs::write(&input_path, &frame).map_err(|e| e.to_string())?;
     let input = std::fs::File::open(input_path).map_err(|e| e.to_string())?;
     let output = std::fs::File::create(&output_path).map_err(|e| e.to_string())?;
-    let handles = [input.as_raw_handle(), output.as_raw_handle()];
-    for handle in handles {
+    let handles = if mode == "handle-positive" {
+        vec![
+            input.as_raw_handle(),
+            output.as_raw_handle(),
+            event.as_raw_handle(),
+        ]
+    } else {
+        vec![input.as_raw_handle(), output.as_raw_handle()]
+    };
+    for &handle in &handles {
         if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
             return Err(error("file inheritance"));
         }
@@ -145,16 +188,41 @@ fn probe(executable: &Path, mode: &str) -> Result<(), String> {
             "child" => b"start:0\nspawn:5\ndone:0\n".to_vec(),
             "handle" => {
                 let output = transcript(&output_path)?;
-                if output != b"start:0\nduplicate:6\ndone:0\n"
-                    && output != b"start:0\nduplicate-non-event:6\ndone:0\n"
-                    && output != b"start:0\nduplicate-alias-event:0\ndone:0\n"
+                let (duplicate_error, signal_error) = match output.as_slice() {
+                    b"start:0\nduplicate:6\ndone:0\n" => (Some(ERROR_INVALID_HANDLE), None),
+                    b"start:0\nduplicate:50\ndone:0\n" => (Some(ERROR_NOT_SUPPORTED), None),
+                    b"start:0\nduplicate-non-event:6\ndone:0\n" => {
+                        (None, Some(ERROR_INVALID_HANDLE))
+                    }
+                    b"start:0\nduplicate-alias-event:0\ndone:0\n" => (None, None),
+                    _ => {
+                        return Err(format!("excluded-handle outcome {output:?}"));
+                    }
+                };
+                let parent_signaled = match unsafe { WaitForSingleObject(event.as_raw_handle(), 0) }
                 {
-                    return Err(format!("excluded-handle outcome {output:?}"));
+                    WAIT_OBJECT_0 => true,
+                    WAIT_TIMEOUT => false,
+                    result => return Err(format!("parent event wait returned {result:#x}")),
+                };
+                let evidence =
+                    classify_excluded_handle(duplicate_error, signal_error, parent_signaled)?;
+                if let Err(code) = require_definitive_excluded_handle_result(evidence) {
+                    return Err(format!(
+                        "inconclusive excluded-handle candidate: DuplicateHandle error {code}; no object-specific signal evidence"
+                    ));
                 }
                 eprintln!(
-                    "excluded-handle transcript: {}",
-                    String::from_utf8_lossy(&output)
+                    "excluded-handle evidence: {evidence:?}; transcript: {}",
+                    String::from_utf8_lossy(&output),
                 );
+                output
+            }
+            "handle-positive" => {
+                let output = transcript(&output_path)?;
+                if output != b"start:0\nduplicate-alias-event:0\ndone:0\n" {
+                    return Err(format!("positive excluded-handle control {output:?}"));
+                }
                 output
             }
             "ipc" => [
@@ -169,7 +237,16 @@ fn probe(executable: &Path, mode: &str) -> Result<(), String> {
         if actual != expected {
             return Err(format!("{mode}: transcript mismatch {actual:?}"));
         }
-        if unsafe { WaitForSingleObject(event.as_raw_handle(), 0) } != WAIT_TIMEOUT {
+        let event_signaled = match unsafe { WaitForSingleObject(event.as_raw_handle(), 0) } {
+            WAIT_OBJECT_0 => true,
+            WAIT_TIMEOUT => false,
+            result => return Err(format!("parent event wait returned {result:#x}")),
+        };
+        if mode == "handle-positive" {
+            if !event_signaled {
+                return Err("positive control failed to signal the inherited event".to_owned());
+            }
+        } else if event_signaled {
             return Err("unlisted event signaled".to_owned());
         }
         if fixture.path().join("created").exists() {
@@ -224,6 +301,54 @@ fn probe(executable: &Path, mode: &str) -> Result<(), String> {
     result
 }
 
+#[cfg(test)]
+mod handle_evidence_tests {
+    use super::*;
+
+    #[test]
+    fn excluded_handle_evidence_distinguishes_numeric_aliases_from_inheritance() {
+        assert_eq!(
+            classify_excluded_handle(Some(ERROR_INVALID_HANDLE), None, false),
+            Ok(ExcludedHandleEvidence::CandidateUnavailable)
+        );
+        assert_eq!(
+            classify_excluded_handle(Some(ERROR_NOT_SUPPORTED), None, false),
+            Ok(ExcludedHandleEvidence::CandidateRejectedByKernel(
+                ERROR_NOT_SUPPORTED
+            ))
+        );
+        assert_eq!(
+            require_definitive_excluded_handle_result(
+                ExcludedHandleEvidence::CandidateRejectedByKernel(ERROR_NOT_SUPPORTED)
+            ),
+            Err(ERROR_NOT_SUPPORTED)
+        );
+        assert_eq!(
+            require_definitive_excluded_handle_result(ExcludedHandleEvidence::CandidateUnavailable),
+            Ok(())
+        );
+        assert_eq!(
+            classify_excluded_handle(None, Some(ERROR_INVALID_HANDLE), false),
+            Ok(ExcludedHandleEvidence::NumericCollisionNonEvent)
+        );
+        assert_eq!(
+            classify_excluded_handle(None, None, false),
+            Ok(ExcludedHandleEvidence::NumericCollisionOtherEvent)
+        );
+        assert!(
+            classify_excluded_handle(None, None, true)
+                .unwrap_err()
+                .contains("unauthorized inheritance")
+        );
+    }
+
+    #[test]
+    fn unexpected_handle_probe_errors_fail_closed() {
+        assert!(classify_excluded_handle(Some(5), None, false).is_err());
+        assert!(classify_excluded_handle(None, Some(5), false).is_err());
+    }
+}
+
 fn run(mode: &str) {
     let executable = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/debug/recalldesk-extractor-worker.exe");
@@ -236,7 +361,21 @@ fn appcontainer_ipc() {
 }
 #[test]
 fn appcontainer_excluded_handle() {
-    run("handle");
+    let executable = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/debug/recalldesk-extractor-worker.exe");
+    let executable = std::fs::canonicalize(executable).unwrap();
+    probe(&executable, "handle-positive").unwrap();
+    const MAX_DEFINITIVE_ATTEMPTS: usize = 20;
+    for attempt in 1..=MAX_DEFINITIVE_ATTEMPTS {
+        match probe(&executable, "handle") {
+            Ok(()) => return,
+            Err(error) if error.starts_with("inconclusive excluded-handle candidate:") => {
+                eprintln!("excluded-handle attempt {attempt}: {error}");
+            }
+            Err(error) => panic!("excluded-handle attempt {attempt} failed: {error}"),
+        }
+    }
+    panic!("no definitive excluded-handle result in {MAX_DEFINITIVE_ATTEMPTS} bounded attempts");
 }
 #[test]
 fn appcontainer_network() {

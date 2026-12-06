@@ -82,7 +82,7 @@ pub(super) fn run() {
                 }
             }
         }
-        "handle" => {
+        "handle" | "handle-positive" => {
             let handle = args[3].parse::<usize>().unwrap() as HANDLE;
             // DuplicateHandle returns an ordinary error for an absent source
             // handle; avoid APIs that raise STATUS_INVALID_HANDLE under strict
@@ -117,7 +117,7 @@ pub(super) fn run() {
                 }
             } else {
                 report("duplicate", code);
-                if code != ERROR_INVALID_HANDLE {
+                if code != ERROR_INVALID_HANDLE && code != ERROR_NOT_SUPPORTED {
                     std::process::exit(28);
                 }
             }
