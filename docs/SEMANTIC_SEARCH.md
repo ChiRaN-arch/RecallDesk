@@ -939,6 +939,38 @@ hashes, the real graph contract, the 23,766,939-byte package reservation and
 release without creating a session. No inference activation is authorized by
 this preflight.
 
+### M6.B.3.C.2 verified MiniLM tokenizer integration
+
+The pinned MiniLM package now has a small, in-crate Rust WordPiece tokenizer.
+No tokenizer runtime, remote code, or implicit asset lookup is used. The
+implementation consumes only a `VerifiedMiniLm` package returned by C.1;
+`tokenizer.json`, configuration, special-token metadata, and `vocab.txt` are
+therefore already covered by the immutable revision, exact size, and SHA-256
+checks. The direct `unicode-normalization` 0.1.26 dependency is MIT/Apache-2.0
+and is used only for the pinned BERT lower-case/accents normalization path;
+this avoids pulling in a large general tokenizer runtime.
+
+Vocabulary construction reserves `RuntimeMemory` before allocating the map and
+retains that lease for the tokenizer lifetime. Inputs are bounded to 1 MiB,
+checked for cancellation, normalized with BERT clean-text/Chinese-character
+handling and punctuation splitting, and greedily WordPiece-tokenized with the
+pinned 100-character word bound. `[CLS]` and `[SEP]` count toward the hard
+128-token limit; over-limit inputs are rejected, never truncated. Batch encoding
+reserves `TensorBytes` before allocation and returns exactly 128-wide
+`input_ids`, `attention_mask`, and zero `token_type_ids`, with explicit right
+padding. Encoding retains its lease until dropped; conversion to the existing
+synthetic `TokenBatch` removes padding so the release-denial and synthetic
+worker contracts remain unchanged.
+
+The ignored acquired-package regression compares ASCII, Unicode accents,
+punctuation, unknown/emoji, Chinese, and empty-input outputs with the pinned
+Hugging Face `tokenizers` reference (including special IDs and padding). Unit
+tests cover normalization, WordPiece failure atomicity, oversized words,
+batch shape/padding, cancellation, admission denial, and lease release.
+Tokenizer correctness is now verified for these reference cases; full model
+execution, ONNX numerical behavior, CPU-provider compatibility, and production
+activation remain later gates.
+
 ### Reproducible synthetic retrieval benchmark
 
 Use a checked-in generator specification (not generated model files), fixed

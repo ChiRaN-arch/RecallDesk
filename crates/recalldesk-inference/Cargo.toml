@@ -7,6 +7,7 @@ description = "Bounded local semantic inference contracts and synthetic test bac
 
 [dependencies]
 sha2 = "=0.11.3"
+unicode-normalization = "=0.1.26"
 recalldesk-worker = { path = "../recalldesk-worker" }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-31"], optional = true }
 

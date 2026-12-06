@@ -9,6 +9,7 @@ pub mod minilm;
 mod onnx_protobuf;
 mod provisioning;
 pub mod synthetic_onnx;
+pub mod tokenizer;
 pub use provisioning::{
     ArtifactStream, OfflineArtifactSource, PackagePolicy, RuntimePolicy, RuntimeSpec,
     VerifiedArtifact, VerifiedPackage, VerifiedRuntime, verify_package, verify_runtime,

@@ -1014,6 +1014,25 @@ mod tests {
                 .0,
             23_766_939
         );
+        let tokenizer = crate::tokenizer::MiniLmTokenizer::from_verified(
+            &verified,
+            &ledger,
+            &Cancellation::default(),
+        )
+        .unwrap();
+        let encoded = tokenizer
+            .encode("Hello, world!", &Cancellation::default())
+            .unwrap();
+        assert_eq!(encoded, [101, 7592, 1010, 2088, 999, 102]);
+        let batch = tokenizer
+            .encode_batch(&["Hello, world!", ""], &ledger, &Cancellation::default())
+            .unwrap();
+        assert_eq!(batch.input_ids[0][..6], encoded[..]);
+        assert_eq!(batch.input_ids[0].len(), 128);
+        assert_eq!(batch.attention_mask[1][..2], [1, 1]);
+        assert!(batch.attention_mask[1][2..].iter().all(|value| *value == 0));
+        drop(batch);
+        drop(tokenizer);
         drop(verified);
         assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
     }

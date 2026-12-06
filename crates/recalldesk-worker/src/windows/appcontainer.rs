@@ -1,11 +1,12 @@
 //! Shared native AppContainer creation and process ownership.
+#[cfg(feature = "test-hooks")]
+use std::path::Path;
 use std::{
     mem::{size_of, zeroed},
     os::windows::{
         ffi::OsStrExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
-    path::Path,
 };
 use windows_sys::Win32::{
     Foundation::*,
