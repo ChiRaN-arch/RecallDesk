@@ -756,7 +756,7 @@ are comparatively large. Any ship decision waits for RecallDesk measurements.
 | Candidate (official repository)                                                   | License, provenance and tokenizer                                                                                                                                                                                                                                                                                                                          | Official ONNX artifact sizes                                                                                                                                                                                                                                                                                   | Embedding contract and published evidence                                                                                                                                                                                                                                                                                                          |
 | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) | Apache-2.0 in model repository; fine-tuned from `nreimers/MiniLM-L6-H384-uncased` on 1B sentence pairs. WordPiece tokenizer files are in the same repo; tokenizer/model terms and notices still need artifact-level review.                                                                                                                                | ONNX directory lists FP32 90.4 MB, O4 45.2 MB, qint8 AVX2/AVX512/AVX512-VNNI/ARM64 and quint8 AVX2 each about 23 MB. The optimized exports have CPU ISA targets; choose runtime dispatch/fallback explicitly.                                                                                                  | 384 dimensions; Sentence Transformers mean pooling, no model-specific retrieval prefix, L2 normalization can be requested at encode time. Card states 256 wordpiece truncation in library config and training sequence 128. MTEB English v2 Retrieval 41.7. Card reports 22.7M parameters; no comparable official CPU latency or RAM figure found. |
-| [e5-small-v2](https://huggingface.co/intfloat/e5-small-v2)                        | MIT model card; E5 weakly supervised contrastive pretraining and supervised retrieval fine-tuning provenance described in [E5 paper](https://arxiv.org/abs/2212.03533). WordPiece tokenizer/config in repo. Review tokenizer package license and upstream/data notices independently.                                                                      | Official ONNX directory: O4 66.6 MB and qint8 AVX512-VNNI 34.1 MB. Root `model.onnx` is listed at 133 MB. Quantized artifact is ISA-specific; portable CPU fallback needs a separately verified graph.                                                                                                         | 384 dimensions, 512 token maximum, attention-mask mean pooling, L2 normalize. Retrieval requires `query: ` and `passage: ` prefixes; omitting them degrades performance per card. Published MTEB English v2 Retrieval 49.9. No official comparable local CPU/RAM figure found.                                                                     |
+| [e5-small-v2](https://huggingface.co/intfloat/e5-small-v2)                        | MIT model card; E5 weakly supervised contrastive pretraining and supervised retrieval fine-tuning provenance described in [E5 paper](https://arxiv.org/abs/2212.03533). WordPiece tokenizer/config in repo. Review tokenizer package license and upstream/data notices independently.                                                                      | Official ONNX directory has O4 66.6 MB and qint8 AVX512-VNNI 34.1 MB; root FP32 `model.onnx` is 133,093,468 bytes. No official quantized export in this pinned repo is established as portable or AVX2-compatible, so use FP32 pending graph inspection and CPU testing.                                       | 384 dimensions, 512 token maximum, attention-mask mean pooling, L2 normalize. Retrieval requires `query: ` and `passage: ` prefixes; omitting them degrades performance per card. Published MTEB English v2 Retrieval 49.9. No official comparable local CPU/RAM figure found.                                                                     |
 | [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small)    | MIT; initialized from `microsoft/Multilingual-MiniLM-L12-H384`, trained on published multilingual and supervised datasets (including mC4, NLLB, Wikipedia, MS MARCO, MIRACL and Mr. TyDi); card warns low-resource language quality may degrade. XLM-R SentencePiece/BPE tokenizer files include a 17.1 MB tokenizer JSON and 5.07 MB SentencePiece model. | Official ONNX FP32 470 MB (SHA-256 `ca456c06b3a9505ddfd9131408916dd79290368331e7d76bb621f1cba6bc8665`), O4 235 MB, qint8 AVX512-VNNI 118 MB (SHA-256 `dd476dd0c2514e9b9be83aeb3853fac0763e0bdf4a71645407587d77c48a2d88`). Quantized variant is not a general CPU artifact.                                     | 384 dimensions, 512 tokens, attention-mask mean pooling and L2 normalization. Both query and passage prefixes required, in all languages. Card reports 94 languages and Mr. TyDi average MRR@10 64.4. The large tokenizer and model package violate current English package target; require measured separate multilingual budget.                 |
 | [bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5)                | MIT model repository. Model and tokenizer artifacts are published together; tokenizer is BERT WordPiece. Model-card data provenance and component license inventory need review before redistribution.                                                                                                                                                     | Official ONNX `onnx/model.onnx` 133 MB (SHA-256 `828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35`); official ONNX folder currently shows only this FP32 graph. Unofficial quantized conversions are not accepted as candidate evidence without independent reproducibility and parity checks. | 384 dimensions, 512 tokens, attention-mask mean pooling, normalized sentence embeddings. Add `Represent this sentence for searching relevant passages: ` to queries; no instruction to passages. BGE card reports MTEB Retrieval 51.68. No official comparable local CPU/RAM figure found.                                                         |
 
@@ -784,35 +784,155 @@ nested JSON and pathological input before use.
 ### Pinned sources and acquisition gates
 
 Use immutable Hugging Face commit revisions and per-file SHA-256 manifests;
-`main` is never an acquisition pin. Verified repository revisions are
+`main` is never an acquisition pin. Pins are
 `sentence-transformers/all-MiniLM-L6-v2@1110a243fdf4706b3f48f1d95db1a4f5529b4d41`
-and `intfloat/e5-small-v2@ffb93f3bd4047442299a41ebb6fa998a38507c52`. The chosen
-official files are `onnx/model_quint8_avx2.onnx` and
-`onnx/model_qint8_avx512_vnni.onnx`, respectively. Official artifact endpoints
-are the Hugging Face `resolve/<full-revision>/<path>` URLs under each repository;
-the revisions and exact file records belong in the generated manifests rather
-than floating `main` URLs. MiniLM's ONNX folder was introduced at `d83dd37`
-(resolve full commit when auditing history); E5's ONNX root commit is
-`47ba724`, its O4 commit is `d908e34`, and qint8 commit is `f17a0f7`.
+and `intfloat/e5-small-v2@ffb93f3bd4047442299a41ebb6fa998a38507c52`. Select
+MiniLM `onnx/model_quint8_avx2.onnx` (23,046,789 bytes; upstream LFS SHA-256
+`b941bf19f1f1283680f449fa6a7336bb5600bdcd5f84d10ddc5cd72218a0fd21`) and E5
+root `model.onnx` (133,093,468 bytes; upstream LFS SHA-256
+`4b8205be2a3c5fc53c6534d76a2012064f7309c162b806f2889c6ec8ec4fdcba`). Those
+are official immutable file URLs. E5's official quantized export is named
+`onnx/model_qint8_avx512_vnni.onnx` (34,118,638 bytes; upstream SHA-256
+`ac5f66639a9975db4cbf37f0bc9322eb1459920cc3c8f854caef822a9a652997`), but
+we do not select it: the filename signals an optimization target, not by itself
+a minimum ISA contract, and the pinned graph has not been inspected to prove
+AVX2 or baseline x64 execution. The FP32 E5 graph is the official portable
+format candidate, pending CPU Execution Provider validation. MiniLM's AVX2
+export is appropriate for the [i5-1335U](https://www.intel.com/content/www/us/en/products/sku/232153/intel-core-i51335u-processor-12m-cache-up-to-4-60-ghz/specifications.html),
+whose Intel specification lists AVX2; it cannot be assumed on all Windows x64 CPUs. Check
+CPUID before selecting that artifact, or use an independently verified
+portable fallback. The Windows x64 baseline does not guarantee AVX2. Neither
+name alone proves a graph's runtime requirements: inspect operators and test
+the graph on the pinned CPU Execution Provider. MiniLM's `quint8` export is
+selected in preference to AVX-512 variants; it is smaller than the original
+FP32 graph while advertising AVX2 compatibility.
 
-Developer acquisition is in ignored `target/model-acquisition/`. Hub metadata
-declares MiniLM Apache-2.0 and E5 MIT. Review covers the Hub model cards and
-training provenance, but upstream LICENSE files were not exposed at the pinned
-top-level paths; preserve the declared license metadata, obtain the applicable
-license texts/notices from upstream source and complete legal review before
-redistribution. The ONNX exports and tokenizers have no independent signature
-in the repositories; the locally generated per-file SHA-256 inventory is the
-integrity baseline, not publisher authentication.
+Hub repository metadata declares MiniLM Apache-2.0 and E5 MIT. The pinned
+repository file listings do not expose a root `LICENSE` or `NOTICE`, so use
+the [Apache-2.0 text](https://raw.githubusercontent.com/spdx/license-list-data/8a04f0303d95c4f932210b118588c662665bd383/text/Apache-2.0.txt)
+and [MIT text](https://raw.githubusercontent.com/spdx/license-list-data/8a04f0303d95c4f932210b118588c662665bd383/text/MIT.txt)
+from SPDX license-list-data commit `8a04f0303d95c4f932210b118588c662665bd383`, retain
+the corresponding license attribution and model-card provenance, and check
+the pinned repository history/file tree again for any model-specific NOTICE
+before redistribution. The license identifiers and standard texts are resolved;
+artifact-specific copyright/NOTICE review and approval remain a redistribution
+gate. This is not independent legal advice or proof of training-data rights. Apache redistribution
+requires a license copy and preservation of applicable notices; MIT requires
+the copyright and permission notice in copies/substantial portions. Model-card
+metadata names the licensor only by repository/author, so include repository,
+revision and model-card attribution in a product notices file. Runtime/model
+files are separately licensed. No independent signature is published; HTTPS,
+immutable revisions, upstream LFS SHA-256 where available, and local manifest
+hashing establish reproducibility/integrity, not publisher identity.
 
-Acquisition remains incomplete until every selected file exists at its
-expected full size, its SHA-256 is in a trusted manifest, bounded offline graph
-inspection records operators/domains/opsets/types/shapes/initializers and
-rejects external data, tokenizer assets and license texts are inventoried,
-and the complete package size is checked against 160 MiB. The E5 quantized
-graph requires AVX512-VNNI; MiniLM quint8 requires AVX2. These are not safe
-universal CPU choices; provide a verified portable fallback or gate candidates
-on supported ISA before admission. Neither download nor manifest creation
-enables inference or application downloads.
+### Developer-controlled resumable acquisition (not executed)
+
+The ignored destination is `target/model-acquisition/`; the commands below are
+for a developer to run manually. Each file downloads to a `.part` sibling with
+curl resume (`-C -`), then is promoted only after exact length and, where
+published, SHA-256 verification. Never rename or consume a partial file. For
+tokenizer/config assets without upstream SHA-256 metadata, calculate SHA-256
+after download and pin that value in the trusted manifest before use. The
+immutable Hub API reports sizes; Git blob IDs for small files are not SHA-256.
+Previously created graph partials remain preserved under legacy names; these
+commands do not overwrite or implicitly resume them because their byte offsets
+and provenance cannot be established from their names. After confirming a
+partial belongs to the same immutable file URL, resume it with the same
+`curl.exe --continue-at - --output <existing-partial> <immutable-URL>` options;
+final size and digest checks below still gate promotion.
+The two selected ONNX packages total 156,140,257 bytes (148.83 MiB) before
+tokenizer/config/license assets, so they cannot be bundled together under the
+160 MiB package cap. They are alternative candidates: MiniLM plus its assets
+fits; E5 FP32 plus its assets is about 128 MiB and fits the cap with limited
+headroom. Do not package both models together.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$root = Join-Path (Get-Location) 'target/model-acquisition'
+New-Item -ItemType Directory -Force -Path $root | Out-Null
+function Get-PinnedFile($repo, $revision, $path, [long]$size, $sha256, $gitBlob) {
+  $url = "https://huggingface.co/$repo/resolve/$revision/$path?download=true"
+  $modelRoot = Join-Path $root ($repo -replace '/', '--')
+  $relative = $path -replace '/', [IO.Path]::DirectorySeparatorChar
+  $done = Join-Path $modelRoot $relative
+  $part = "$done.part"
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $done) | Out-Null
+  if (Test-Path -LiteralPath $done) {
+    if ((Get-Item -LiteralPath $done).Length -ne $size) { throw "existing file has wrong length: $done" }
+    if ($gitBlob) {
+      $actualBlob = (& git hash-object -- $done).Trim()
+      if ($actualBlob -ne $gitBlob) { throw "Git blob mismatch for existing file: $done" }
+    } elseif ($sha256) {
+      $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $done).Hash.ToLowerInvariant()
+      if ($actual -ne $sha256) { throw "SHA-256 mismatch for existing file: $done" }
+    } else { throw "existing file has no upstream digest to verify; inspect and pin it explicitly: $done" }
+    Write-Output "Reusing verified $done SHA-256=$((Get-FileHash -Algorithm SHA256 -LiteralPath $done).Hash.ToLowerInvariant())"
+    return
+  }
+  & curl.exe --fail --location --continue-at - --output $part $url
+  if ($LASTEXITCODE -ne 0) { throw "curl failed for $path; keep .part and resume later" }
+  if ((Get-Item -LiteralPath $part).Length -ne $size) { throw "wrong byte count for $path; retain .part for inspection" }
+  if ($sha256) {
+    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $part).Hash.ToLowerInvariant()
+    if ($actual -ne $sha256) { throw "SHA-256 mismatch for $path; do not promote .part" }
+  }
+  if ($gitBlob) {
+    $actualBlob = (& git hash-object -- $part).Trim()
+    if ($actualBlob -ne $gitBlob) { throw "Git blob mismatch for $path; do not promote .part" }
+  }
+  Write-Output "Verified $path SHA-256=$((Get-FileHash -Algorithm SHA256 -LiteralPath $part).Hash.ToLowerInvariant())"
+  Move-Item -LiteralPath $part -Destination $done
+}
+$mini = 'sentence-transformers/all-MiniLM-L6-v2'
+$mr = '1110a243fdf4706b3f48f1d95db1a4f5529b4d41'
+$miniGraph = Join-Path $root 'sentence-transformers--all-MiniLM-L6-v2/onnx/model_quint8_avx2.onnx'
+if ((Test-Path -LiteralPath $miniGraph) -and -not (Test-Path -LiteralPath "$miniGraph.part")) {
+  if ((Get-Item -LiteralPath $miniGraph).Length -ge 23046789) { throw 'Inspect existing MiniLM graph before staging; it is not the known short partial.' }
+  Move-Item -LiteralPath $miniGraph -Destination "$miniGraph.part"
+}
+Get-PinnedFile $mini $mr 'onnx/model_quint8_avx2.onnx' 23046789 'b941bf19f1f1283680f449fa6a7336bb5600bdcd5f84d10ddc5cd72218a0fd21' $null
+Get-PinnedFile $mini $mr 'tokenizer.json' 466247 $null 'cb202bfe2e3c98645018a6d12f182a434c9d3e02'
+Get-PinnedFile $mini $mr 'tokenizer_config.json' 350 $null 'c79f2b6a0cea6f4b564fed1938984bace9d30ff0'
+Get-PinnedFile $mini $mr 'special_tokens_map.json' 112 $null 'e7b0375001f109a6b8873d756ad4f7bbb15fbaa5'
+Get-PinnedFile $mini $mr 'vocab.txt' 231508 $null 'fb140275c155a9c7c5a3b3e0e77a9e839594a938'
+Get-PinnedFile $mini $mr 'config.json' 612 $null '72b987fd805cfa2b58c4c8c952b274a11bfd5a00'
+Get-PinnedFile $mini $mr 'modules.json' 349 $null '952a9b81c0bfd99800fabf352f69c7ccd46c5e43'
+Get-PinnedFile $mini $mr '1_Pooling/config.json' 190 $null 'd1514c3162bbe87b343f565fadc62e6c06f04f03'
+Get-PinnedFile $mini $mr 'README.md' 10502 $null '44af2e3b0fa3a0b6239e48422972bf755f28fde0'
+$e5 = 'intfloat/e5-small-v2'
+$er = 'ffb93f3bd4047442299a41ebb6fa998a38507c52'
+$e5Graph = Join-Path $root 'intfloat--e5-small-v2/model.onnx'
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $e5Graph) | Out-Null
+$oldE5Partial = Join-Path $root 'e5-small-v2.onnx.tmp'
+if ((Test-Path -LiteralPath $oldE5Partial) -and -not (Test-Path -LiteralPath "$e5Graph.part")) {
+  if ((Get-Item -LiteralPath $oldE5Partial).Length -ge 133093468) { throw 'Inspect existing E5 graph before staging; it is not a short partial.' }
+  Move-Item -LiteralPath $oldE5Partial -Destination "$e5Graph.part"
+}
+Get-PinnedFile $e5 $er 'model.onnx' 133093468 '4b8205be2a3c5fc53c6534d76a2012064f7309c162b806f2889c6ec8ec4fdcba' $null
+Get-PinnedFile $e5 $er 'tokenizer.json' 711396 $null $null
+Get-PinnedFile $e5 $er 'tokenizer_config.json' 314 $null $null
+Get-PinnedFile $e5 $er 'special_tokens_map.json' 125 $null $null
+Get-PinnedFile $e5 $er 'vocab.txt' 231508 $null $null
+Get-PinnedFile $e5 $er 'config.json' 615 $null $null
+Get-PinnedFile $e5 $er 'modules.json' 387 $null $null
+Get-PinnedFile $e5 $er '1_Pooling/config.json' 200 $null $null
+$null = Get-PinnedFile $e5 $er 'README.md' 67791 $null '416b071ab6645aaca3e8df01132b196ce8aff17a'
+$notices = Join-Path $root 'notices'
+New-Item -ItemType Directory -Force -Path $notices | Out-Null
+& curl.exe --fail --location --output (Join-Path $notices 'Apache-2.0.txt') 'https://raw.githubusercontent.com/spdx/license-list-data/8a04f0303d95c4f932210b118588c662665bd383/text/Apache-2.0.txt'
+if ($LASTEXITCODE -ne 0) { throw 'Apache license text download failed' }
+& curl.exe --fail --location --output (Join-Path $notices 'MIT.txt') 'https://raw.githubusercontent.com/spdx/license-list-data/8a04f0303d95c4f932210b118588c662665bd383/text/MIT.txt'
+if ($LASTEXITCODE -ne 0) { throw 'MIT license text download failed' }
+Get-ChildItem -LiteralPath $notices -File | Get-FileHash -Algorithm SHA256
+```
+
+The selected MiniLM and E5 graphs are alternative acquisition choices, not a
+combined bundle. If a transfer was interrupted, rerun the command unchanged;
+curl resumes only the `.part`. If size or hash validation fails, preserve the
+partial for investigation and do not load it. Complete package totals after
+download must include all tokenizer/config files and license notices and be
+checked against the 160 MiB cap. Model acquisition alone does not authorize
+inference, application downloads or production activation.
 
 ### Reproducible synthetic retrieval benchmark
 
