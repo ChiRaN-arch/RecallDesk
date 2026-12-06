@@ -1,8 +1,7 @@
 # Semantic search architecture (M6.A)
 
-**Status: M6.B.2.B.2.4 synthetic worker integration and M6.B.2.B.3.A official
-runtime artifact acquisition are implemented; native DLL loading remains
-disabled and semantic search remains inactive.**
+**Status: M6.B.2.B.3.B debug-only native runtime initialization is implemented;
+model execution and semantic search remain inactive.**
 This document proposes the M6 architecture and verification contracts. The
 independent `recalldesk-inference` crate contains bounded model and inference
 contracts plus a deterministic synthetic backend. It adds no model artifact,
@@ -212,6 +211,44 @@ recorded in the [pinned manifest](onnxruntime-1.31.0-win-x64-cpu.json); those
 files remain under ignored `target/` and are not application contents. Native
 containment and load/reverify race tests, pinned model graph/operator
 inspection, and production trust remain release blockers.
+
+## M6.B.2.B.3.B debug native loader
+
+`NativeRuntimeWorker::initialize` is a separate debug-only probe. The parent
+checks every artifact ancestor for reparse points, locks the directories and
+both DLL files against write/rename sharing, checks exact size, SHA-256, AMD64
+PE format and the two-file directory inventory, then launches only the fixed
+inference worker through `VerifiedWorker` and `OwnedWorker`. The parent holds
+those handles through confirmed process and pipe cleanup. The AppContainer
+worker independently reopens and rehashes both locked files, checks file IDs
+and hard-link counts, restricts default DLL search to System32 plus the single
+verified package directory, and loads the helper and core by absolute path.
+It rejects preloaded package DLLs, validates loaded package module identities,
+allows system modules only from System32, and checks the four VC++ modules there
+with offline `WinVerifyTrust`. The loaded runtime must report exactly 1.31.0
+and supply API 31. One ORT environment is created and released; no model,
+session, inference request or GPU provider is run.
+
+The fixed native request uses an internal bounded worker exchange; synthetic
+inference protocol v1 and extraction IPC v5 are unchanged. A 256 MiB Job Object
+limit, AppContainer restrictions, deadline, cancellation and confirmed cleanup
+remain required. Release worker resolution and native loading are denied.
+The actual Windows debug probe initialized ORT 1.31.0 in the contained worker
+and returned after confirmed cleanup on 2026-12-06.
+
+On this development machine, the ignored `target/onnxruntime-acquisition/
+extracted/win-x64` directory and its two DLLs needed read/execute ACLs for
+`ALL APPLICATION PACKAGES` (`S-1-15-2-1`) before the AppContainer could open
+them. This is a local developer prerequisite, not application provisioning or
+an installer change. Missing artifacts or access fail closed.
+
+Remaining native trust limits: a same-user process with an existing writable
+mapping could alter bytes despite new share locks; the debug output and
+artifact tree are user writable; Windows may run executable imports before
+`main` and the module audit; a dynamically loaded DLL can run its entry point
+before the post-load audit. System32 trust relies on its protected location;
+VC++ signature validation uses offline chain policy without revocation lookup
+or a pinned redistributable digest. These prevent production activation.
 
 M6 is the V0.2 roadmap work for local embeddings and hybrid retrieval. It must
 reuse the existing extraction segments, database authorization boundary, SQLite

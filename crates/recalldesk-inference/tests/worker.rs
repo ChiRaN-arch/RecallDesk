@@ -1,16 +1,21 @@
-use recalldesk_inference::{Cancellation, Error, SyntheticInferenceWorker, TokenBatch};
+use recalldesk_inference::{Cancellation, Error};
+#[cfg(debug_assertions)]
+use recalldesk_inference::{SyntheticInferenceWorker, TokenBatch};
 use std::time::Duration;
 
+#[cfg(debug_assertions)]
 fn batch() -> TokenBatch {
     TokenBatch {
         token_ids: vec![vec![1, 2, 3], vec![4, 5]],
     }
 }
 
+#[cfg(debug_assertions)]
 fn run_fixture(mode: &str, timeout: Duration) -> Result<recalldesk_inference::Embeddings, Error> {
     SyntheticInferenceWorker::infer_fixture(mode, &batch(), &Cancellation::default(), timeout)
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn actual_worker_subprocess_returns_parent_validated_synthetic_embeddings() {
     let result =
@@ -25,6 +30,7 @@ fn actual_worker_subprocess_returns_parent_validated_synthetic_embeddings() {
         .unwrap();
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn actual_worker_malformed_response_fails_closed() {
     assert!(matches!(
@@ -33,6 +39,7 @@ fn actual_worker_malformed_response_fails_closed() {
     ));
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn actual_worker_forged_request_identity_is_rejected_by_parent() {
     assert_eq!(
@@ -41,6 +48,7 @@ fn actual_worker_forged_request_identity_is_rejected_by_parent() {
     );
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn actual_worker_forged_model_identity_is_rejected_by_parent() {
     assert_eq!(
@@ -49,6 +57,7 @@ fn actual_worker_forged_model_identity_is_rejected_by_parent() {
     );
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn actual_worker_oversized_frame_is_rejected() {
     assert!(matches!(
@@ -57,6 +66,7 @@ fn actual_worker_oversized_frame_is_rejected() {
     ));
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn actual_worker_cancellation_terminates_and_reaps_child() {
     let cancellation = Cancellation::default();
@@ -75,6 +85,7 @@ fn actual_worker_cancellation_terminates_and_reaps_child() {
     assert_eq!(result, Err(Error::Cancelled));
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn actual_worker_deadline_terminates_and_reaps_child() {
     assert_eq!(
@@ -83,6 +94,7 @@ fn actual_worker_deadline_terminates_and_reaps_child() {
     );
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn actual_worker_crash_is_reported_without_fallback() {
     assert_eq!(
@@ -91,6 +103,7 @@ fn actual_worker_crash_is_reported_without_fallback() {
     );
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn cleanup_failure_propagates_after_subprocess_cleanup_attempt() {
     assert_eq!(
@@ -101,5 +114,48 @@ fn cleanup_failure_propagates_after_subprocess_cleanup_attempt() {
             Duration::from_secs(3)
         ),
         Err(Error::CleanupUnconfirmed)
+    );
+}
+
+#[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
+#[test]
+fn pinned_native_runtime_initializes_inside_isolated_worker() {
+    recalldesk_inference::NativeRuntimeWorker::initialize(
+        &Cancellation::default(),
+        Duration::from_secs(15),
+    )
+    .unwrap();
+}
+
+#[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
+#[test]
+fn native_runtime_preflight_honors_cancellation_and_deadline() {
+    let cancellation = Cancellation::default();
+    cancellation.cancel();
+    assert_eq!(
+        recalldesk_inference::NativeRuntimeWorker::initialize(
+            &cancellation,
+            Duration::from_secs(1)
+        ),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(
+        recalldesk_inference::NativeRuntimeWorker::initialize(
+            &Cancellation::default(),
+            Duration::ZERO
+        ),
+        Err(Error::WorkerTimedOut)
+    );
+}
+
+#[cfg(all(windows, feature = "onnx-runtime", not(debug_assertions)))]
+#[test]
+fn release_profile_denies_native_runtime_worker() {
+    assert_eq!(
+        recalldesk_inference::NativeRuntimeWorker::initialize(
+            &Cancellation::default(),
+            Duration::from_secs(1)
+        ),
+        Err(Error::WorkerTrustRejected)
     );
 }

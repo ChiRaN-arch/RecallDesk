@@ -67,6 +67,88 @@ impl CancellationToken for Cancellation {
 /// Construction cannot select an executable, environment, handles or capabilities.
 pub struct SyntheticInferenceWorker;
 
+/// Debug-only probe of the pinned native runtime inside the isolated worker.
+/// It creates and releases an ORT environment without loading a model.
+#[cfg(all(windows, feature = "onnx-runtime"))]
+pub struct NativeRuntimeWorker;
+
+#[cfg(all(windows, feature = "onnx-runtime"))]
+impl NativeRuntimeWorker {
+    pub fn initialize(cancellation: &Cancellation, deadline: Duration) -> Result<(), Error> {
+        cancellation.check()?;
+        if deadline.is_zero() {
+            return Err(Error::WorkerTimedOut);
+        }
+        let started = std::time::Instant::now();
+        let _prepared = crate::native_loader::prepare_parent(cancellation)?;
+        cancellation.check()?;
+        if deadline <= started.elapsed() {
+            return Err(Error::WorkerTimedOut);
+        }
+        let verified = VerifiedWorker::inference_debug().map_err(map_launch_error)?;
+        let process = OwnedWorker::launch_debug(
+            verified,
+            &[
+                OsString::from("--recalldesk-inference-worker"),
+                OsString::from("--native-init"),
+            ],
+            WORKER_MEMORY_LIMIT,
+        )
+        .map_err(map_launch_error)?;
+        let mut process = process;
+        let remaining = deadline
+            .checked_sub(started.elapsed())
+            .filter(|value| !value.is_zero());
+        let Some(remaining) = remaining else {
+            if !process.shutdown().is_confirmed() {
+                return Err(Error::CleanupUnconfirmed);
+            }
+            return Err(Error::WorkerTimedOut);
+        };
+        let exchange = process.exchange(
+            b"native-init-v1".to_vec(),
+            TransportLimits {
+                max_request_bytes: MAX_WIRE_BYTES,
+                max_response_bytes: MAX_WIRE_BYTES,
+            },
+            cancellation,
+            remaining,
+            InferProtocol,
+        );
+        if !process.shutdown().is_confirmed() {
+            return Err(Error::CleanupUnconfirmed);
+        }
+        cancellation.check()?;
+        match exchange.map_err(map_supervision_error)?.as_slice() {
+            b"native-ready-v1" => Ok(()),
+            b"native-rejected-v1" => Err(Error::ArtifactRejected),
+            b"native-incompatible-v1" => Err(Error::IncompatibleModel),
+            b"native-unavailable-v1" => Err(Error::WorkerTrustRejected),
+            _ => Err(Error::WorkerFailed),
+        }
+    }
+}
+
+#[cfg(all(windows, feature = "onnx-runtime"))]
+pub fn run_native_worker() -> Result<(), Error> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args != ["--recalldesk-inference-worker", "--native-init"] {
+        return Err(Error::InvalidLifecycle);
+    }
+    if protocol::read_frame(&mut io::stdin().lock())? != b"native-init-v1" {
+        return Err(Error::InvalidRequest("native request"));
+    }
+    if let Err(error) = crate::native_loader::initialize() {
+        let response: &[u8] = match error {
+            Error::IncompatibleModel => b"native-incompatible-v1",
+            Error::WorkerTrustRejected => b"native-unavailable-v1",
+            _ => b"native-rejected-v1",
+        };
+        return protocol::write_frame(&mut io::stdout().lock(), response);
+    }
+    protocol::write_frame(&mut io::stdout().lock(), b"native-ready-v1")
+}
+
 impl SyntheticInferenceWorker {
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]

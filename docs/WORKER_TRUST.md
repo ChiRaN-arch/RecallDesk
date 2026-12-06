@@ -93,6 +93,23 @@ license/notices hashes are recorded in the [pinned artifact manifest](onnxruntim
 The DLLs have not been loaded. The package's VC++ runtime imports are external
 to the NuGet archive; they were present in System32 on the inspection host.
 
+M6.B.2.B.3.B adds a debug-only native initialization probe through the same
+`VerifiedWorker`/`OwnedWorker` AppContainer and Job Object path. The pinned
+two-file package is locked and verified by the parent and reverified by the
+worker before absolute-path loading. The worker checks loaded module origins,
+VC++ signatures, ORT version 1.31.0 and API 31, then creates and releases one
+environment. It does not create a session or execute a model. The contained
+probe passed on Windows 11 x64 after the ignored local DLL directory and both
+files received read/execute access for `ALL APPLICATION PACKAGES`; no runtime
+ACL provisioning was added to application code.
+
+This development-only gate does not solve writable debug roots, a writable
+mapping opened before verification, startup DLL execution before `main`, or a
+dynamic DLL entry point running before the post-load module audit. System32
+location and offline VC++ signature checks do not pin all OS/redistributable
+bytes. Release remains denied until protected installation and these loading
+trust limits are resolved.
+
 Do not pass a caller-selected DLL path or trust `ORT_DYLIB_PATH`. Any future
 debug-only load must remain inside the verified inference worker and its
 existing AppContainer/Job Object supervision. Before loading, verify an exact
