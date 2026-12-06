@@ -731,6 +731,110 @@ passed. Remaining production blockers are worker/package authenticity, managed
 private storage, real-model license and redistribution review, and measured
 performance and quality on representative workloads.
 
+## M6.B.3.A embedding candidate research and selection
+
+### Recommendation
+
+Benchmark **all-MiniLM-L6-v2** and **e5-small-v2** as the two initial English
+candidates, with **multilingual-e5-small** as the multilingual candidate.
+MiniLM establishes the smallest-package/CPU baseline and has CPU-targeted
+quantized ONNX choices. E5-small-v2 is the quality-led English candidate: its
+published English MTEB Retrieval average is 49.9 versus 41.7 for MiniLM (MTEB
+English v2 paper; benchmark tasks and version differ from RecallDesk). Keep
+BGE-small-en-v1.5 as a documented reserve candidate: its reported BGE MTEB
+Retrieval score is 51.68, but its official ONNX weight file is 133 MB before
+tokenizer/runtime and currently has no upstream quantized export. That leaves
+little headroom under the proposed 160 MiB package cap. Include BGE if a
+verified compact conversion meets that cap and passes quality comparison.
+Select multilingual E5 for breadth rather than claiming it is small: 94-language
+support is published, but its 470 MB FP32 graph fails the English package cap;
+even its 118 MB quantized graph is only AVX512-VNNI-targeted and tokenizer files
+are comparatively large. Any ship decision waits for RecallDesk measurements.
+
+### Candidate comparison
+
+| Candidate (official repository)                                                   | License, provenance and tokenizer                                                                                                                                                                                                                                                                                                                          | Official ONNX artifact sizes                                                                                                                                                                                                                                                                                   | Embedding contract and published evidence                                                                                                                                                                                                                                                                                                          |
+| --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) | Apache-2.0 in model repository; fine-tuned from `nreimers/MiniLM-L6-H384-uncased` on 1B sentence pairs. WordPiece tokenizer files are in the same repo; tokenizer/model terms and notices still need artifact-level review.                                                                                                                                | ONNX directory lists FP32 90.4 MB, O4 45.2 MB, qint8 AVX2/AVX512/AVX512-VNNI/ARM64 and quint8 AVX2 each about 23 MB. The optimized exports have CPU ISA targets; choose runtime dispatch/fallback explicitly.                                                                                                  | 384 dimensions; Sentence Transformers mean pooling, no model-specific retrieval prefix, L2 normalization can be requested at encode time. Card states 256 wordpiece truncation in library config and training sequence 128. MTEB English v2 Retrieval 41.7. Card reports 22.7M parameters; no comparable official CPU latency or RAM figure found. |
+| [e5-small-v2](https://huggingface.co/intfloat/e5-small-v2)                        | MIT model card; E5 weakly supervised contrastive pretraining and supervised retrieval fine-tuning provenance described in [E5 paper](https://arxiv.org/abs/2212.03533). WordPiece tokenizer/config in repo. Review tokenizer package license and upstream/data notices independently.                                                                      | Official ONNX directory: O4 66.6 MB and qint8 AVX512-VNNI 34.1 MB. Root `model.onnx` is listed at 133 MB. Quantized artifact is ISA-specific; portable CPU fallback needs a separately verified graph.                                                                                                         | 384 dimensions, 512 token maximum, attention-mask mean pooling, L2 normalize. Retrieval requires `query: ` and `passage: ` prefixes; omitting them degrades performance per card. Published MTEB English v2 Retrieval 49.9. No official comparable local CPU/RAM figure found.                                                                     |
+| [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small)    | MIT; initialized from `microsoft/Multilingual-MiniLM-L12-H384`, trained on published multilingual and supervised datasets (including mC4, NLLB, Wikipedia, MS MARCO, MIRACL and Mr. TyDi); card warns low-resource language quality may degrade. XLM-R SentencePiece/BPE tokenizer files include a 17.1 MB tokenizer JSON and 5.07 MB SentencePiece model. | Official ONNX FP32 470 MB (SHA-256 `ca456c06b3a9505ddfd9131408916dd79290368331e7d76bb621f1cba6bc8665`), O4 235 MB, qint8 AVX512-VNNI 118 MB (SHA-256 `dd476dd0c2514e9b9be83aeb3853fac0763e0bdf4a71645407587d77c48a2d88`). Quantized variant is not a general CPU artifact.                                     | 384 dimensions, 512 tokens, attention-mask mean pooling and L2 normalization. Both query and passage prefixes required, in all languages. Card reports 94 languages and Mr. TyDi average MRR@10 64.4. The large tokenizer and model package violate current English package target; require measured separate multilingual budget.                 |
+| [bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5)                | MIT model repository. Model and tokenizer artifacts are published together; tokenizer is BERT WordPiece. Model-card data provenance and component license inventory need review before redistribution.                                                                                                                                                     | Official ONNX `onnx/model.onnx` 133 MB (SHA-256 `828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35`); official ONNX folder currently shows only this FP32 graph. Unofficial quantized conversions are not accepted as candidate evidence without independent reproducibility and parity checks. | 384 dimensions, 512 tokens, attention-mask mean pooling, normalized sentence embeddings. Add `Represent this sentence for searching relevant passages: ` to queries; no instruction to passages. BGE card reports MTEB Retrieval 51.68. No official comparable local CPU/RAM figure found.                                                         |
+
+Published sizes are repository file sizes, not installed package totals, peak
+working set, committed memory, or application RSS. ONNX graphs return token
+embeddings: pooling, masking and normalization may need to be implemented in
+RecallDesk; Sentence Transformers explicitly documents this for raw ONNX use.
+ONNX Runtime supports released opsets subject to the pinned runtime and operator
+kernel availability. Exact graph opset/operators, external tensor data and
+quantization metadata must be inspected and run on the selected CPU-only ORT
+build before admission. A model card or repository's ONNX badge is not proof of
+compatibility with RecallDesk's pinned ORT version.
+
+The OS dynamic loader does not execute model tensor data as code, but graph
+operators can invoke complex native kernels and hostile graph shapes can consume
+resources. Treat every model, config and tokenizer as untrusted input. Reject
+external tensor references unless each sidecar is explicitly inventoried,
+path-confined and hash/length verified; reject custom operators and unexpected
+domains, graph IO, dimensions, initializers, sequence lengths and tokenizer
+features. Do not deserialize `.bin`/pickle weights. Parse JSON/tokenizer assets
+with size/depth/duplicate-key limits in a contained worker. Review tokenizer
+normalizer/pre-tokenizer settings and fuzz malformed UTF-8, huge tokens, deeply
+nested JSON and pathological input before use.
+
+### Pinned sources and acquisition gates
+
+Use immutable Hugging Face commit revisions and per-file SHA-256 manifests in
+the acquisition proposal; `main` is never an acquisition pin. Current official
+ONNX provenance observed during this review: MiniLM quantized exports were
+introduced at repository commit `d83dd37` (resolve full commit before pinning);
+BGE ONNX export commit is `5c38ec7c405ec4b44b94cc5a9bb96e735b38267a`; E5-small-v2
+ONNX export commit is `d908e34` (resolve full commit); multilingual E5 FP32
+ONNX export commit is `919cfbe11fbf4f1b9bb321007c46c14feaf84227`, O4 commit
+`4a4cddf9cf6d77a61cc1c73f824ec2127773db85`, and qint8 commit
+`095f0e876da34e2059887fa44e42d52e7909bfe7`. These are source-history anchors,
+not accepted immutable candidate manifests; resolve and record full commits for
+all model, tokenizer, configs, notices and ONNX files before any acquisition.
+
+Before acquisition approval, record model and tokenizer license texts, notices,
+copyright and training-data provenance; obtain redistribution review for every
+file and ONNX Runtime dependency; pin exact files and hashes; verify downloads
+offline against the manifest; inspect ONNX opset, operators, external-data
+locations, graph sizes and quantization; run structural validation and CPU-only
+parity against an independently trusted reference; demonstrate `<=160 MiB`
+total English package, `<=256 MiB` worker committed-memory budget, safe
+ISA-specific fallback, cancellation and confirmed cleanup. No acquisition or
+execution is authorized by this research decision.
+
+### Reproducible synthetic retrieval benchmark
+
+Use a checked-in generator specification (not generated model files), fixed
+seed `0x5244434D36334233`, explicit generator version, and generated synthetic
+facts/invented identifiers only. Store qrels separately. English corpus: 600
+passages across software, OS, office, archives, science and everyday topics;
+240 queries split into paraphrase, exact identifier, technical-document and
+hard-negative slices, with lexical-overlap negatives and 1–3 graded relevant
+passages per query. Multilingual corpus: 500 passages and 125 queries across
+English, Spanish, French, German and Japanese, balanced by language with both
+same-language and cross-language qrels. Keep generation templates, seed,
+normalization and corpus checksum in the report. Compare BM25/FTS, dense, and
+hybrid on identical authorized candidates.
+
+Report Recall@1/5/10, MRR@10 and nDCG@10 overall and per slice/language. Measure
+indexing throughput (passages/s and tokens/s), warm and cold query latency
+(p50/p95, batch size 1 and 8), model load time, CPU utilization and sampled
+worker/parent working-set and commit. Use the documented Windows host where
+available; three warmups and at least 30 timed runs per latency case. Record OS,
+CPU, memory, power mode, ORT revision, ISA path, model/tokenizer commits and
+hashes. Run a separate 1k/10k/20k exact-scan scale pass. Reservations are
+accounting ceilings, never RAM measurements; sample memory at a documented
+interval and report missed-process/sample limitations. No synthetic score is
+evidence of personal-document quality. Keep existing proposed caps: package
+<=160 MiB for English, worker <=256 MiB, one active inference worker, query
+<=250 ms p95 warm for <=128 tokens, exact scan <=100 ms p95 at 20k vectors,
+hybrid <=500 ms p95, and quantized loss <=0.02 nDCG@10 versus same-model FP32.
+The candidate gate is whichever model meets the product metrics, not a published
+leaderboard rank.
+
 ## Verified sources and unresolved claims
 
 Sources checked 2026-12-06:
