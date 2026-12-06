@@ -783,27 +783,36 @@ nested JSON and pathological input before use.
 
 ### Pinned sources and acquisition gates
 
-Use immutable Hugging Face commit revisions and per-file SHA-256 manifests in
-the acquisition proposal; `main` is never an acquisition pin. Current official
-ONNX provenance observed during this review: MiniLM quantized exports were
-introduced at repository commit `d83dd37` (resolve full commit before pinning);
-BGE ONNX export commit is `5c38ec7c405ec4b44b94cc5a9bb96e735b38267a`; E5-small-v2
-ONNX export commit is `d908e34` (resolve full commit); multilingual E5 FP32
-ONNX export commit is `919cfbe11fbf4f1b9bb321007c46c14feaf84227`, O4 commit
-`4a4cddf9cf6d77a61cc1c73f824ec2127773db85`, and qint8 commit
-`095f0e876da34e2059887fa44e42d52e7909bfe7`. These are source-history anchors,
-not accepted immutable candidate manifests; resolve and record full commits for
-all model, tokenizer, configs, notices and ONNX files before any acquisition.
+Use immutable Hugging Face commit revisions and per-file SHA-256 manifests;
+`main` is never an acquisition pin. Verified repository revisions are
+`sentence-transformers/all-MiniLM-L6-v2@1110a243fdf4706b3f48f1d95db1a4f5529b4d41`
+and `intfloat/e5-small-v2@ffb93f3bd4047442299a41ebb6fa998a38507c52`. The chosen
+official files are `onnx/model_quint8_avx2.onnx` and
+`onnx/model_qint8_avx512_vnni.onnx`, respectively. Official artifact endpoints
+are the Hugging Face `resolve/<full-revision>/<path>` URLs under each repository;
+the revisions and exact file records belong in the generated manifests rather
+than floating `main` URLs. MiniLM's ONNX folder was introduced at `d83dd37`
+(resolve full commit when auditing history); E5's ONNX root commit is
+`47ba724`, its O4 commit is `d908e34`, and qint8 commit is `f17a0f7`.
 
-Before acquisition approval, record model and tokenizer license texts, notices,
-copyright and training-data provenance; obtain redistribution review for every
-file and ONNX Runtime dependency; pin exact files and hashes; verify downloads
-offline against the manifest; inspect ONNX opset, operators, external-data
-locations, graph sizes and quantization; run structural validation and CPU-only
-parity against an independently trusted reference; demonstrate `<=160 MiB`
-total English package, `<=256 MiB` worker committed-memory budget, safe
-ISA-specific fallback, cancellation and confirmed cleanup. No acquisition or
-execution is authorized by this research decision.
+Developer acquisition is in ignored `target/model-acquisition/`. Hub metadata
+declares MiniLM Apache-2.0 and E5 MIT. Review covers the Hub model cards and
+training provenance, but upstream LICENSE files were not exposed at the pinned
+top-level paths; preserve the declared license metadata, obtain the applicable
+license texts/notices from upstream source and complete legal review before
+redistribution. The ONNX exports and tokenizers have no independent signature
+in the repositories; the locally generated per-file SHA-256 inventory is the
+integrity baseline, not publisher authentication.
+
+Acquisition remains incomplete until every selected file exists at its
+expected full size, its SHA-256 is in a trusted manifest, bounded offline graph
+inspection records operators/domains/opsets/types/shapes/initializers and
+rejects external data, tokenizer assets and license texts are inventoried,
+and the complete package size is checked against 160 MiB. The E5 quantized
+graph requires AVX512-VNNI; MiniLM quint8 requires AVX2. These are not safe
+universal CPU choices; provide a verified portable fallback or gate candidates
+on supported ISA before admission. Neither download nor manifest creation
+enables inference or application downloads.
 
 ### Reproducible synthetic retrieval benchmark
 
