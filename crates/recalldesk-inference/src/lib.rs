@@ -29,13 +29,13 @@ pub const MAX_ARTIFACT_BYTES: u64 = 160 * 1024 * 1024;
 pub mod protocol;
 #[doc(hidden)]
 pub mod worker;
-pub use worker::SyntheticInferenceWorker;
+pub use worker::{ManagedInferenceResult, SyntheticInferenceWorker};
 #[cfg(all(windows, feature = "onnx-runtime"))]
 mod native_loader;
 #[cfg(all(windows, feature = "onnx-runtime"))]
 mod native_tensor;
 #[cfg(all(windows, feature = "onnx-runtime"))]
-pub use worker::NativeRuntimeWorker;
+pub use worker::{ManagedNativeResult, NativeRuntimeWorker};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {

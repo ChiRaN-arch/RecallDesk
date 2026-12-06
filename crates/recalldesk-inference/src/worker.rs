@@ -7,6 +7,7 @@ use recalldesk_worker::{
     WorkerError,
     resources::{
         AggregateResourceLimits, ResourceAmounts, ResourceBytes, ResourceCategory, ResourceLedger,
+        ResourceReservation,
     },
     supervisor::{
         CancellationToken, OwnedWorker, SupervisionError, TransportLimits, WorkerProtocol,
@@ -70,10 +71,44 @@ impl CancellationToken for Cancellation {
 /// Construction cannot select an executable, environment, handles or capabilities.
 pub struct SyntheticInferenceWorker;
 
+/// A validated result whose shared-ledger charge follows its ownership.
+pub struct ManagedInferenceResult {
+    value: Embeddings,
+    _reservation: ResourceReservation,
+}
+
+impl std::ops::Deref for ManagedInferenceResult {
+    type Target = Embeddings;
+    fn deref(&self) -> &Self::Target {
+        &self.value
+    }
+}
+
+impl ManagedInferenceResult {
+    fn into_unmanaged(self) -> Embeddings {
+        self.value
+    }
+}
+
 /// Debug-only probe of the pinned native runtime inside the isolated worker.
 /// It creates and releases an ORT environment without loading a model.
 #[cfg(all(windows, feature = "onnx-runtime"))]
 pub struct NativeRuntimeWorker;
+
+/// Keeps the validated native result charged until its caller releases it.
+#[cfg(all(windows, feature = "onnx-runtime"))]
+pub struct ManagedNativeResult {
+    value: [f32; 4],
+    _reservation: ResourceReservation,
+}
+
+#[cfg(all(windows, feature = "onnx-runtime"))]
+impl std::ops::Deref for ManagedNativeResult {
+    type Target = [f32; 4];
+    fn deref(&self) -> &Self::Target {
+        &self.value
+    }
+}
 
 #[cfg(all(windows, feature = "onnx-runtime"))]
 impl NativeRuntimeWorker {
@@ -97,7 +132,8 @@ impl NativeRuntimeWorker {
     ) -> Result<[f32; 4], Error> {
         let ledger = ResourceLedger::new(AggregateResourceLimits::default())
             .map_err(|_| Error::ResourceExhausted)?;
-        Self::infer_synthetic_inner(input, cancellation, deadline, None, Some(&ledger))
+        Self::infer_synthetic_inner(input, cancellation, deadline, None, &ledger)
+            .map(|result| result.value)
     }
 
     /// Synthetic debug inference on an application-owned shared ledger.
@@ -106,8 +142,8 @@ impl NativeRuntimeWorker {
         ledger: &ResourceLedger,
         cancellation: &Cancellation,
         deadline: Duration,
-    ) -> Result<[f32; 4], Error> {
-        Self::infer_synthetic_inner(input, cancellation, deadline, None, Some(ledger))
+    ) -> Result<ManagedNativeResult, Error> {
+        Self::infer_synthetic_inner(input, cancellation, deadline, None, ledger)
     }
 
     #[cfg(feature = "test-hooks")]
@@ -131,7 +167,31 @@ impl NativeRuntimeWorker {
         }
         let ledger = ResourceLedger::new(AggregateResourceLimits::default())
             .map_err(|_| Error::ResourceExhausted)?;
-        Self::infer_synthetic_inner(input, cancellation, deadline, Some(mode), Some(&ledger))
+        Self::infer_synthetic_inner(input, cancellation, deadline, Some(mode), &ledger)
+            .map(|result| result.value)
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn infer_synthetic_fixture_admitted(
+        mode: &str,
+        input: &[f32],
+        ledger: &ResourceLedger,
+        cancellation: &Cancellation,
+        deadline: Duration,
+    ) -> Result<ManagedNativeResult, Error> {
+        if ![
+            "forged-output",
+            "forged-shape",
+            "forged-id",
+            "timeout",
+            "cleanup-failure",
+        ]
+        .contains(&mode)
+        {
+            return Err(Error::InvalidRequest("unknown model fixture"));
+        }
+        Self::infer_synthetic_inner(input, cancellation, deadline, Some(mode), ledger)
     }
 
     fn infer_synthetic_inner(
@@ -139,8 +199,8 @@ impl NativeRuntimeWorker {
         cancellation: &Cancellation,
         deadline: Duration,
         fixture: Option<&str>,
-        ledger: Option<&ResourceLedger>,
-    ) -> Result<[f32; 4], Error> {
+        ledger: &ResourceLedger,
+    ) -> Result<ManagedNativeResult, Error> {
         let input = crate::native_tensor::validate_input(input)?;
         cancellation.check()?;
         if deadline.is_zero() {
@@ -152,17 +212,14 @@ impl NativeRuntimeWorker {
             .with(ResourceCategory::RuntimeMemory, ResourceBytes(256 * MIB))
             .with(ResourceCategory::WorkerMemory, ResourceBytes(256 * MIB))
             .with(ResourceCategory::TensorBytes, ResourceBytes(32))
-            .with(ResourceCategory::IpcStaging, ResourceBytes(64))
-            .with(ResourceCategory::RetainedResults, ResourceBytes(16));
-        let _lease = if let Some(ledger) = ledger {
-            Some(
-                ledger
-                    .reserve(amounts)
-                    .map_err(|_| Error::ResourceExhausted)?,
+            .with(
+                ResourceCategory::IpcStaging,
+                ResourceBytes(2 * MAX_WIRE_BYTES as u64),
             )
-        } else {
-            None
-        };
+            .with(ResourceCategory::RetainedResults, ResourceBytes(16));
+        let mut lease = ledger
+            .reserve(amounts)
+            .map_err(|_| Error::ResourceExhausted)?;
         let started = std::time::Instant::now();
         let _runtime = crate::native_loader::prepare_parent(cancellation)?;
         let _model = crate::synthetic_onnx::prepare(cancellation)?;
@@ -182,8 +239,15 @@ impl NativeRuntimeWorker {
             args.push(OsString::from(mode));
         }
         let verified = VerifiedWorker::inference_debug().map_err(map_launch_error)?;
-        let mut process = OwnedWorker::launch_debug(verified, &args, WORKER_MEMORY_LIMIT)
-            .map_err(map_launch_error)?;
+        let mut process = match OwnedWorker::launch_debug(verified, &args, WORKER_MEMORY_LIMIT) {
+            Ok(process) => process,
+            Err(error) => {
+                if error == WorkerError::CleanupUnconfirmed {
+                    std::mem::forget(lease);
+                }
+                return Err(map_launch_error(error));
+            }
+        };
         #[cfg(feature = "test-hooks")]
         if fixture == Some("cleanup-failure") {
             process.force_cleanup_unconfirmed_for_test();
@@ -193,6 +257,7 @@ impl NativeRuntimeWorker {
             .filter(|duration| !duration.is_zero());
         let Some(remaining) = remaining else {
             if !process.shutdown().is_confirmed() {
+                std::mem::forget(lease);
                 return Err(Error::CleanupUnconfirmed);
             }
             return Err(Error::WorkerTimedOut);
@@ -208,11 +273,21 @@ impl NativeRuntimeWorker {
             InferProtocol,
         );
         if !process.shutdown().is_confirmed() {
+            std::mem::forget(lease);
             return Err(Error::CleanupUnconfirmed);
         }
         cancellation.check()?;
         let response = exchange.map_err(map_supervision_error)?;
-        crate::native_tensor::decode_response(&response, id, &input)
+        let value = crate::native_tensor::decode_response(&response, id, &input)?;
+        lease
+            .replace(
+                ResourceAmounts::ZERO.with(ResourceCategory::RetainedResults, ResourceBytes(16)),
+            )
+            .map_err(|_| Error::ResourceExhausted)?;
+        Ok(ManagedNativeResult {
+            value,
+            _reservation: lease,
+        })
     }
 
     fn probe(cancellation: &Cancellation, deadline: Duration, model: bool) -> Result<(), Error> {
@@ -220,6 +295,29 @@ impl NativeRuntimeWorker {
         if deadline.is_zero() {
             return Err(Error::WorkerTimedOut);
         }
+        let ledger = ResourceLedger::new(AggregateResourceLimits::default())
+            .map_err(|_| Error::ResourceExhausted)?;
+        let lease = ledger
+            .reserve(
+                ResourceAmounts::ZERO
+                    .with(
+                        ResourceCategory::ModelBytes,
+                        ResourceBytes(if model { 512 } else { 1 }),
+                    )
+                    .with(
+                        ResourceCategory::RuntimeMemory,
+                        ResourceBytes(256 * 1024 * 1024),
+                    )
+                    .with(
+                        ResourceCategory::WorkerMemory,
+                        ResourceBytes(WORKER_MEMORY_LIMIT),
+                    )
+                    .with(
+                        ResourceCategory::IpcStaging,
+                        ResourceBytes(2 * MAX_WIRE_BYTES as u64),
+                    ),
+            )
+            .map_err(|_| Error::ResourceExhausted)?;
         let started = std::time::Instant::now();
         let _prepared = crate::native_loader::prepare_parent(cancellation)?;
         let _model = if model {
@@ -243,14 +341,23 @@ impl NativeRuntimeWorker {
                 }),
             ],
             WORKER_MEMORY_LIMIT,
-        )
-        .map_err(map_launch_error)?;
+        );
+        let process = match process {
+            Ok(process) => process,
+            Err(error) => {
+                if error == WorkerError::CleanupUnconfirmed {
+                    std::mem::forget(lease);
+                }
+                return Err(map_launch_error(error));
+            }
+        };
         let mut process = process;
         let remaining = deadline
             .checked_sub(started.elapsed())
             .filter(|value| !value.is_zero());
         let Some(remaining) = remaining else {
             if !process.shutdown().is_confirmed() {
+                std::mem::forget(lease);
                 return Err(Error::CleanupUnconfirmed);
             }
             return Err(Error::WorkerTimedOut);
@@ -271,6 +378,7 @@ impl NativeRuntimeWorker {
             InferProtocol,
         );
         if !process.shutdown().is_confirmed() {
+            std::mem::forget(lease);
             return Err(Error::CleanupUnconfirmed);
         }
         cancellation.check()?;
@@ -381,7 +489,10 @@ impl SyntheticInferenceWorker {
         {
             return Err(Error::InvalidRequest("unknown synthetic worker fixture"));
         }
-        Self::infer_inner(Some(mode), batch, cancellation, deadline)
+        let ledger = ResourceLedger::new(AggregateResourceLimits::default())
+            .map_err(|_| Error::ResourceExhausted)?;
+        Self::infer_inner(Some(mode), batch, &ledger, cancellation, deadline)
+            .map(ManagedInferenceResult::into_unmanaged)
     }
 
     pub fn infer(
@@ -389,15 +500,53 @@ impl SyntheticInferenceWorker {
         cancellation: &Cancellation,
         deadline: Duration,
     ) -> Result<Embeddings, Error> {
-        Self::infer_inner(None, batch, cancellation, deadline)
+        let ledger = ResourceLedger::new(AggregateResourceLimits::default())
+            .map_err(|_| Error::ResourceExhausted)?;
+        Self::infer_inner(None, batch, &ledger, cancellation, deadline)
+            .map(ManagedInferenceResult::into_unmanaged)
+    }
+
+    pub fn infer_admitted(
+        batch: &TokenBatch,
+        ledger: &ResourceLedger,
+        cancellation: &Cancellation,
+        deadline: Duration,
+    ) -> Result<ManagedInferenceResult, Error> {
+        Self::infer_inner(None, batch, ledger, cancellation, deadline)
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn infer_fixture_admitted(
+        mode: &str,
+        batch: &TokenBatch,
+        ledger: &ResourceLedger,
+        cancellation: &Cancellation,
+        deadline: Duration,
+    ) -> Result<ManagedInferenceResult, Error> {
+        if ![
+            "malformed",
+            "forged-id",
+            "forged-model",
+            "oversized",
+            "timeout",
+            "crash",
+            "cleanup-failure",
+        ]
+        .contains(&mode)
+        {
+            return Err(Error::InvalidRequest("unknown synthetic worker fixture"));
+        }
+        Self::infer_inner(Some(mode), batch, ledger, cancellation, deadline)
     }
 
     fn infer_inner(
         fixture: Option<&str>,
         batch: &TokenBatch,
+        ledger: &ResourceLedger,
         cancellation: &Cancellation,
         deadline: Duration,
-    ) -> Result<Embeddings, Error> {
+    ) -> Result<ManagedInferenceResult, Error> {
         let manifest = crate::synthetic_manifest();
         manifest.validate()?;
         batch.validate(&manifest.tokenizer)?;
@@ -405,6 +554,33 @@ impl SyntheticInferenceWorker {
         if deadline.is_zero() {
             return Err(Error::WorkerTimedOut);
         }
+        // Charge the largest framed request and response before encoding or launch.
+        let mut lease = ledger
+            .reserve(
+                ResourceAmounts::ZERO
+                    .with(ResourceCategory::ModelBytes, ResourceBytes(1))
+                    .with(
+                        ResourceCategory::RuntimeMemory,
+                        ResourceBytes(64 * 1024 * 1024),
+                    )
+                    .with(
+                        ResourceCategory::WorkerMemory,
+                        ResourceBytes(WORKER_MEMORY_LIMIT),
+                    )
+                    .with(
+                        ResourceCategory::TensorBytes,
+                        ResourceBytes(2 * MAX_WIRE_BYTES as u64),
+                    )
+                    .with(
+                        ResourceCategory::IpcStaging,
+                        ResourceBytes(2 * MAX_WIRE_BYTES as u64),
+                    )
+                    .with(
+                        ResourceCategory::RetainedResults,
+                        ResourceBytes(MAX_WIRE_BYTES as u64),
+                    ),
+            )
+            .map_err(|_| Error::ResourceExhausted)?;
         let request_id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
         if request_id == 0 {
             return Err(Error::ResourceExhausted);
@@ -431,8 +607,15 @@ impl SyntheticInferenceWorker {
             arguments.push(OsString::from("--fixture"));
             arguments.push(OsString::from(mode));
         }
-        let process = OwnedWorker::launch_debug(verified, &arguments, WORKER_MEMORY_LIMIT)
-            .map_err(map_launch_error)?;
+        let process = match OwnedWorker::launch_debug(verified, &arguments, WORKER_MEMORY_LIMIT) {
+            Ok(process) => process,
+            Err(error) => {
+                if error == WorkerError::CleanupUnconfirmed {
+                    std::mem::forget(lease);
+                }
+                return Err(map_launch_error(error));
+            }
+        };
         #[cfg(feature = "test-hooks")]
         let mut process = process;
         #[cfg(feature = "test-hooks")]
@@ -451,6 +634,7 @@ impl SyntheticInferenceWorker {
         );
         let cleanup = process.shutdown();
         if !cleanup.is_confirmed() {
+            std::mem::forget(lease);
             return Err(Error::CleanupUnconfirmed);
         }
         cancellation.check()?;
@@ -463,7 +647,16 @@ impl SyntheticInferenceWorker {
             } => {
                 // Parent validation is independent of worker-side validation.
                 embeddings.validate(&manifest, batch.token_ids.len())?;
-                Ok(embeddings)
+                lease
+                    .replace(ResourceAmounts::ZERO.with(
+                        ResourceCategory::RetainedResults,
+                        ResourceBytes(MAX_WIRE_BYTES as u64),
+                    ))
+                    .map_err(|_| Error::ResourceExhausted)?;
+                Ok(ManagedInferenceResult {
+                    value: embeddings,
+                    _reservation: lease,
+                })
             }
             Response::Cancelled { .. } => Err(Error::Cancelled),
             Response::Error { .. } | Response::Stopped => Err(Error::WorkerFailed),

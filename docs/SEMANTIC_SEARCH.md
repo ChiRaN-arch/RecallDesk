@@ -668,6 +668,30 @@ limited status to make a score pass.
 | M6.F - app integration               | Orchestrate bounded inference/search through the Tauri-independent app service. Keep SQLite access on the sole database worker and model execution in the isolated native inference worker; coordinate both through one aggregate ledger, queue, generation/request guards, adaptive scheduling, lazy loading, CPU fallback, and structured errors. If exposed in UI, extend the existing search view only; no new screen or automatic production indexing without explicit approval. Test mocked frontend behavior separately from backend/desktop integration. |
 | M6.G - verification and release gate | Run the synthetic relevance/scale/authorization suite, native worker/model authenticity and AppContainer stability checks, cancellation/cleanup/resource tests, license/notice packaging review, and desktop smoke. Report test counts, host/runtime/model hashes, latency and memory evidence, limitations, and blockers. Production activation and persistent personal indexing require separate approval and storage/security acceptance.                                                                                                                     |
 
+## M6.B.2.C.2 inference resource lifecycle
+
+The debug synthetic and contained native inference adapters now reserve on the
+shared `recalldesk-worker` ledger before request encoding, runtime/model
+preparation, or worker launch. Charges cover conservative model/runtime and
+worker memory, tensors, bounded request/response staging, and retained results.
+Admission failure returns `ResourceExhausted` before spawning. Confirmed worker
+and I/O cleanup precedes parent response validation and the atomic transition
+to a result-only charge. A caller-owned result keeps that charge until dropped.
+Cancellation, deadline, crash, and forged responses release the charge after
+confirmed cleanup. Unconfirmed launch or shutdown cleanup quarantines the full
+reservation and returns `CleanupUnconfirmed`. These are accounting limits, not
+measured allocation or RSS bounds. `JobManager::with_shared_ledger` permits
+extraction and inference to use the same accounting instance.
+
+The historical extractor count change from 259 to 236 is the 23 resource tests
+that moved to `recalldesk-worker`. Source declaration comparison found all 23
+there, plus one mixed extraction/inference test; the now-uncompiled duplicate
+extractor test file was removed. Standalone optimized worker tests verified the
+shared suite: 38 passed, one expected helper ignored. With process-local
+single-job, non-incremental, no-debug-info builds, affected locked all-feature
+tests passed 422 with two expected helpers ignored; optimized inference passed 30. Strict workspace all-feature/all-target Clippy with warnings denied passed.
+No real model, permanent storage, or production launch was enabled.
+
 ## Verified sources and unresolved claims
 
 Sources checked 2026-12-06:

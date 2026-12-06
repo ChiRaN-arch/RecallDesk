@@ -129,6 +129,112 @@ fn cleanup_failure_propagates_after_subprocess_cleanup_attempt() {
     );
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn shared_ledger_inference_admission_and_result_lifetime() {
+    use recalldesk_inference::{
+        ResourceAmounts, ResourceBytes, ResourceCategory as Cat, ResourceLedger,
+        ResourceLedgerLimits,
+    };
+    let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
+    let held = ledger
+        .reserve(ResourceAmounts::ZERO.with(Cat::WorkerMemory, ResourceBytes(512 * 1024 * 1024)))
+        .unwrap();
+    assert!(matches!(
+        SyntheticInferenceWorker::infer_admitted(
+            &batch(),
+            &ledger,
+            &Cancellation::default(),
+            Duration::from_secs(3)
+        ),
+        Err(Error::ResourceExhausted)
+    ));
+    assert_eq!(
+        ledger.snapshot().unwrap().current.get(Cat::WorkerMemory).0,
+        512 * 1024 * 1024
+    );
+    drop(held);
+    let result = SyntheticInferenceWorker::infer_admitted(
+        &batch(),
+        &ledger,
+        &Cancellation::default(),
+        Duration::from_secs(3),
+    )
+    .unwrap();
+    assert_eq!(
+        ledger
+            .snapshot()
+            .unwrap()
+            .current
+            .get(Cat::RetainedResults)
+            .0,
+        (recalldesk_inference::protocol::MAX_FRAME_BYTES
+            + recalldesk_inference::protocol::HEADER_BYTES) as u64
+    );
+    assert_eq!(
+        ledger.snapshot().unwrap().current.get(Cat::WorkerMemory).0,
+        0
+    );
+    result
+        .validate(&recalldesk_inference::synthetic_manifest(), 2)
+        .unwrap();
+    drop(result);
+    assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn shared_ledger_failures_release_or_quarantine() {
+    use recalldesk_inference::{ResourceCategory as Cat, ResourceLedger, ResourceLedgerLimits};
+    for mode in ["timeout", "crash", "forged-id", "forged-model"] {
+        let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
+        let timeout = if mode == "timeout" {
+            Duration::from_millis(80)
+        } else {
+            Duration::from_secs(3)
+        };
+        assert!(
+            SyntheticInferenceWorker::infer_fixture_admitted(
+                mode,
+                &batch(),
+                &ledger,
+                &Cancellation::default(),
+                timeout
+            )
+            .is_err()
+        );
+        assert_eq!(ledger.snapshot().unwrap().current_total.0, 0, "{mode}");
+    }
+    let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
+    let cancellation = Cancellation::default();
+    cancellation.cancel();
+    assert!(matches!(
+        SyntheticInferenceWorker::infer_admitted(
+            &batch(),
+            &ledger,
+            &cancellation,
+            Duration::from_secs(3)
+        ),
+        Err(Error::Cancelled)
+    ));
+    assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
+    assert!(matches!(
+        SyntheticInferenceWorker::infer_fixture_admitted(
+            "cleanup-failure",
+            &batch(),
+            &ledger,
+            &Cancellation::default(),
+            Duration::from_secs(3)
+        ),
+        Err(Error::CleanupUnconfirmed)
+    ));
+    assert_eq!(
+        ledger.snapshot().unwrap().current.get(Cat::WorkerMemory).0,
+        256 * 1024 * 1024
+    );
+    assert!(ledger.snapshot().unwrap().current_total.0 > 256 * 1024 * 1024);
+}
+
 #[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
 #[test]
 fn pinned_native_runtime_initializes_inside_isolated_worker() {
@@ -206,13 +312,24 @@ fn shared_ledger_mixed_admission_release_and_failed_transition() {
     use recalldesk_inference::ResourceLedger;
     let ledger =
         ResourceLedger::new(recalldesk_inference::ResourceLedgerLimits::default()).unwrap();
-    let _inference = recalldesk_inference::NativeRuntimeWorker::infer_synthetic_admitted(
+    let inference = recalldesk_inference::NativeRuntimeWorker::infer_synthetic_admitted(
         &[1., 2., 3., 4.],
         &ledger,
         &Cancellation::default(),
         Duration::from_secs(15),
     )
     .unwrap();
+    assert_eq!(*inference, [2., 4., 6., 8.]);
+    assert_eq!(
+        ledger
+            .snapshot()
+            .unwrap()
+            .current
+            .get(recalldesk_inference::ResourceCategory::RetainedResults)
+            .0,
+        16
+    );
+    drop(inference);
     assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
 
     let mut categories = recalldesk_inference::ResourceAmounts::ZERO;
@@ -237,6 +354,59 @@ fn shared_ledger_mixed_admission_release_and_failed_transition() {
                 recalldesk_inference::ResourceBytes(1),
             ))
             .is_err()
+    );
+}
+
+#[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
+#[test]
+fn native_admission_denial_and_cleanup_quarantine() {
+    use recalldesk_inference::{
+        NativeRuntimeWorker, ResourceAmounts, ResourceBytes, ResourceCategory as Cat,
+        ResourceLedger, ResourceLedgerLimits,
+    };
+    let _guard = native_lock();
+    let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
+    let held = ledger
+        .reserve(ResourceAmounts::ZERO.with(Cat::WorkerMemory, ResourceBytes(512 * 1024 * 1024)))
+        .unwrap();
+    assert!(matches!(
+        NativeRuntimeWorker::infer_synthetic_admitted(
+            &[1., 2., 3., 4.],
+            &ledger,
+            &Cancellation::default(),
+            Duration::from_secs(3)
+        ),
+        Err(Error::ResourceExhausted)
+    ));
+    assert_eq!(
+        ledger.snapshot().unwrap().current_total.0,
+        512 * 1024 * 1024
+    );
+    drop(held);
+    assert!(matches!(
+        NativeRuntimeWorker::infer_synthetic_fixture_admitted(
+            "forged-id",
+            &[1., 2., 3., 4.],
+            &ledger,
+            &Cancellation::default(),
+            Duration::from_secs(15)
+        ),
+        Err(Error::IncompatibleModel)
+    ));
+    assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
+    assert!(matches!(
+        NativeRuntimeWorker::infer_synthetic_fixture_admitted(
+            "cleanup-failure",
+            &[1., 2., 3., 4.],
+            &ledger,
+            &Cancellation::default(),
+            Duration::from_secs(15)
+        ),
+        Err(Error::CleanupUnconfirmed)
+    ));
+    assert_eq!(
+        ledger.snapshot().unwrap().current.get(Cat::WorkerMemory).0,
+        256 * 1024 * 1024
     );
 }
 

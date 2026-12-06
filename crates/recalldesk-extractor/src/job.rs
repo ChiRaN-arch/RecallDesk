@@ -165,6 +165,28 @@ impl JobManager {
         provider: Box<dyn ObservationProvider>,
         clock: Arc<dyn SchedulingClock>,
     ) -> Result<Self, &'static str> {
+        let ledger = ResourceLedger::new(limits).map_err(|_| "invalid aggregate limits")?;
+        Self::with_shared_ledger(
+            budget,
+            registry,
+            worker_executable,
+            ledger,
+            config,
+            provider,
+            clock,
+        )
+    }
+
+    /// Share one accounting boundary with other local workloads, including inference.
+    pub fn with_shared_ledger(
+        budget: ResourceBudget,
+        registry: ParserRegistry,
+        worker_executable: Option<PathBuf>,
+        ledger: ResourceLedger,
+        config: SchedulingConfig,
+        provider: Box<dyn ObservationProvider>,
+        clock: Arc<dyn SchedulingClock>,
+    ) -> Result<Self, &'static str> {
         #[cfg(not(test))]
         if worker_executable.is_none() {
             return Err("isolated worker required");
@@ -175,7 +197,6 @@ impl JobManager {
             provider,
             clock,
         )?;
-        let ledger = ResourceLedger::new(limits).map_err(|_| "invalid aggregate limits")?;
         budget.validate().map_err(|_| "invalid resource budget")?;
         #[cfg(not(test))]
         let _ = registry;
@@ -933,6 +954,36 @@ pub(crate) fn extraction_failure(id: crate::JobId, failure: ExtractionFailure) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manager_and_inference_can_share_one_ledger() {
+        let ledger = ResourceLedger::new(AggregateResourceLimits::default()).unwrap();
+        let manager = JobManager::with_shared_ledger(
+            ResourceBudget::default(),
+            ParserRegistry::new(),
+            None,
+            ledger.clone(),
+            SchedulingConfig::default(),
+            Box::new(SystemObservationProvider::default()),
+            Arc::new(MonotonicClock::default()),
+        )
+        .unwrap();
+        let inference = ledger
+            .reserve(ResourceAmounts::ZERO.with(Cat::ModelBytes, ResourceBytes(128)))
+            .unwrap();
+        assert_eq!(
+            manager
+                .resource_snapshot()
+                .unwrap()
+                .current
+                .get(Cat::ModelBytes),
+            ResourceBytes(128)
+        );
+        drop(inference);
+        assert_eq!(
+            manager.resource_snapshot().unwrap().current_total,
+            ResourceBytes(0)
+        );
+    }
     fn request() -> ExtractionRequest {
         ExtractionRequest {
             job_id: crate::JobId(0),
