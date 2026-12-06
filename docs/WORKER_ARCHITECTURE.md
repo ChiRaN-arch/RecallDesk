@@ -318,3 +318,88 @@ debug identity is not production authenticity, loader work can precede worker
 filesystem/network sandbox. The excluded-handle `ERROR_NOT_SUPPORTED` cause is
 unverified. Inference has not been integrated with the supervisor, and release
 worker activation remains denied.
+
+## Step 6 independent shared worker security acceptance (2026-12-06)
+
+**Verdict: accepted for the shared infrastructure migration Steps 1–5 and the
+current Windows 11 x64 synthetic extraction scope.** This acceptance does not
+implement Step 6 inference integration and does not authorize production
+activation.
+
+Compared with the pre-migration extractor implementation at `511c47e^`, the
+migration preserves the extractor-owned IPC v5 DTOs/framing, response
+validation, resource reservations, cancellation semantics and workload
+dispatch boundary. Steps 2–5 move executable identity, Job Object/AppContainer
+launch and process/pipe/thread supervision into `recalldesk-worker`; extractor
+keeps only the protocol adapter and domain mapping. The shared crate has no
+dependency on extractor, inference, database, Tauri, parser libraries or ONNX.
+There is one Windows native launcher and one shared supervisor; no unrestricted
+retry path exists.
+
+Acceptance review found one public-boundary defect: the Windows AppContainer
+launcher accepted a caller-selected inherited-handle list. Production code used
+the fixed supervisor-owned stdin/stdout/NUL set, but a downstream crate could
+call the lower-level public function directly. The launch function is now
+crate-private. The cross-crate native probe entry is available only under the
+explicit `test-hooks` feature and is used by the test harness; production
+dispatch continues through `OwnedWorker`.
+
+The shared public launch surface accepts only `VerifiedWorker`, whose private
+construction path resolves the exact Cargo debug worker and pins an open-file
+identity. Release/custom-profile construction fails closed. On Windows the
+supervisor always invokes the sole shared AppContainer launcher: zero
+capabilities, cleared/allowlisted environment, fixed working directory, an
+explicit three-handle stdio allowlist, suspended creation, Job Object
+assignment, identity recheck, AppContainer token verification and then resume.
+The Job Object is one-process, memory-limited, kill-on-close and has no
+breakaway flags. Setup failures terminate and wait; unconfirmed cleanup is
+reported to the extractor cleanup path, which preserves reservation
+quarantine. Exchange uses bounded protocol callbacks, request/response caps,
+deadlines, cancellation, crash detection and owned pipe threads; shutdown
+terminates, closes endpoints, cancels blocked Windows I/O and confirms reaping
+within its bound. IPC v5 compatibility fixtures and actual worker regressions
+remain unchanged.
+
+### Step 6 verification
+
+All checks ran serially on Windows 11 x64 with process-local
+`CARGO_BUILD_JOBS=1`, `CARGO_INCREMENTAL=0`, test/dev debug info disabled and
+one codegen unit. The five independent AppContainer probes passed (IPC,
+excluded handle, filesystem, network and child process). The excluded-handle
+test includes a positive allowlisted-event control and up to 20 bounded
+negative attempts; one run observed an inconclusive error 50 and then accepted
+only the definitive non-event transcript. Twenty additional serial invocations
+of that bounded control passed. Network evidence is limited to the tested
+loopback TCP/UDP operations; no broader network denial claim is made.
+
+| Check                                                            | Result                                                |
+| ---------------------------------------------------------------- | ----------------------------------------------------- |
+| Locked workspace tests, all features and targets                 | 511 passed, 0 failed, 8 ignored                       |
+| Locked workspace build, all features and targets                 | Passed                                                |
+| Strict workspace Clippy, all features and targets, `-D warnings` | Passed                                                |
+| Standalone optimized worker tests                                | 13 passed, 0 failed, 1 ignored; release launch denied |
+| Frontend TypeScript, Vitest and ESLint                           | Passed; 21 frontend tests                             |
+| Rustfmt, Prettier and `git diff --check`                         | Passed                                                |
+
+### Remaining production limitations and inference boundary
+
+These guarantees are development identity and Windows resource/process
+containment only. There is no signed or digest-verified release identity,
+protected worker/DLL installation or packaging policy; Windows loader work can
+precede the worker's DLL policy; AppContainer profile deletion is best effort;
+and probes do not establish comprehensive filesystem or network isolation.
+The loopback tests, Job Object limits and synthetic trust probes do not certify
+hostile personal-document processing. Release launch remains denied, and no
+personal extraction, inference execution, ONNX runtime, GPU path, persistence
+activation or frontend extraction command is enabled.
+
+The approved future inference boundary is the independent
+`recalldesk-inference` protocol adapter calling the same public
+`VerifiedWorker`/`OwnedWorker` API. It must retain protocol v1, perform
+independent parent-side response checks bound to request and model identity,
+and apply inference-specific input/output/frame, batch/token, memory and
+deadline limits before publication. It must use only synthetic fixtures until
+a separate activation decision. The inference crate must not add another
+launcher, choose capabilities/handles/environment, execute ONNX inside the
+desktop process, or bypass the shared release trust gate. Steps 1–5 acceptance
+does not approve that integration or close the production gates above.

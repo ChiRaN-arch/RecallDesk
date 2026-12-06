@@ -143,7 +143,7 @@ fn probe(executable: &Path, mode: &str) -> Result<(), String> {
         udp_address.port()
     ));
 
-    let native = recalldesk_worker::windows::appcontainer::launch(
+    let native = recalldesk_worker::windows::appcontainer::launch_for_probe(
         executable,
         &command,
         &handles,

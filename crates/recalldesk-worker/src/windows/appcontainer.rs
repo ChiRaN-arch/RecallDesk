@@ -94,7 +94,7 @@ impl Drop for NativeProcess {
 }
 /// Handles must be live, inheritable and retained through this call.
 /// Only the supplied input, output and optional error handles are inherited.
-pub fn launch(
+pub(crate) fn launch(
     executable: &Path,
     command: &std::ffi::OsStr,
     handles: &[HANDLE],
@@ -337,4 +337,17 @@ pub fn launch(
         _profile: profile,
         id: process.dwProcessId,
     })
+}
+
+/// Test harness entry point for independent AppContainer denial probes.
+/// Production callers must use `OwnedWorker`, which fixes the stdio handle set.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn launch_for_probe(
+    executable: &Path,
+    command: &std::ffi::OsStr,
+    handles: &[HANDLE],
+    memory: u64,
+) -> Result<NativeProcess, crate::WorkerError> {
+    launch(executable, command, handles, memory)
 }
