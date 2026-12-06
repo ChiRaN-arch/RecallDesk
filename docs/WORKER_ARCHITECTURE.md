@@ -1,0 +1,145 @@
+# Shared native worker architecture proposal
+
+**Status: design only.** No source modules or dependencies move in this work.
+The goal is an independent `recalldesk-worker` crate that owns reusable
+security-critical process infrastructure while each workload owns its wire
+protocol, request validation and result semantics.
+
+## Current boundaries
+
+`recalldesk-extractor` currently owns all of these layers:
+
+| Current module | Responsibility | Proposed owner |
+| --- | --- | --- |
+| `worker_trust.rs` | Debug-profile executable resolution, path/reparse checks, open file identity and pre/post launch identity check, controlled environment | `recalldesk-worker::trust` |
+| `isolation/appcontainer.rs` | AppContainer profile/token/capabilities, explicit inherited handle list, native process launch, resume, owned process handles and setup cleanup | `recalldesk-worker::windows::appcontainer` |
+| `windows_job.rs` | One-process Job Object, memory limits, kill-on-close, assignment and termination | `recalldesk-worker::windows::job` |
+| `worker.rs` process backend and `WorkerProcess` | Owned process, stdin/stdout, exit status, termination and reaping | `recalldesk-worker::process` |
+| `worker.rs` supervisor half | Bounded frame I/O, deadline, cancellation, crash handling, cleanup confirmation and reservation disposition | `recalldesk-worker::supervisor` |
+| `ipc.rs` | Extraction v5 envelope and extraction frame codec | Remains in extractor; inference protocol v1 remains in inference |
+| `isolation.rs` and `appcontainer_probe.rs` | Existing isolation probes and test evidence | Production reusable primitives move; probes stay with extractor or become worker crate tests |
+| `resources.rs` / database resource accounting | Aggregate reservations and retained-result ownership | Remains the owner; worker receives opaque admission/lease types through interfaces |
+
+The extraction binary entry point and all parsers, package validators, source
+authorization, IPC v5 DTOs and response validation remain in extractor. The
+inference DTOs, model contract, synthetic backend and independent parent-side
+response checks remain in `recalldesk-inference`. The shared crate must not
+depend on either workload crate, database crate, Tauri, parsing libraries or
+ONNX.
+
+## Dependency direction and minimal interfaces
+
+```text
+recalldesk-extractor ─┐
+                      ├──> recalldesk-worker ──> std + Windows API bindings
+recalldesk-inference ─┘
+recalldesk-database ─────────────── opaque reservation adapter (caller side)
+```
+
+Use existing workspace `windows-sys` versions/features when moved; do not add a
+second Windows binding or process-launch dependency. `recalldesk-worker` uses
+standard library I/O/process primitives on non-Windows test hosts and the
+existing native Windows APIs on Windows. It must not own JSON/serde protocol
+types or know workload-specific status enums.
+
+Proposed narrow API (names illustrative):
+
+```rust
+pub struct WorkerPolicy { /* private, validated */ }
+pub struct DebugWorkerIdentity { /* private fields, crate-created only */ }
+pub struct WorkerSpec { /* executable identity + fixed args + limits */ }
+pub struct OwnedWorker { /* process, job, pipes, launch identity */ }
+pub struct WorkerRequest<'a> { pub bytes: &'a [u8], pub deadline: Instant }
+pub struct WorkerOutcome { pub bytes: Vec<u8>, pub exit: ExitEvidence }
+pub trait ReservationLease: Send { /* ownership only; no caller release */ }
+pub fn launch_debug(identity: DebugWorkerIdentity, spec: WorkerSpec,
+    limits: WorkerLimits, inherited: HandleSet) -> Result<OwnedWorker, LaunchError>;
+impl OwnedWorker {
+    pub fn transact(&mut self, request: WorkerRequest<'_>, cancel: &CancelSignal)
+        -> Result<WorkerOutcome, SupervisionError>;
+    pub fn terminate_and_reap(&mut self) -> CleanupEvidence;
+}
+```
+
+The production constructor remains unavailable until its documented trust
+gate is implemented. No public `Command`, executable `Path`, arbitrary
+environment, AppContainer capability list, handle list, or “skip trust” bool
+may cross the public API. `DebugWorkerIdentity` is created only by the shared
+exact Cargo debug-output resolver and retains an open handle plus file identity.
+Workload callers supply a protocol-bounded byte slice and receive bytes only;
+their own codecs validate request and response payloads. The launcher fixes
+stdin/stdout and null stderr, clears inherited environment, applies the exact
+handle allowlist, verifies restricted/AppContainer token state, assigns the
+Job Object before resume or writing request bytes, and does not retry with an
+unrestricted process API.
+
+`OwnedWorker` is the sole owner of process, pipes, job and cleanup evidence.
+Cancellation/deadline expiry closes or terminates through the owned job and
+waits for confirmed process exit and I/O completion. An unconfirmed cleanup
+must retain/quarantine the caller's opaque lease. The shared crate reports
+cleanup evidence; the caller remains responsible for the domain resource
+ledger and publication gate. It must never return a successful partial frame.
+
+## Migration sequence
+
+1. **Inventory and freeze contracts:** preserve current extractor launch,
+   worker identity, IPC v5 behavior, Job Object budgets, deadlines, and cleanup
+   transitions as baseline regressions. Add no inference process use yet.
+2. **Extract trust primitives:** move `worker_trust.rs` to shared crate with
+   behavior-preserving tests. Keep extraction's crate-private adapter and
+   constructors; release remains closed.
+3. **Extract Windows containment:** move `windows_job.rs` and
+   `isolation/appcontainer.rs`; move only reusable launch/process ownership.
+   Keep diagnostic probes at the workload edge initially. Require all current
+   handle, token, profile cleanup, job-limit and partial-creation tests to pass.
+4. **Extract supervision:** move `ProcessBackend`, `WorkerProcess`, frame
+   transport/deadline/cancel/reap logic from `worker.rs` into the shared crate.
+   Leave `ipc.rs`, extraction worker request/response validation and
+   `JobManager` policy in extractor. Prove byte-for-byte protocol v5 and the
+   existing extractor test suite unchanged.
+5. **Switch extractor adapter:** replace internal launch implementation with
+   the shared API without exposing new public escape hatches. Run actual
+   Windows subprocess, AppContainer denial, environment/handle allowlist,
+   memory/deadline/cancellation/crash/cleanup regressions.
+6. **Add inference adapter:** use the same trusted debug resolver and owned
+   supervisor for inference protocol v1. Validate parent-side response against
+   the request/model before publication; enforce inference token/batch/frame,
+   deadline and worker memory ceilings. Use synthetic fixtures only.
+7. **Generalize later workloads:** OCR, media and AI add separate protocol
+   crates/modules and bounded policies. They do not add launch pathways or
+   caller-selected capabilities to the shared security boundary.
+
+## Required regressions and gates
+
+- Existing extractor unit, integration and actual Windows worker tests pass
+  without changed semantics; protocol v5 compatibility fixtures stay stable.
+- Exact debug path/profile gate; release/custom-target-dir rejection; file
+  replacement and ancestor reparse-point checks; stable identity across launch.
+- Restricted token/AppContainer identity, explicit handle inheritance,
+  environment clearing, working directory and denied filesystem/network probes.
+- Job Object active-process, memory, kill-on-close, no-breakaway behavior and
+  assignment-before-resume/request ordering.
+- Partial launch failure, crash, malformed/oversized/truncated response,
+  stalled pipe, deadline, cancellation, failed termination and confirmed reap;
+  opaque reservations release only after confirmed cleanup and remain
+  quarantined otherwise.
+- Inference-specific valid round trip plus forged request/model IDs, invalid
+  dimensions/non-finite vectors, over-limit input/output and stale response
+  rejection before publication.
+- No unrestricted fallback under any launch, token, containment or IPC error.
+  No personal source, persistence, ONNX, GPU or production activation in this
+  migration.
+
+## Risks and blockers
+
+The current code uses crate-private types tightly coupled to `IpcError`,
+`ResourceBudget`, extractor build-profile metadata and test helpers. Refactor
+must separate transport errors from workload errors without weakening cleanup
+mapping or adding a dependency cycle. The current executable trust is only a
+development-build identity check, not authenticity. AppContainer/Job Objects
+are not a complete filesystem/network sandbox, and loader dependencies may be
+resolved before worker `main`. Production signing, protected installation,
+runtime DLL provenance, inference worker packaging, and source-broker lifecycle
+remain existing release blockers. Linux/non-Windows child-process tests cannot
+prove Windows token, handle, AppContainer or Job Object behavior; those gates
+require actual Windows execution evidence.
