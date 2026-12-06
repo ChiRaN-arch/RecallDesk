@@ -37,6 +37,57 @@ resource ledger or native worker was added. Existing database authorization,
 single SQLite owner, worker containment and synthetic-fixture isolation remain
 the integration boundaries for later milestones.
 
+## M6.B.2.A offline ONNX foundation
+
+`recalldesk-inference` now pins `ort = 2.0.0-rc.15` as an **optional** binding
+with `default-features = false` and only `std`, `load-dynamic`, and `api-31`.
+This selects the ONNX Runtime 1.31 API while leaving the feature disabled in
+ordinary builds. `ort-sys` is pinned transitively to the matching rc.15.
+`download-binaries`, `fetch-models`, `copy-dylibs`, TLS, tracing, ndarray,
+training, GPU and other execution-provider features are not enabled. The
+feature was compiled with strict Clippy; no runtime DLL was downloaded or
+loaded. A future CPU worker must opt in explicitly and use only a pinned,
+locally provisioned 1.31.0 CPU DLL. The [binding release notes](https://github.com/pykeio/ort/releases/tag/v2.0.0-rc.15)
+report memory-safety fixes in rc.15; the [crate manifest](https://docs.rs/crate/ort/2.0.0-rc.15/source/Cargo.toml)
+documents its default download feature and optional feature switches.
+
+`sha2 = 0.11.3` provides streaming SHA-256. The offline verifier accepts only
+streams from a caller-owned `OfflineArtifactSource`, matches the requested
+manifest name exactly, reserves the declared byte total through the shared
+`ResourceAdmission` interface, enforces exact length and SHA-256 in bounded
+read chunks, and drops all staged bytes on any failure or cancellation.
+`VerifiedPackage` and `VerifiedRuntime` retain their reservation leases while
+their verified bytes are accessible. `PackagePolicy` must compare the complete
+manifest against a trusted pinned copy; its self-reported digest alone is
+insufficient. `RuntimePolicy` approves a pinned DLL digest independently. The runtime spec
+allows only `onnxruntime.dll` at version 1.31.0 and a bounded digest/size.
+These policies are contracts; no filesystem source, model loader, DLL loader,
+UI command, or worker integration has been added.
+
+For a future Windows package, provision the CPU DLL offline in app-owned
+storage, pin its exact SHA-256 and size in a trusted release manifest, and
+ship the matching [ONNX Runtime MIT license](https://github.com/microsoft/onnxruntime/blob/main/LICENSE)
+and [third-party notices](https://github.com/microsoft/onnxruntime/blob/main/ThirdPartyNotices.txt)
+for the selected binary, plus Rust crate license notices. The resolved active
+Rust dependency tree is `ort`, `ort-sys`, `libloading`, `windows-link`,
+`smallvec`, `sha2`, `cfg-if`, `cpufeatures`, `digest`, `block-buffer`,
+`hybrid-array`, `typenum`, `const-oid`, and `crypto-common`. Cargo metadata
+reports MIT or Apache-2.0 for all except `libloading` (ISC). These are
+metadata findings, not a complete audit of the native binary's linked code.
+
+The source broker must reject reparse points, hard-link/path substitution,
+untrusted roots and writable DLL locations, open a stable handle, and copy
+verified bytes into an immutable app-owned staging location. A future native
+loader must use an absolute trusted path, prevent environment-variable and
+Windows DLL search-order substitution, verify the staged file immediately
+before load, enforce the worker Job Object cap, and retain reservations through
+confirmed worker and I/O cleanup. The current byte verifier cannot establish
+handle identity, Authenticode publisher identity, DLL dependency trust, or
+safe loading on its own. No runtime or model bytes are packaged yet. Exact
+1.31.0 CPU package hashes, notices and dependency inventory, pinned model
+graph/operator inspection, native containment, and load/reverify race tests
+remain release blockers.
+
 M6 is the V0.2 roadmap work for local embeddings and hybrid retrieval. It must
 reuse the existing extraction segments, database authorization boundary, SQLite
 owner, and aggregate resource controls. The current M5 full-text prototype
@@ -95,10 +146,9 @@ all referenced metrics are upstream-reported, not RecallDesk results.
   The multilingual MiniLM and BGE-M3 license status was not verified here.
 - Candle and tract upstream repositories declare dual MIT/Apache-2.0 licensing.
   `sqlite-vec` declares MIT/Apache-2.0 and currently warns that it is pre-v1.
-  `hnswlib` declares Apache-2.0. The ONNX Runtime technical documentation was
-  verified, but its license and the notices for a selected Windows binary were
-  not verified from an accessible upstream license file in this review; treat
-  that as an M6.B redistribution blocker until checked at a pinned release.
+  `hnswlib` declares Apache-2.0. The ONNX Runtime repository declares MIT;
+  the exact selected Windows CPU binary's third-party notices and dependency
+  inventory still need package-level verification before redistribution.
 - Licenses describe software/model terms, not safety, authenticity, or
   suitability. Do not copy model-card leaderboard claims into product promises.
   Upstream evaluation results are reported by model publishers and may not be
@@ -341,7 +391,7 @@ Sources checked 2026-12-06:
 
 Still unverified and required before a shipped-model decision: measured RecallDesk
 relevance, CPU latency, cold-start and peak memory; multilingual model package
-size; actual quantized artifact size and quality loss; ONNX Runtime license and
-exact Windows dependency notices for a pinned binary; model/tokenizer/training
+size; actual quantized artifact size and quality loss; exact Windows dependency
+notices for a pinned ONNX Runtime binary; model/tokenizer/training
 data redistribution review at immutable revisions; GPU provider packaging; and
 the production AppContainer/package-authenticity and private-storage gates.

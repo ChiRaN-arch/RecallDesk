@@ -5,6 +5,16 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+mod provisioning;
+pub use provisioning::{
+    ArtifactStream, OfflineArtifactSource, PackagePolicy, RuntimePolicy, RuntimeSpec,
+    VerifiedArtifact, VerifiedPackage, VerifiedRuntime, verify_package, verify_runtime,
+};
+
+/// Compile-time binding pin only; no ONNX session or DLL is loaded by this crate.
+#[cfg(feature = "onnx-runtime")]
+pub type PinnedOrtError = ort::Error;
+
 pub const MAX_BATCH: usize = 8;
 pub const MAX_TOKENS: usize = 256;
 pub const MAX_DIMENSIONS: usize = 1024;

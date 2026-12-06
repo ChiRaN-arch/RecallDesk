@@ -6,3 +6,8 @@ license = "Apache-2.0"
 description = "Bounded local semantic inference contracts and synthetic test backend"
 
 [dependencies]
+sha2 = "=0.11.3"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-31"], optional = true }
+
+[features]
+onnx-runtime = ["dep:ort"]
