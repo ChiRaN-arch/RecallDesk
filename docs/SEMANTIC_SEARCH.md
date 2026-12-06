@@ -825,114 +825,77 @@ files are separately licensed. No independent signature is published; HTTPS,
 immutable revisions, upstream LFS SHA-256 where available, and local manifest
 hashing establish reproducibility/integrity, not publisher identity.
 
-### Developer-controlled resumable acquisition (not executed)
+### M6.B.3.B MiniLM acquisition and preflight (verified)
 
-The ignored destination is `target/model-acquisition/`; the commands below are
-for a developer to run manually. Each file downloads to a `.part` sibling with
-curl resume (`-C -`), then is promoted only after exact length and, where
-published, SHA-256 verification. Never rename or consume a partial file. For
-tokenizer/config assets without upstream SHA-256 metadata, calculate SHA-256
-after download and pin that value in the trusted manifest before use. The
-immutable Hub API reports sizes; Git blob IDs for small files are not SHA-256.
-Previously created graph partials remain preserved under legacy names; these
-commands do not overwrite or implicitly resume them because their byte offsets
-and provenance cannot be established from their names. After confirming a
-partial belongs to the same immutable file URL, resume it with the same
-`curl.exe --continue-at - --output <existing-partial> <immutable-URL>` options;
-final size and digest checks below still gate promotion.
-The two selected ONNX packages total 156,140,257 bytes (148.83 MiB) before
-tokenizer/config/license assets, so they cannot be bundled together under the
-160 MiB package cap. They are alternative candidates: MiniLM plus its assets
-fits; E5 FP32 plus its assets is about 128 MiB and fits the cap with limited
-headroom. Do not package both models together.
+The reusable, MiniLM-only acquisition script is
+[`scripts/acquire-minilm.ps1`](../scripts/acquire-minilm.ps1). Invoke it by
+repository-relative or absolute path; it resolves the repository root from
+the script location. From the repository root:
 
 ```powershell
-$ErrorActionPreference = 'Stop'
-$root = Join-Path (Get-Location) 'target/model-acquisition'
-New-Item -ItemType Directory -Force -Path $root | Out-Null
-function Get-PinnedFile($repo, $revision, $path, [long]$size, $sha256, $gitBlob) {
-  $url = "https://huggingface.co/$repo/resolve/$revision/$path?download=true"
-  $modelRoot = Join-Path $root ($repo -replace '/', '--')
-  $relative = $path -replace '/', [IO.Path]::DirectorySeparatorChar
-  $done = Join-Path $modelRoot $relative
-  $part = "$done.part"
-  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $done) | Out-Null
-  if (Test-Path -LiteralPath $done) {
-    if ((Get-Item -LiteralPath $done).Length -ne $size) { throw "existing file has wrong length: $done" }
-    if ($gitBlob) {
-      $actualBlob = (& git hash-object -- $done).Trim()
-      if ($actualBlob -ne $gitBlob) { throw "Git blob mismatch for existing file: $done" }
-    } elseif ($sha256) {
-      $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $done).Hash.ToLowerInvariant()
-      if ($actual -ne $sha256) { throw "SHA-256 mismatch for existing file: $done" }
-    } else { throw "existing file has no upstream digest to verify; inspect and pin it explicitly: $done" }
-    Write-Output "Reusing verified $done SHA-256=$((Get-FileHash -Algorithm SHA256 -LiteralPath $done).Hash.ToLowerInvariant())"
-    return
-  }
-  & curl.exe --fail --location --continue-at - --output $part $url
-  if ($LASTEXITCODE -ne 0) { throw "curl failed for $path; keep .part and resume later" }
-  if ((Get-Item -LiteralPath $part).Length -ne $size) { throw "wrong byte count for $path; retain .part for inspection" }
-  if ($sha256) {
-    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $part).Hash.ToLowerInvariant()
-    if ($actual -ne $sha256) { throw "SHA-256 mismatch for $path; do not promote .part" }
-  }
-  if ($gitBlob) {
-    $actualBlob = (& git hash-object -- $part).Trim()
-    if ($actualBlob -ne $gitBlob) { throw "Git blob mismatch for $path; do not promote .part" }
-  }
-  Write-Output "Verified $path SHA-256=$((Get-FileHash -Algorithm SHA256 -LiteralPath $part).Hash.ToLowerInvariant())"
-  Move-Item -LiteralPath $part -Destination $done
-}
-$mini = 'sentence-transformers/all-MiniLM-L6-v2'
-$mr = '1110a243fdf4706b3f48f1d95db1a4f5529b4d41'
-$miniGraph = Join-Path $root 'sentence-transformers--all-MiniLM-L6-v2/onnx/model_quint8_avx2.onnx'
-if ((Test-Path -LiteralPath $miniGraph) -and -not (Test-Path -LiteralPath "$miniGraph.part")) {
-  if ((Get-Item -LiteralPath $miniGraph).Length -ge 23046789) { throw 'Inspect existing MiniLM graph before staging; it is not the known short partial.' }
-  Move-Item -LiteralPath $miniGraph -Destination "$miniGraph.part"
-}
-Get-PinnedFile $mini $mr 'onnx/model_quint8_avx2.onnx' 23046789 'b941bf19f1f1283680f449fa6a7336bb5600bdcd5f84d10ddc5cd72218a0fd21' $null
-Get-PinnedFile $mini $mr 'tokenizer.json' 466247 $null 'cb202bfe2e3c98645018a6d12f182a434c9d3e02'
-Get-PinnedFile $mini $mr 'tokenizer_config.json' 350 $null 'c79f2b6a0cea6f4b564fed1938984bace9d30ff0'
-Get-PinnedFile $mini $mr 'special_tokens_map.json' 112 $null 'e7b0375001f109a6b8873d756ad4f7bbb15fbaa5'
-Get-PinnedFile $mini $mr 'vocab.txt' 231508 $null 'fb140275c155a9c7c5a3b3e0e77a9e839594a938'
-Get-PinnedFile $mini $mr 'config.json' 612 $null '72b987fd805cfa2b58c4c8c952b274a11bfd5a00'
-Get-PinnedFile $mini $mr 'modules.json' 349 $null '952a9b81c0bfd99800fabf352f69c7ccd46c5e43'
-Get-PinnedFile $mini $mr '1_Pooling/config.json' 190 $null 'd1514c3162bbe87b343f565fadc62e6c06f04f03'
-Get-PinnedFile $mini $mr 'README.md' 10502 $null '44af2e3b0fa3a0b6239e48422972bf755f28fde0'
-$e5 = 'intfloat/e5-small-v2'
-$er = 'ffb93f3bd4047442299a41ebb6fa998a38507c52'
-$e5Graph = Join-Path $root 'intfloat--e5-small-v2/model.onnx'
-New-Item -ItemType Directory -Force -Path (Split-Path -Parent $e5Graph) | Out-Null
-$oldE5Partial = Join-Path $root 'e5-small-v2.onnx.tmp'
-if ((Test-Path -LiteralPath $oldE5Partial) -and -not (Test-Path -LiteralPath "$e5Graph.part")) {
-  if ((Get-Item -LiteralPath $oldE5Partial).Length -ge 133093468) { throw 'Inspect existing E5 graph before staging; it is not a short partial.' }
-  Move-Item -LiteralPath $oldE5Partial -Destination "$e5Graph.part"
-}
-Get-PinnedFile $e5 $er 'model.onnx' 133093468 '4b8205be2a3c5fc53c6534d76a2012064f7309c162b806f2889c6ec8ec4fdcba' $null
-Get-PinnedFile $e5 $er 'tokenizer.json' 711396 $null $null
-Get-PinnedFile $e5 $er 'tokenizer_config.json' 314 $null $null
-Get-PinnedFile $e5 $er 'special_tokens_map.json' 125 $null $null
-Get-PinnedFile $e5 $er 'vocab.txt' 231508 $null $null
-Get-PinnedFile $e5 $er 'config.json' 615 $null $null
-Get-PinnedFile $e5 $er 'modules.json' 387 $null $null
-Get-PinnedFile $e5 $er '1_Pooling/config.json' 200 $null $null
-$null = Get-PinnedFile $e5 $er 'README.md' 67791 $null '416b071ab6645aaca3e8df01132b196ce8aff17a'
-$notices = Join-Path $root 'notices'
-New-Item -ItemType Directory -Force -Path $notices | Out-Null
-& curl.exe --fail --location --output (Join-Path $notices 'Apache-2.0.txt') 'https://raw.githubusercontent.com/spdx/license-list-data/8a04f0303d95c4f932210b118588c662665bd383/text/Apache-2.0.txt'
-if ($LASTEXITCODE -ne 0) { throw 'Apache license text download failed' }
-& curl.exe --fail --location --output (Join-Path $notices 'MIT.txt') 'https://raw.githubusercontent.com/spdx/license-list-data/8a04f0303d95c4f932210b118588c662665bd383/text/MIT.txt'
-if ($LASTEXITCODE -ne 0) { throw 'MIT license text download failed' }
-Get-ChildItem -LiteralPath $notices -File | Get-FileHash -Algorithm SHA256
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/acquire-minilm.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/acquire-minilm.ps1 -VerifyOnly
 ```
 
-The selected MiniLM and E5 graphs are alternative acquisition choices, not a
-combined bundle. If a transfer was interrupted, rerun the command unchanged;
-curl resumes only the `.part`. If size or hash validation fails, preserve the
-partial for investigation and do not load it. Complete package totals after
-download must include all tokenizer/config files and license notices and be
-checked against the 160 MiB cap. Model acquisition alone does not authorize
-inference, application downloads or production activation.
+The script pins the immutable Hub revision and each artifact's exact size and
+Git object identity (the graph additionally has the upstream LFS SHA-256).
+Before resuming legacy partials it compares their initial bytes with the same
+pinned URL. It resumes only compatible `.part` files, uses bounded retries and
+long timeouts, calculates the full SHA-256, verifies exact length and source
+identity, then atomically promotes the asset. The generated
+[`minilm-manifest.json`](./minilm-manifest.json) pins full SHA-256 values for
+all ten artifacts. Assets remain in ignored `target/model-acquisition/`.
+E5 remains deferred; its existing partial was not used or changed.
+
+The complete MiniLM package is **23,766,939 bytes (22.6659 MiB)**, including
+the graph, tokenizer, vocabulary, model configuration/card and Apache license
+text. This is below the proposed 160 MiB English package cap and excludes the
+separately packaged ONNX Runtime. The model graph is 23,046,789 bytes with
+SHA-256
+`b941bf19f1f1283680f449fa6a7336bb5600bdcd5f84d10ddc5cd72218a0fd21`.
+
+Offline preflight used ONNX checker 1.19.0, without creating an inference
+session or executing the model. The checked graph is ONNX IR 7, opset 14, with
+975 nodes in the standard `ai.onnx` domain; it has no custom domains, nested
+graphs or external tensor data. Inputs are dynamic-batch/dynamic-sequence
+INT64 `input_ids`, `attention_mask` and `token_type_ids`; output is FLOAT
+`last_hidden_state[batch, sequence, 384]`. Pooling and normalization are
+outside the graph.
+
+The tokenizer is BERT uncased WordPiece with 30,522 vocabulary entries and
+matching `vocab.txt`; the config has 384 hidden dimensions and 512 model
+positions. The pinned tokenizer JSON embeds fixed 128-token padding and
+truncation, despite the larger positional limit. The strict candidate contract
+therefore caps **128 tokens including special tokens**: a future caller must
+disable embedded padding/truncation, count tokens, reject over-limit input,
+then construct the attention mask explicitly. Local synthetic tokenization
+confirmed the default silently truncates/pads, while disabling those settings
+preserves lengths for validation. Pooling is attention-mask mean; apply L2
+normalization outside the graph.
+
+The selected quantized ONNX artifact is AVX2-targeted. Windows x64 alone does
+not guarantee AVX2. The current i5-1335U host reports AVX2 through Rust's
+runtime feature detector. A future loader must gate before model admission or
+session creation and fail closed to model-unavailable behavior on unsupported
+CPUs; no portable fallback is bundled. The pinned ONNX Runtime CPU Execution
+Provider has not been run with this model, and no model execution was part of
+this acquisition task.
+
+The immutable Hub file tree contained 33 entries and no `LICENSE`, `NOTICE` or
+`COPYING` file. Hub metadata and the pinned model card identify Apache-2.0;
+the package includes that standard license text from SPDX commit
+`8a04f0303d95c4f932210b118588c662665bd383` and the model card for attribution.
+Preserve the license and repository/revision attribution when redistributing.
+The card describes training on more than one billion sentence pairs and lists
+multiple upstream datasets; the acquisition does not establish those datasets'
+redistribution rights or resolve model-training provenance questions. Legal
+review and any applicable third-party notices remain release blockers.
+
+Acquisition and offline structural inspection are complete. Runtime CPU
+compatibility, quality, latency, memory, tokenizer hard-limit enforcement in
+the application, redistribution approval, production authenticity and
+activation remain separate gates. E5, model execution, application downloads,
+personal indexing and production activation remain out of scope.
 
 ### Reproducible synthetic retrieval benchmark
 

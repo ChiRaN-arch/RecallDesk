@@ -1,0 +1,105 @@
+{
+    "manifest_version":  1,
+    "identity":  {
+                     "repository":  "sentence-transformers/all-MiniLM-L6-v2",
+                     "immutable_revision":  "1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+                     "quantized_artifact":  "onnx/model_quint8_avx2.onnx"
+                 },
+    "license":  {
+                    "identifier":  "Apache-2.0",
+                    "license_text":  "legal/Apache-2.0.txt",
+                    "license_source_revision":  "8a04f0303d95c4f932210b118588c662665bd383",
+                    "model_notice":  "No model-repository NOTICE file was present in the pinned file inventory; README attribution must accompany redistribution."
+                },
+    "tokenizer":  {
+                      "format":  "WordPiece tokenizer.json with matching vocab.txt",
+                      "output_dimension":  384,
+                      "max_input_tokens":  128,
+                      "maximum_model_positions":  512,
+                      "embedded_truncation":  "max_length=128; disable and reject inputs that exceed 128 tokens including special tokens",
+                      "embedded_padding":  "fixed_length=128; disable and construct bounded attention masks explicitly",
+                      "pooling":  "attention-mask mean pooling",
+                      "normalization":  "L2 at the application layer",
+                      "default_truncation":  "reject over-limit input; do not silently truncate"
+                  },
+    "cpu_compatibility":  {
+                              "architecture":  "x86_64",
+                              "minimum_isa":  "AVX2",
+                              "gate":  "Fail closed unless runtime CPU feature detection confirms AVX2 before loading this artifact; no fallback artifact is bundled.",
+                              "runtime":  "ONNX Runtime 1.31.0 CPU Execution Provider"
+                          },
+    "package_size_bytes":  23766939,
+    "package_size_mib":  22.6659,
+    "artifacts":  [
+                      {
+                          "path":  "onnx/model_quint8_avx2.onnx",
+                          "byte_len":  23046789,
+                          "sha256":  "b941bf19f1f1283680f449fa6a7336bb5600bdcd5f84d10ddc5cd72218a0fd21",
+                          "source_url":  "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/onnx/model_quint8_avx2.onnx?download=true",
+                          "git_blob_sha1":  null
+                      },
+                      {
+                          "path":  "tokenizer.json",
+                          "byte_len":  466247,
+                          "sha256":  "be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037",
+                          "source_url":  "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/tokenizer.json?download=true",
+                          "git_blob_sha1":  "cb202bfe2e3c98645018a6d12f182a434c9d3e02"
+                      },
+                      {
+                          "path":  "tokenizer_config.json",
+                          "byte_len":  350,
+                          "sha256":  "acb92769e8195aabd29b7b2137a9e6d6e25c476a4f15aa4355c233426c61576b",
+                          "source_url":  "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/tokenizer_config.json?download=true",
+                          "git_blob_sha1":  "c79f2b6a0cea6f4b564fed1938984bace9d30ff0"
+                      },
+                      {
+                          "path":  "special_tokens_map.json",
+                          "byte_len":  112,
+                          "sha256":  "303df45a03609e4ead04bc3dc1536d0ab19b5358db685b6f3da123d05ec200e3",
+                          "source_url":  "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/special_tokens_map.json?download=true",
+                          "git_blob_sha1":  "e7b0375001f109a6b8873d756ad4f7bbb15fbaa5"
+                      },
+                      {
+                          "path":  "vocab.txt",
+                          "byte_len":  231508,
+                          "sha256":  "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3",
+                          "source_url":  "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/vocab.txt?download=true",
+                          "git_blob_sha1":  "fb140275c155a9c7c5a3b3e0e77a9e839594a938"
+                      },
+                      {
+                          "path":  "config.json",
+                          "byte_len":  612,
+                          "sha256":  "953f9c0d463486b10a6871cc2fd59f223b2c70184f49815e7efbcab5d8908b41",
+                          "source_url":  "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/config.json?download=true",
+                          "git_blob_sha1":  "72b987fd805cfa2b58c4c8c952b274a11bfd5a00"
+                      },
+                      {
+                          "path":  "modules.json",
+                          "byte_len":  349,
+                          "sha256":  "84e40c8e006c9b1d6c122e02cba9b02458120b5fb0c87b746c41e0207cf642cf",
+                          "source_url":  "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/modules.json?download=true",
+                          "git_blob_sha1":  "952a9b81c0bfd99800fabf352f69c7ccd46c5e43"
+                      },
+                      {
+                          "path":  "1_Pooling/config.json",
+                          "byte_len":  190,
+                          "sha256":  "4be450dde3b0273bb9787637cfbd28fe04a7ba6ab9d36ac48e92b11e350ffc23",
+                          "source_url":  "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/1_Pooling/config.json?download=true",
+                          "git_blob_sha1":  "d1514c3162bbe87b343f565fadc62e6c06f04f03"
+                      },
+                      {
+                          "path":  "README.md",
+                          "byte_len":  10502,
+                          "sha256":  "dcd602d2fd35c203a247304a06fec6654a12f7941b739f9221a064fe8dc3b7f0",
+                          "source_url":  "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/README.md?download=true",
+                          "git_blob_sha1":  "44af2e3b0fa3a0b6239e48422972bf755f28fde0"
+                      },
+                      {
+                          "path":  "legal/Apache-2.0.txt",
+                          "byte_len":  10280,
+                          "sha256":  "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+                          "source_url":  "https://raw.githubusercontent.com/spdx/license-list-data/8a04f0303d95c4f932210b118588c662665bd383/text/Apache-2.0.txt",
+                          "git_blob_sha1":  "137069b823873b8bcf42979bcf8e9371052d26a2"
+                      }
+                  ]
+}
