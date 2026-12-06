@@ -64,6 +64,17 @@ allows only `onnxruntime.dll` at version 1.31.0 and a bounded digest/size.
 These policies are contracts; no filesystem source, model loader, DLL loader,
 UI command, or worker integration has been added.
 
+M6.B.2.B.1 adds an inference-only protocol module with protocol version 1,
+bounded 40 KiB payload framing, typed synthetic requests/responses, one pending
+request guard, deadline and model identity checks, and parent-side vector
+validation against the requested batch count. Error codes are allowlisted and
+stopped/unsolicited responses fail closed. Tests cover framing corruption,
+oversize/truncation/version errors, forged IDs/model identities, invalid token
+IDs/batches, response count, cancellation, deadlines and lifecycle. This is a
+pure contract/test backend; it does not launch a process or change extraction
+IPC/worker behavior. As of this protocol acceptance run, all 14 inference
+tests pass with all features; strict Clippy, formatting and diff checks pass.
+
 For a future Windows package, provision the CPU DLL offline in app-owned
 storage, pin its exact SHA-256 and size in a trusted release manifest, and
 ship the matching [ONNX Runtime MIT license](https://github.com/microsoft/onnxruntime/blob/main/LICENSE)

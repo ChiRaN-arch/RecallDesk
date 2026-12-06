@@ -20,6 +20,7 @@ pub const MAX_TOKENS: usize = 256;
 pub const MAX_DIMENSIONS: usize = 1024;
 pub const MAX_ARTIFACTS: usize = 16;
 pub const MAX_ARTIFACT_BYTES: u64 = 160 * 1024 * 1024;
+pub mod protocol;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
