@@ -5,6 +5,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+pub mod minilm;
+mod onnx_protobuf;
 mod provisioning;
 pub mod synthetic_onnx;
 pub use provisioning::{
@@ -99,7 +101,7 @@ pub struct ModelIdentity {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Artifact {
-    /// A single relative filename. No paths, aliases, or executable formats.
+    /// A normalized relative artifact path. No traversal or executable formats.
     pub name: String,
     pub byte_len: u64,
     pub sha256: [u8; 32],
@@ -132,11 +134,18 @@ fn valid_label(s: &str) -> bool {
 }
 fn valid_filename(s: &str) -> bool {
     !s.is_empty()
-        && s.len() <= 128
-        && s != "."
-        && s != ".."
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        && s.len() <= 256
+        && !s.starts_with('/')
+        && !s.ends_with('/')
+        && !s.contains('\\')
+        && s.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
 }
 impl ModelManifest {
     pub fn validate(&self) -> Result<(), Error> {

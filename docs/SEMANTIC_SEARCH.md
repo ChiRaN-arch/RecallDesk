@@ -897,6 +897,48 @@ the application, redistribution approval, production authenticity and
 activation remain separate gates. E5, model execution, application downloads,
 personal indexing and production activation remain out of scope.
 
+### M6.B.3.C.1 pinned MiniLM provisioning and graph preflight
+
+`recalldesk_inference::minilm::prepare` accepts only the pinned manifest
+contract and an application-owned `OfflineArtifactSource`; it does not accept
+an arbitrary manifest, path or network source. It checks runtime AVX2 support
+before opening artifacts, verifies the checked-in manifest digest, then uses
+the existing exact-length/SHA-256 verifier for all ten assets. The shared
+resource ledger reserves the package under `ModelBytes` before artifact buffers
+are allocated. A failed verification or graph check drops the lease; a returned
+`VerifiedMiniLm` retains it while package bytes are held. No tokenizer is run
+and no ORT session or native runtime is created.
+
+The ONNX preflight reuses the same bounded protobuf wire reader as the
+synthetic ONNX gate, with checked lengths, varints,
+tensor ranks/elements, node and per-node I/O/attribute counts, and UTF-8 string
+limits. It requires IR 7, opset 14, the pinned 975-node graph, standard ONNX
+domain, three rank-2 INT64 inputs with symbolic `[batch_size, sequence_length]`
+and one rank-3 FLOAT output `[batch_size, sequence_length, 384]`. The symbol
+names bind to the existing batch cap of 8 and the pinned tokenizer's 128-token
+cap; the graph cannot silently substitute static or differently named
+dimensions. Its allowlist is restricted to the 25 operators observed in
+the pinned graph: `Add`, `Cast`, `Concat`, `Constant`, `ConstantOfShape`,
+`DequantizeLinear`, `Div`, `DynamicQuantizeLinear`, `Equal`, `Erf`, `Expand`,
+`Gather`, `MatMulInteger`, `Mul`, `Pow`, `ReduceMean`, `Reshape`, `Shape`,
+`Slice`, `Softmax`, `Sqrt`, `Sub`, `Transpose`, `Unsqueeze`, and `Where`. It
+parses embedded tensor attributes and tensor data contracts; external tensor
+data, sparse tensors, custom domains, nested graph attributes, unknown
+protobuf fields and unsupported operators fail closed. This preflight validates
+graph metadata and shape contracts only; ORT CPU Execution Provider
+compatibility and numerical behavior still require a later isolated test.
+
+Focused tests cover the pinned contract/hash, shared-ledger category and
+release, AVX2 denial before source access, model-byte admission denial,
+source failure release, valid synthetic contract graph, unsupported operator,
+wrong opset/shape/missing inputs, tensor attributes, external data, nested
+graphs, malformed lengths and oversized input. `scripts/acquire-minilm.ps1
+-VerifyOnly` passes against the developer-acquired ignored package. The
+explicitly invoked ignored package regression also verifies all ten artifact
+hashes, the real graph contract, the 23,766,939-byte package reservation and
+release without creating a session. No inference activation is authorized by
+this preflight.
+
 ### Reproducible synthetic retrieval benchmark
 
 Use a checked-in generator specification (not generated model files), fixed

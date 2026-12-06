@@ -1,4 +1,5 @@
 //! Pinned, embedded ONNX graph gate. Model preflight creates no session or runtime load.
+use crate::onnx_protobuf::{Proto, Value};
 use crate::{
     Artifact, ArtifactStream, Cancellation, Error, ModelIdentity, ModelManifest,
     OfflineArtifactSource, PackagePolicy, ResourceAdmission, ResourceLease, TokenizerContract,
@@ -136,48 +137,37 @@ fn rejected() -> Error {
 /// A closed, allocation-free decoder for this one approved ONNX protobuf shape.
 /// Each nested message consumes exactly the expected fields in canonical order.
 struct Fields<'a> {
-    bytes: &'a [u8],
-    offset: usize,
+    reader: Proto<'a>,
 }
 impl<'a> Fields<'a> {
     fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, offset: 0 }
-    }
-    fn varint(&mut self) -> Result<u64, Error> {
-        let mut result = 0u64;
-        for shift in (0..=63).step_by(7) {
-            let byte = *self.bytes.get(self.offset).ok_or_else(rejected)?;
-            self.offset = self.offset.checked_add(1).ok_or_else(rejected)?;
-            if shift == 63 && byte > 1 {
-                return Err(rejected());
-            }
-            result |= u64::from(byte & 0x7f) << shift;
-            if byte & 0x80 == 0 {
-                return Ok(result);
-            }
+        Self {
+            reader: Proto::new(bytes),
         }
-        Err(rejected())
     }
-    fn key(&mut self, number: u64, wire: u64) -> Result<(), Error> {
-        if self.varint()? != ((number << 3) | wire) {
+    fn field(&mut self, number: u32, wire: u8) -> Result<Value<'a>, Error> {
+        let field = self.reader.next()?.ok_or_else(rejected)?;
+        if field.number != number {
             return Err(rejected());
         }
-        Ok(())
+        match (wire, field.value) {
+            (0, Value::Varint(value)) => Ok(Value::Varint(value)),
+            (2, Value::Bytes(value)) => Ok(Value::Bytes(value)),
+            _ => Err(rejected()),
+        }
     }
     fn number(&mut self, field: u64, expected: u64) -> Result<(), Error> {
-        self.key(field, 0)?;
-        if self.varint()? != expected {
+        if !matches!(self.field(field as u32, 0)?, Value::Varint(value) if value == expected) {
             return Err(rejected());
         }
         Ok(())
     }
     fn data(&mut self, field: u64) -> Result<&'a [u8], Error> {
-        self.key(field, 2)?;
-        let len = usize::try_from(self.varint()?).map_err(|_| rejected())?;
-        let end = self.offset.checked_add(len).ok_or_else(rejected)?;
-        let bytes = self.bytes.get(self.offset..end).ok_or_else(rejected)?;
-        self.offset = end;
-        Ok(bytes)
+        if let Value::Bytes(data) = self.field(field as u32, 2)? {
+            Ok(data)
+        } else {
+            Err(rejected())
+        }
     }
     fn text(&mut self, field: u64, expected: &[u8]) -> Result<(), Error> {
         if self.data(field)? != expected {
@@ -185,8 +175,8 @@ impl<'a> Fields<'a> {
         }
         Ok(())
     }
-    fn finish(&self) -> Result<(), Error> {
-        if self.offset != self.bytes.len() {
+    fn finish(&mut self) -> Result<(), Error> {
+        if self.reader.next()?.is_some() {
             return Err(rejected());
         }
         Ok(())

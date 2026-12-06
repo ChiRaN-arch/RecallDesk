@@ -347,18 +347,30 @@ mod tests {
             ),
             Err(Error::ArtifactRejected)
         ));
-        let mut malformed = manifest();
-        malformed.artifacts[0].name = "../tokens.json".into();
-        assert!(matches!(
-            verify_package(
-                malformed,
-                &ModelAllow(manifest()),
-                &source,
-                &admission(4),
-                &Cancellation::default()
-            ),
-            Err(Error::InvalidManifest(_))
-        ));
+        let mut nested = manifest();
+        nested.artifacts[0].name = "safe/path/tokens.json".into();
+        nested.tokenizer.vocabulary_artifact = "safe/path/tokens.json".into();
+        assert!(nested.validate().is_ok());
+        for name in [
+            "../tokens.json",
+            "nested/../tokens.json",
+            "nested//tokens.json",
+            "/tokens.json",
+            "nested\\tokens.json",
+        ] {
+            let mut malformed = manifest();
+            malformed.artifacts[0].name = name.into();
+            assert!(matches!(
+                verify_package(
+                    malformed,
+                    &ModelAllow(manifest()),
+                    &source,
+                    &admission(4),
+                    &Cancellation::default()
+                ),
+                Err(Error::InvalidManifest(_))
+            ));
+        }
         assert!(matches!(
             verify_package(
                 manifest(),
