@@ -1772,7 +1772,75 @@ queue delay; parent pipe reads were about 451, 427 and 423 ms. Worker audit
 claimed about 409, 366 and 380 ms, including about 366, 329 and 343 ms of DLL
 hashing. These are one-run diagnostics, not benchmark results. The test also
 confirmed worker exit, successful cleanup including ACL revocation, stage
-removal and zero final ledger. Full profiling remains for C.1.B.
+removal and zero final ledger.
+
+### M6.B.3.D.4.B.2.C.1.B reusable-session profiling benchmark
+
+The benchmark runner is
+[`minilm_reuse_profile_d4b2c1b.py`](../benchmarks/semantic/minilm_reuse_profile_d4b2c1b.py);
+focused regression tests are
+[`test_minilm_reuse_profile_d4b2c1b.py`](../benchmarks/semantic/test_minilm_reuse_profile_d4b2c1b.py).
+The ignored Windows integration workload
+[`acquired_minilm_reusable_session_profile_benchmark`](../crates/recalldesk-inference/tests/worker.rs)
+uses the ordinary `ReusableMiniLmWorker::launch` path for the matched baseline
+and `launch_profiled` for diagnostics, with the same test-hook executable,
+verified package and ordered synthetic inputs. Each session has three warmups
+and fifteen measured serial requests (five each at 8, 64 and 128 active
+tokens). This is 30 measured requests across both matched sessions. The runner
+builds the worker and test target with `--locked`, verifies the pinned model
+and ORT artifact hashes, runs fresh-worker parity controls, and refuses an
+existing output directory or pre-existing owned staging directory.
+
+Run the focused checks and benchmark on the prepared Windows development host:
+
+```powershell
+python -B -m unittest discover -s benchmarks/semantic -p test_minilm_reuse_profile_d4b2c1b.py -v
+python -B benchmarks/semantic/minilm_reuse_profile_d4b2c1b.py
+```
+
+The [fingerprinted result bundle](../benchmarks/semantic/results/minilm-reuse-profile-m6b3d4b2c1b/)
+contains [raw measurements](../benchmarks/semantic/results/minilm-reuse-profile-m6b3d4b2c1b/raw_measurements.jsonl),
+[summary](../benchmarks/semantic/results/minilm-reuse-profile-m6b3d4b2c1b/summary.json),
+[fingerprint](../benchmarks/semantic/results/minilm-reuse-profile-m6b3d4b2c1b/fingerprint.json),
+and [checksums](../benchmarks/semantic/results/minilm-reuse-profile-m6b3d4b2c1b/checksums.json).
+The fingerprint SHA-256 is
+`adbac902ad10e4e75d5e1565d0c039526e1f83a7a2f198e6fe4be40b5e955619`;
+the summary SHA-256 is
+`de10cfabb848da58a3289ac3c0550ef5b7521de30464df0b25ac4c24a674928a`.
+
+The measured launch-to-ready cold starts were **2,797.860 ms** uninstrumented
+and **1,980.750 ms** instrumented (one observation each; not percentile
+estimates). Warm latency medians / nearest-rank p95s, in milliseconds, were:
+
+| Active tokens | Uninstrumented p50 / p95 | Instrumented p50 / p95 |
+| --- | ---: | ---: |
+| 8 | 439.043 / 632.604 | 369.342 / 415.375 |
+| 64 | 465.123 / 738.057 | 390.064 / 451.205 |
+| 128 | 403.302 / 586.706 | 398.044 / 418.771 |
+
+Measured instrumented throughput was **2.643**, **2.543**, and **2.541 requests/s**
+for 8, 64, and 128 tokens, respectively. The instrumented module-audit span
+averaged **342.412 ms** (median **335.536 ms**, p95 **412.634 ms**); its
+subphase means were **305.177 ms** hashing, **35.719 ms** Authenticode,
+**0.700 ms** identity checks, and **0.133 ms** enumeration. The audit span
+contains those subphases. Parent IPC-read averaged **385.954 ms**, enclosing
+the worker execution. The end-to-end attribution adds the four non-overlapping
+parent spans once; worker timings and audit subphases are decompositions inside
+IPC read, not additional latency.
+
+The matched sessions produced identical embedding digests across all requests.
+Fresh-worker checks for 8, 64, and 128 tokens each had maximum absolute
+difference **0.00000000** (tolerance `1e-5`). Both sessions kept one worker PID
+and session marker through their requests, then confirmed process exit, ACL /
+owned staging cleanup, restoration of the ledger to its pre-session baseline,
+and zero ledger after package release. No trust checks or lifecycle limits
+were bypassed.
+
+Each per-profile p95 is based on five samples and equals its observed maximum;
+tail estimates are highly uncertain. Cold startup has one sample per mode.
+The instrumented/uninstrumented deltas are descriptive, not a causal
+instrumentation-overhead estimate. Synthetic token IDs and fixed 128-position
+padding are not retrieval or personal-document evidence.
 
 ### Reproducible synthetic retrieval benchmark
 

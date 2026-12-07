@@ -294,3 +294,30 @@ and [checksums](results/minilm-phase-profile-m6b3d4a2/checksums.json). The
 analysis proposes a bounded, serial, test-only contained-worker lifecycle and
 explicit D.4.B.2 gates. It does not implement persistent workers, bypass
 verification, change production behavior, or rerun retrieval benchmarks.
+
+### Reusable-session profiling benchmark (M6.B.3.D.4.B.2.C.1.B)
+
+[`minilm_reuse_profile_d4b2c1b.py`](minilm_reuse_profile_d4b2c1b.py) builds
+the debug/test-hook worker and ignored integration test with Cargo `--locked`,
+then compares matched ordinary and profiled reusable sessions using identical
+synthetic 8/64/128-token inputs. Each session runs three warmups and fifteen
+measured requests (five per profile). It reports launch-to-ready cold time,
+warm latency/throughput, nested module-audit phase statistics, non-overlapping
+parent-span attribution, matched embedding digests and fresh-worker parity.
+The existing AppContainer, Job Object, exact-file ACL and supervised cleanup
+path remains in use; the runner verifies that staging and ledger state are
+restored. No retrieval or user data is involved.
+
+```powershell
+python -B -m unittest discover -s benchmarks/semantic -p test_minilm_reuse_profile_d4b2c1b.py -v
+python -B benchmarks/semantic/minilm_reuse_profile_d4b2c1b.py
+```
+
+The [captured summary](results/minilm-reuse-profile-m6b3d4b2c1b/summary.json),
+[raw rows](results/minilm-reuse-profile-m6b3d4b2c1b/raw_measurements.jsonl),
+[fingerprint](results/minilm-reuse-profile-m6b3d4b2c1b/fingerprint.json) and
+[checksums](results/minilm-reuse-profile-m6b3d4b2c1b/checksums.json) are
+descriptive local measurements, not production activation or a retrieval
+benchmark. Five samples per profile make the reported p95 highly uncertain;
+see the
+[analysis and measured results](../../docs/SEMANTIC_SEARCH.md#m6b3d4b2c1b-reusable-session-profiling-benchmark).
