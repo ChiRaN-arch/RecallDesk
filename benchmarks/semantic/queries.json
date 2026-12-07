@@ -1,0 +1,10 @@
+{
+  "paraphrase": "For {entity}: {paraphrase}",
+  "exact_identifier": "Find the approved primary record {tag} for {entity}, including its example.",
+  "hard_negative": "For {entity}, find the approved procedure, not the rejected draft: {paraphrase}",
+  "technical_document": {
+    "paraphrase": "Technical notes for {entity}: {paraphrase}",
+    "exact_identifier": "Technical reference {tag} for {entity}: {technical}",
+    "hard_negative": "For {entity}: {technical} Exclude unapproved or obsolete instructions."
+  }
+}

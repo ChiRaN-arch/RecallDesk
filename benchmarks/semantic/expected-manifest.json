@@ -1,0 +1,20 @@
+{
+  "dataset_sha256": "89dbc39e305c06310777939113cc89f0702fdc211031721060833712069eaf6f",
+  "document_count": 600,
+  "files_sha256": {
+    "corpus.jsonl": "e76ccb2474a6bb8cbe3ff76fb8c7e4fa020d4e831efd44f998f549e748688a2a",
+    "qrels.jsonl": "2499af28b5c4a017f01e16abc15a5021a13650506aa473e6c995ebb7f2cf97d5",
+    "queries.jsonl": "d8613ba582f4db9b5736cb2f5cbade6a9bddda784ee5085d9ae25d4289595870"
+  },
+  "generator_version": "rd-semantic-english-v1",
+  "normalization": "Unicode NFC; LF line endings; UTF-8 canonical sorted-key JSONL with final LF",
+  "qrel_count": 520,
+  "query_count": 240,
+  "schema_version": "rd-semantic-dataset-v1",
+  "seed": "0x5244434D36334233",
+  "spec_sha256": {
+    "judgments.json": "bc8e94c722fea12c8fe93c4a86770355f0628d2734ae37df16c28939def7e65c",
+    "queries.json": "56956c8de6cd0fa0924c8c08b6259c3ba8c6042387e0611a36f75ba2c09003b9",
+    "spec.json": "fa7124fa98aee4dc1a5316007a1c700aa1a2b913b7ac716da74baed5cde1be5a"
+  }
+}

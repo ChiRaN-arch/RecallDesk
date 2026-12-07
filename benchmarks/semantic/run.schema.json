@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RecallDesk synthetic semantic retrieval run v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "dataset_sha256", "system", "rankings"],
+  "properties": {
+    "schema_version": { "const": "rd-semantic-run-v1" },
+    "dataset_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "system": { "type": "string", "minLength": 1 },
+    "rankings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query_id", "results"],
+        "properties": {
+          "query_id": { "type": "string" },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["document_id", "score"],
+              "properties": {
+                "document_id": { "type": "string" },
+                "score": { "type": "number" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

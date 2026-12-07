@@ -1162,6 +1162,38 @@ production activation or larger resource limits are enabled. The broad
 `ALL APPLICATION PACKAGES` ORT DLL ACL remains an explicit production blocker
 owned by M12 protected installation.
 
+### M6.B.3.D.1 deterministic dataset and evaluation harness
+
+The model-independent English fixture generator and scored-ranking evaluator
+are in [`benchmarks/semantic`](../benchmarks/semantic/README.md). They use only
+the Python standard library. Checked-in corpus/query templates and separately
+assigned graded judgments expand to **600 passages, 240 queries and 520 positive
+qrels**. Six domains cover office, university/science, OS documentation, source
+code, archives and everyday material. There are 60 queries of each type
+(paraphrase, exact identifier, hard negative and technical document); technical
+queries rotate across the acceptance groups to retain 80 queries per group.
+Each query has two or three relevant passages, with lexical-overlap, rejected,
+obsolete, unanswered and wrong-scope distractors.
+
+Version `rd-semantic-english-v1` uses seed `0x5244434D36334233`, NFC/LF text
+and canonical UTF-8 JSONL. The checked-in expected manifest pins corpus, query,
+qrel and specification fingerprints. Its dataset SHA-256 is
+`89dbc39e305c06310777939113cc89f0702fdc211031721060833712069eaf6f`.
+The evaluator accepts the scored JSON format in `run.schema.json` and produces
+`report.schema.json`: Recall@1/5/10, MRR@10 and graded nDCG@10, macro-averaged
+over every query, with per-query and per-domain/category/type/group/language
+reporting. Missing query rankings score zero. Duplicate documents keep their
+best score before ranking; equal scores sort by document ID. Malformed IDs,
+judgments, scores, duplicate query entries and mismatched fingerprints fail.
+
+Twelve targeted tests passed, covering known rankings, cutoff boundaries,
+missing results, duplicates, ties, grouping, invalid inputs, reproducible
+checksums, CLI export/evaluation and a judgment-oracle control. This milestone
+does not run a retriever or model and establishes no relevance or performance
+gate. Multilingual fixtures, candidate comparisons and measured latency,
+memory and scale/authorization evidence remain later work. The template
+judgments are not independent human assessments of real-document relevance.
+
 ### Reproducible synthetic retrieval benchmark
 
 Use a checked-in generator specification (not generated model files), fixed

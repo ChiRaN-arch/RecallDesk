@@ -1,0 +1,13 @@
+{
+  "rubric": "Manually assigned template-level judgments, frozen before any retrieval run. Grade 3 directly answers the scoped intent; grade 2 explains the rule; grade 1 gives a useful example. Unlisted roles are nonrelevant. Rejected/obsolete/unanswered/other-scope passages are never answers even when they repeat the query. Exact identifier requests require the current tag, so the explanation without the tag is excluded. These synthetic judgments are not independent human assessments of real document quality.",
+  "relevance": {
+    "paraphrase": { "primary": 3, "explanation": 2 },
+    "exact_identifier": { "primary": 3, "example": 1 },
+    "hard_negative": { "primary": 3, "explanation": 2 },
+    "technical_document": {
+      "paraphrase": { "primary": 3, "explanation": 2, "example": 1 },
+      "exact_identifier": { "primary": 3, "example": 1 },
+      "hard_negative": { "primary": 3, "explanation": 2, "example": 1 }
+    }
+  }
+}

@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RecallDesk synthetic semantic evaluation v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "dataset",
+    "system",
+    "score_order",
+    "averaging",
+    "overall",
+    "by",
+    "per_query",
+    "duplicates_removed",
+    "missing_queries"
+  ],
+  "properties": {
+    "schema_version": { "const": "rd-semantic-evaluation-v1" },
+    "dataset": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "generator_version",
+        "seed",
+        "normalization",
+        "document_count",
+        "query_count",
+        "qrel_count",
+        "files_sha256",
+        "dataset_sha256",
+        "spec_sha256"
+      ],
+      "properties": {
+        "schema_version": { "const": "rd-semantic-dataset-v1" },
+        "dataset_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "document_count": { "type": "integer", "minimum": 1 },
+        "query_count": { "type": "integer", "minimum": 1 },
+        "qrel_count": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "system": { "type": "string", "minLength": 1 },
+    "score_order": { "type": "string" },
+    "averaging": { "type": "string" },
+    "overall": { "$ref": "#/$defs/aggregate" },
+    "by": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "domain",
+        "category",
+        "query_type",
+        "acceptance_group",
+        "language"
+      ],
+      "properties": {
+        "domain": { "$ref": "#/$defs/groups" },
+        "category": { "$ref": "#/$defs/groups" },
+        "query_type": { "$ref": "#/$defs/groups" },
+        "acceptance_group": { "$ref": "#/$defs/groups" },
+        "language": { "$ref": "#/$defs/groups" }
+      }
+    },
+    "per_query": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "query_id",
+          "metrics",
+          "unique_results",
+          "relevant_documents",
+          "duplicates_removed",
+          "missing_query",
+          "domain",
+          "category",
+          "query_type",
+          "acceptance_group",
+          "language"
+        ],
+        "properties": {
+          "query_id": { "type": "string" },
+          "metrics": { "$ref": "#/$defs/metrics" },
+          "unique_results": { "type": "integer", "minimum": 0 },
+          "relevant_documents": { "type": "integer", "minimum": 1 },
+          "duplicates_removed": { "type": "integer", "minimum": 0 },
+          "missing_query": { "type": "boolean" },
+          "domain": { "type": "string" },
+          "category": { "type": "string" },
+          "query_type": { "type": "string" },
+          "acceptance_group": { "type": "string" },
+          "language": { "type": "string" }
+        }
+      }
+    },
+    "duplicates_removed": { "type": "integer", "minimum": 0 },
+    "missing_queries": { "type": "integer", "minimum": 0 }
+  },
+  "$defs": {
+    "metric": { "type": "number", "minimum": 0, "maximum": 1 },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "recall_at_1",
+        "recall_at_5",
+        "recall_at_10",
+        "mrr_at_10",
+        "ndcg_at_10"
+      ],
+      "properties": {
+        "recall_at_1": { "$ref": "#/$defs/metric" },
+        "recall_at_5": { "$ref": "#/$defs/metric" },
+        "recall_at_10": { "$ref": "#/$defs/metric" },
+        "mrr_at_10": { "$ref": "#/$defs/metric" },
+        "ndcg_at_10": { "$ref": "#/$defs/metric" }
+      }
+    },
+    "aggregate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["query_count", "metrics"],
+      "properties": {
+        "query_count": { "type": "integer", "minimum": 1 },
+        "metrics": { "$ref": "#/$defs/metrics" }
+      }
+    },
+    "groups": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/aggregate" }
+    }
+  }
+}
