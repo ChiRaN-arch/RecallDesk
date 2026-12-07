@@ -54,6 +54,10 @@ Use the four existing English thresholds on the held-out acceptance groups. Para
 
 Run from the repository root with the Python standard library.
 
+The adjudicated label revision is frozen separately as
+[`rd-english-retrieval-v2.1.0`](../v2.1/README.md). This V2.0 fixture and its
+historical results remain unchanged.
+
 ```powershell
 python -B benchmarks/semantic/fixture_v2.py audit
 python -B -m unittest discover -s benchmarks/semantic -p test_fixture_v2.py -v
