@@ -15,9 +15,9 @@ use recalldesk_worker::{
 use std::{
     collections::HashSet,
     ffi::OsString,
-    fs::File,
+    fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -51,8 +51,302 @@ type Standing = (
     ResourceReservation,
     native_loader::PreparedRuntime,
     WorkerSlot,
+    File,
 );
 type Authorization = (PathBuf, String);
+
+const AUTHORIZATION_STATE: &str = ".recalldesk-authorization";
+const STAGE_PREFIX: &str = "recalldesk-minilm-package-";
+
+fn reusable_debug_root() -> Result<PathBuf, Error> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/debug")
+        .canonicalize()
+        .map_err(|_| Error::WorkerTrustRejected)?;
+    native_loader::reparse_free(&root)?;
+    Ok(root)
+}
+
+fn process_creation_time(process_id: u32) -> Result<u64, Error> {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
+    if process.is_null() {
+        return Err(Error::WorkerTrustRejected);
+    }
+    let mut created = windows_sys::Win32::Foundation::FILETIME::default();
+    let mut exited = windows_sys::Win32::Foundation::FILETIME::default();
+    let mut kernel = windows_sys::Win32::Foundation::FILETIME::default();
+    let mut user = windows_sys::Win32::Foundation::FILETIME::default();
+    let result = unsafe {
+        let success =
+            GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) != 0;
+        if success {
+            Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+        } else {
+            Err(Error::WorkerTrustRejected)
+        }
+    };
+    unsafe {
+        CloseHandle(process);
+    }
+    result
+}
+
+fn prior_worker_exited(process_id: u32, creation_time: u64) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, WAIT_OBJECT_0},
+        System::Threading::{
+            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
+        },
+    };
+    let process = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | 0x0010_0000,
+            0,
+            process_id,
+        )
+    };
+    if process.is_null() {
+        return unsafe { GetLastError() == ERROR_INVALID_PARAMETER };
+    }
+    let mut created = windows_sys::Win32::Foundation::FILETIME::default();
+    let mut exited_at = windows_sys::Win32::Foundation::FILETIME::default();
+    let mut kernel = windows_sys::Win32::Foundation::FILETIME::default();
+    let mut user = windows_sys::Win32::Foundation::FILETIME::default();
+    let process_identity = unsafe {
+        GetProcessTimes(
+            process,
+            &mut created,
+            &mut exited_at,
+            &mut kernel,
+            &mut user,
+        ) != 0
+    };
+    let current_creation_time =
+        (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+    let exited = process_identity
+        && (current_creation_time != creation_time
+            || unsafe { WaitForSingleObject(process, 0) } == WAIT_OBJECT_0);
+    unsafe {
+        CloseHandle(process);
+    }
+    exited
+}
+
+fn valid_appcontainer_sid(sid: &str) -> bool {
+    sid.len() <= 128
+        && sid.strip_prefix("S-1-15-2-").is_some_and(|suffix| {
+            !suffix.is_empty()
+                && suffix
+                    .split('-')
+                    .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        })
+}
+
+fn valid_appcontainer_profile(profile: &str) -> bool {
+    let Some(suffix) = profile.strip_prefix("RecallDesk.Synthetic.Native.") else {
+        return false;
+    };
+    let mut components = suffix.split('.');
+    components
+        .next()
+        .is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        && components
+            .next()
+            .is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        && components.next().is_none()
+}
+
+fn write_authorization_state(
+    stage: &Path,
+    sid: &str,
+    profile: &str,
+    process_id: u32,
+) -> Result<(), Error> {
+    if !valid_appcontainer_sid(sid) || !valid_appcontainer_profile(profile) {
+        return Err(Error::WorkerTrustRejected);
+    }
+    let stage_name = stage
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| is_owned_stage_name(name))
+        .ok_or(Error::ArtifactRejected)?;
+    let creation_time = process_creation_time(process_id)?;
+    let bytes = format!("RDA1\n{stage_name}\n{profile}\n{sid}\n{process_id}\n{creation_time}\n");
+    let mut state = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(stage.join(AUTHORIZATION_STATE))
+        .map_err(|_| Error::ArtifactRejected)?;
+    state
+        .write_all(bytes.as_bytes())
+        .and_then(|_| state.sync_all())
+        .map_err(|_| Error::ArtifactRejected)
+}
+
+fn read_authorization_state(stage: &Path) -> Result<(String, String, u32, u64), Error> {
+    let file = native_loader::open_locked(&stage.join(AUTHORIZATION_STATE))
+        .map_err(|_| Error::CleanupUnconfirmed)?;
+    let mut bounded = file.take(512);
+    let mut bytes = Vec::new();
+    bounded
+        .read_to_end(&mut bytes)
+        .map_err(|_| Error::CleanupUnconfirmed)?;
+    if bytes.len() == 512 {
+        return Err(Error::CleanupUnconfirmed);
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|_| Error::CleanupUnconfirmed)?;
+    let mut lines = text.lines();
+    let (
+        Some("RDA1"),
+        Some(stage_name),
+        Some(profile),
+        Some(sid),
+        Some(process_id),
+        Some(creation_time),
+        None,
+    ) = (
+        lines.next(),
+        lines.next(),
+        lines.next(),
+        lines.next(),
+        lines.next(),
+        lines.next(),
+        lines.next(),
+    )
+    else {
+        return Err(Error::CleanupUnconfirmed);
+    };
+    let process_id = process_id
+        .parse::<u32>()
+        .map_err(|_| Error::CleanupUnconfirmed)?;
+    let creation_time = creation_time
+        .parse::<u64>()
+        .map_err(|_| Error::CleanupUnconfirmed)?;
+    let expected_stage_name = stage.file_name().and_then(|name| name.to_str());
+    if !is_owned_stage_name(stage_name)
+        || Some(stage_name) != expected_stage_name
+        || !valid_appcontainer_profile(profile)
+        || !valid_appcontainer_sid(sid)
+        || process_id == 0
+        || creation_time == 0
+    {
+        return Err(Error::CleanupUnconfirmed);
+    }
+    Ok((
+        profile.to_owned(),
+        sid.to_owned(),
+        process_id,
+        creation_time,
+    ))
+}
+
+fn is_owned_stage_name(name: &str) -> bool {
+    name.strip_prefix(STAGE_PREFIX).is_some_and(|suffix| {
+        !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
+fn validate_stage_tree(path: &Path) -> Result<(), Error> {
+    native_loader::reparse_free(path)?;
+    for entry in fs::read_dir(path).map_err(|_| Error::CleanupUnconfirmed)? {
+        let entry = entry.map_err(|_| Error::CleanupUnconfirmed)?;
+        let child = entry.path();
+        let metadata = fs::symlink_metadata(&child).map_err(|_| Error::CleanupUnconfirmed)?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if metadata.file_attributes() & 0x400 != 0 {
+                return Err(Error::CleanupUnconfirmed);
+            }
+        }
+        if metadata.file_type().is_symlink() {
+            return Err(Error::CleanupUnconfirmed);
+        }
+        if metadata.is_dir() {
+            validate_stage_tree(&child)?;
+        } else if !metadata.is_file() {
+            return Err(Error::CleanupUnconfirmed);
+        }
+    }
+    Ok(())
+}
+
+fn cleanup_reusable_stage(stage: &Path, root: &Path) -> Result<(), Error> {
+    if !is_owned_stage_name(
+        stage
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(Error::CleanupUnconfirmed)?,
+    ) || stage
+        .parent()
+        .and_then(|parent| fs::canonicalize(parent).ok())
+        .as_deref()
+        != Some(root)
+    {
+        return Err(Error::CleanupUnconfirmed);
+    }
+    validate_stage_tree(stage)?;
+    fs::remove_dir_all(stage).map_err(|_| Error::CleanupUnconfirmed)?;
+    if stage.exists() {
+        return Err(Error::CleanupUnconfirmed);
+    }
+    Ok(())
+}
+
+fn recover_abandoned_stages(root: &Path) -> Result<(), Error> {
+    for entry in fs::read_dir(root).map_err(|_| Error::CleanupUnconfirmed)? {
+        let entry = entry.map_err(|_| Error::CleanupUnconfirmed)?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with(STAGE_PREFIX) {
+            continue;
+        }
+        if !is_owned_stage_name(name) {
+            return Err(Error::CleanupUnconfirmed);
+        }
+        let stage = entry.path();
+        let metadata = fs::symlink_metadata(&stage).map_err(|_| Error::CleanupUnconfirmed)?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err(Error::CleanupUnconfirmed);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if metadata.file_attributes() & 0x400 != 0 {
+                return Err(Error::CleanupUnconfirmed);
+            }
+        }
+        native_loader::reparse_free(&stage).map_err(|_| Error::CleanupUnconfirmed)?;
+        let mut locks =
+            native_loader::lock_reusable_stage(&stage).map_err(|_| Error::CleanupUnconfirmed)?;
+        locks
+            .bind_authorization_state()
+            .map_err(|_| Error::CleanupUnconfirmed)?;
+        let (profile, sid, process_id, creation_time) = read_authorization_state(&stage)?;
+        if !prior_worker_exited(process_id, creation_time) {
+            return Err(Error::CleanupUnconfirmed);
+        }
+        locks
+            .verify_authorized()
+            .map_err(|_| Error::CleanupUnconfirmed)?;
+        minilm::VerifiedMiniLm::revoke_debug_model_read(&stage, &sid)?;
+        if crate::worker::minilm_sync_probe::has_appcontainer_allow_ace(&stage.join("model.onnx"))?
+        {
+            return Err(Error::CleanupUnconfirmed);
+        }
+        recalldesk_worker::windows::appcontainer::remove_orphaned_profile(&profile)
+            .map_err(|_| Error::CleanupUnconfirmed)?;
+        drop(locks);
+        cleanup_reusable_stage(&stage, root)?;
+    }
+    Ok(())
+}
 
 #[derive(Default)]
 struct TransportTimings {
@@ -290,8 +584,9 @@ pub struct ReusableMiniLmWorker<'a> {
     process: OwnedWorker,
     session: ReusableSession<Standing, Authorization>,
     stage: PathBuf,
-    stage_locks: Option<(File, File)>,
+    stage_locks: Option<native_loader::ReusableStageLocks>,
     sid: String,
+    scope_process_id: u32,
     started: Instant,
     session_marker: u64,
     simulate_delete_failure_once: bool,
@@ -347,6 +642,8 @@ impl<'a> ReusableMiniLmWorker<'a> {
         }
         cancellation.check()?;
         let slot = WorkerSlot::acquire()?;
+        let debug_root = reusable_debug_root()?;
+        let root_lease = native_loader::lock_reusable_root(&debug_root)?;
         let verified = VerifiedWorker::inference_debug().map_err(map_worker_error)?;
         let lease = ledger
             .reserve(
@@ -360,6 +657,10 @@ impl<'a> ReusableMiniLmWorker<'a> {
             )
             .map_err(|_| Error::ResourceExhausted)?;
         let runtime = native_loader::prepare_parent(cancellation)?;
+        if recover_abandoned_stages(&debug_root).is_err() {
+            std::mem::forget((lease, runtime, slot, root_lease));
+            return Err(Error::CleanupUnconfirmed);
+        }
         let stage_id = u64::try_from(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -371,22 +672,17 @@ impl<'a> ReusableMiniLmWorker<'a> {
         let stage = match package.stage_debug_package_reusable(stage_id) {
             Ok(stage) => stage,
             Err(Error::CleanupUnconfirmed) => {
-                std::mem::forget((lease, runtime, slot));
+                std::mem::forget((lease, runtime, slot, root_lease));
                 return Err(Error::CleanupUnconfirmed);
             }
             Err(error) => return Err(error),
         };
-        let stage_locks = (|| {
-            native_loader::reparse_free(&stage)?;
-            let directory = native_loader::lock_directory(&stage)?;
-            let model = native_loader::open_locked(&stage.join("model.onnx"))?;
-            Ok::<_, Error>((directory, model))
-        })();
-        let stage_locks = match stage_locks {
+        let stage_locks = native_loader::lock_reusable_stage(&stage);
+        let mut stage_locks = match stage_locks {
             Ok(locks) => locks,
             Err(error) => {
-                if minilm::VerifiedMiniLm::cleanup_debug_package(&stage).is_err() {
-                    std::mem::forget((lease, runtime, slot));
+                if cleanup_reusable_stage(&stage, &debug_root).is_err() {
+                    std::mem::forget((lease, runtime, slot, root_lease));
                     return Err(Error::CleanupUnconfirmed);
                 }
                 return Err(error);
@@ -415,33 +711,59 @@ impl<'a> ReusableMiniLmWorker<'a> {
             Ok(process) => process,
             Err(error) => {
                 if error == WorkerError::CleanupUnconfirmed {
-                    std::mem::forget((lease, runtime, slot, stage_locks));
+                    std::mem::forget((lease, runtime, slot, root_lease, stage_locks));
                     return Err(Error::CleanupUnconfirmed);
                 }
                 drop(stage_locks);
-                if minilm::VerifiedMiniLm::cleanup_debug_package(&stage).is_err() {
-                    std::mem::forget((lease, runtime, slot));
+                if cleanup_reusable_stage(&stage, &debug_root).is_err() {
+                    std::mem::forget((lease, runtime, slot, root_lease));
                     return Err(Error::CleanupUnconfirmed);
                 }
                 return Err(map_worker_error(error));
             }
         };
         let sid = process.appcontainer_sid().to_owned();
-        if let Err(error) = minilm::VerifiedMiniLm::grant_debug_model_read(&stage, &sid) {
+        let profile_name = process.appcontainer_profile_name().to_owned();
+        let scope_process_id = process.process_id();
+        let authorization_state =
+            write_authorization_state(&stage, &sid, &profile_name, process.process_id()).and_then(
+                |()| {
+                    stage_locks
+                        .bind_authorization_state()
+                        .map_err(|_| Error::CleanupUnconfirmed)
+                },
+            );
+        if let Err(error) = authorization_state {
             let exited = process.shutdown().is_confirmed();
             if !exited {
-                std::mem::forget((lease, runtime, slot, stage_locks));
+                std::mem::forget((lease, runtime, slot, root_lease, stage_locks));
                 return Err(Error::CleanupUnconfirmed);
             }
             drop(stage_locks);
-            if minilm::VerifiedMiniLm::cleanup_debug_package_for_sid(&stage, &sid).is_err() {
-                std::mem::forget((lease, runtime, slot));
+            if cleanup_reusable_stage(&stage, &debug_root).is_err() {
+                std::mem::forget((lease, runtime, slot, root_lease));
                 return Err(Error::CleanupUnconfirmed);
             }
             return Err(error);
         }
-        let ownership =
-            RetainedOwnership::new((lease, runtime, slot), (stage.clone(), sid.clone()));
+        if let Err(error) = minilm::VerifiedMiniLm::grant_debug_model_read(&stage, &sid) {
+            let exited = process.shutdown().is_confirmed();
+            if !exited {
+                std::mem::forget((lease, runtime, slot, root_lease, stage_locks));
+                return Err(Error::CleanupUnconfirmed);
+            }
+            let revoked = minilm::VerifiedMiniLm::revoke_debug_model_read(&stage, &sid).is_ok();
+            drop(stage_locks);
+            if !revoked || cleanup_reusable_stage(&stage, &debug_root).is_err() {
+                std::mem::forget((lease, runtime, slot, root_lease));
+                return Err(Error::CleanupUnconfirmed);
+            }
+            return Err(error);
+        }
+        let ownership = RetainedOwnership::new(
+            (lease, runtime, slot, root_lease),
+            (stage.clone(), sid.clone()),
+        );
         let mut session = ReusableSession::new(minilm::pinned_manifest(), ownership)?;
         session.start(0)?;
         let started = Instant::now();
@@ -453,6 +775,7 @@ impl<'a> ReusableMiniLmWorker<'a> {
             stage,
             stage_locks: Some(stage_locks),
             sid,
+            scope_process_id,
             started,
             session_marker: 0,
             simulate_delete_failure_once: false,
@@ -564,6 +887,18 @@ impl<'a> ReusableMiniLmWorker<'a> {
     pub fn poll(&mut self) -> Result<(), Error> {
         if self.session.state() == State::Closed {
             return Ok(());
+        }
+        let scope_valid = self.process.process_id() == self.scope_process_id
+            && self.process.appcontainer_sid() == self.sid;
+        if !scope_valid
+            || self
+                .stage_locks
+                .as_ref()
+                .is_none_or(|locks| locks.verify_authorized().is_err())
+        {
+            self.session.health_failed();
+            let cleanup = self.close();
+            return Err(cleanup.err().unwrap_or(Error::ArtifactRejected));
         }
         if let Err(error) = self.session.tick(self.elapsed_ms()) {
             let cleanup = self.close();
@@ -927,20 +1262,32 @@ impl<'a> ReusableMiniLmWorker<'a> {
             self.session.health_failed();
         }
         let exited = self.process.shutdown().is_confirmed();
-        let revoked = exited
-            && minilm::VerifiedMiniLm::revoke_debug_model_read(&self.stage, &self.sid).is_ok();
-        if revoked {
+        let model_ace_revoked = exited
+            && minilm::VerifiedMiniLm::revoke_debug_model_read(&self.stage, &self.sid).is_ok()
+            && matches!(
+                crate::worker::minilm_sync_probe::has_appcontainer_allow_ace(
+                    &self.stage.join("model.onnx")
+                ),
+                Ok(false)
+            );
+        let appcontainer_profile_removed =
+            model_ace_revoked && self.process.remove_appcontainer_profile().is_ok();
+        if appcontainer_profile_removed {
             self.stage_locks.take();
         }
-        let removed = if revoked && self.simulate_delete_failure_once {
+        let removed = if appcontainer_profile_removed && self.simulate_delete_failure_once {
             self.simulate_delete_failure_once = false;
             false
         } else {
-            revoked && minilm::VerifiedMiniLm::cleanup_debug_package(&self.stage).is_ok()
+            appcontainer_profile_removed
+                && reusable_debug_root()
+                    .and_then(|root| cleanup_reusable_stage(&self.stage, &root))
+                    .is_ok()
         };
         self.session.confirm_cleanup(CleanupConfirmation {
             process_and_io_exited: exited,
-            model_ace_revoked: revoked,
+            model_ace_revoked,
+            appcontainer_profile_removed,
             owned_stage_removed: removed,
         })
     }
@@ -1189,6 +1536,24 @@ pub fn run_synthetic_fixture_worker() -> Result<(), Error> {
 mod tests {
     use super::*;
 
+    struct LocalPackageSource(PathBuf);
+    impl crate::OfflineArtifactSource for LocalPackageSource {
+        fn open(&self, artifact: &crate::Artifact) -> Result<crate::ArtifactStream, Error> {
+            Ok(crate::ArtifactStream {
+                name: artifact.name.clone(),
+                reader: Box::new(
+                    File::open(self.0.join(&artifact.name)).map_err(|_| Error::ArtifactRejected)?,
+                ),
+            })
+        }
+    }
+
+    fn acquired_package(ledger: &ResourceLedger) -> minilm::VerifiedMiniLm {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/model-acquisition/sentence-transformers--all-MiniLM-L6-v2");
+        minilm::prepare(&LocalPackageSource(root), ledger, &Cancellation::default()).unwrap()
+    }
+
     #[test]
     fn valid_reusable_diagnostics_remain_request_bound() {
         use crate::phase_timing::{Phase, Record, TimingRecordSet};
@@ -1337,6 +1702,7 @@ mod tests {
             .confirm_cleanup(CleanupConfirmation {
                 process_and_io_exited: true,
                 model_ace_revoked: true,
+                appcontainer_profile_removed: true,
                 owned_stage_removed: true,
             })
             .unwrap();
@@ -1484,6 +1850,7 @@ mod tests {
             .confirm_cleanup(CleanupConfirmation {
                 process_and_io_exited: true,
                 model_ace_revoked: true,
+                appcontainer_profile_removed: true,
                 owned_stage_removed: true,
             })
             .unwrap();
@@ -1548,5 +1915,271 @@ mod tests {
             .is_err()
         );
         assert!(worker.shutdown().is_confirmed());
+    }
+
+    fn disposable_root(label: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "recalldesk-reuse-{label}-{}-{}",
+            std::process::id(),
+            NEXT_STAGE.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        fs::canonicalize(path).unwrap()
+    }
+
+    #[test]
+    fn staged_artifact_handles_block_mutation_replacement_and_rename() {
+        let root = disposable_root("identity");
+        let stage = root.join(format!("{STAGE_PREFIX}91"));
+        fs::create_dir(&stage).unwrap();
+        let model = stage.join("model.onnx");
+        fs::write(&model, b"synthetic staged artifact").unwrap();
+        let locks = native_loader::lock_reusable_stage(&stage).unwrap();
+        assert!(OpenOptions::new().write(true).open(&model).is_err());
+        assert!(fs::write(&model, b"unauthorized replacement").is_err());
+        assert!(fs::rename(&model, stage.join("moved.onnx")).is_err());
+        assert!(fs::rename(&stage, root.join("renamed-stage")).is_err());
+        assert!(locks.verify().is_ok());
+        drop(locks);
+
+        let target = root.join("outside-stage");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("model.onnx"), b"synthetic outside artifact").unwrap();
+        let reparse_stage = root.join(format!("{STAGE_PREFIX}92"));
+        let junction = std::process::Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&reparse_stage)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(
+            junction.status.success(),
+            "could not create fixture junction: {}",
+            String::from_utf8_lossy(&junction.stderr)
+        );
+        assert!(native_loader::lock_reusable_stage(&reparse_stage).is_err());
+        fs::remove_dir(&reparse_stage).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reusable_root_lease_is_exclusive() {
+        let root = disposable_root("lease");
+        let lease = native_loader::lock_reusable_root(&root).unwrap();
+        assert!(native_loader::lock_reusable_root(&root).is_err());
+        drop(lease);
+        assert!(native_loader::lock_reusable_root(&root).is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn uncertain_or_active_orphan_state_is_not_deleted() {
+        let root = disposable_root("uncertain");
+        let _lease = native_loader::lock_reusable_root(&root).unwrap();
+        let stage = root.join(format!("{STAGE_PREFIX}94"));
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("model.onnx"), b"synthetic unresolved artifact").unwrap();
+        write_authorization_state(
+            &stage,
+            "S-1-15-2-90123123-87324566-99881234",
+            "RecallDesk.Synthetic.Native.1.1",
+            std::process::id(),
+        )
+        .unwrap();
+        assert_eq!(
+            recover_abandoned_stages(&root),
+            Err(Error::CleanupUnconfirmed)
+        );
+        assert!(stage.join("model.onnx").is_file());
+        drop(_lease);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn orphan_without_authorization_record_fails_closed() {
+        let root = disposable_root("missing-auth");
+        let _lease = native_loader::lock_reusable_root(&root).unwrap();
+        let stage = root.join(format!("{STAGE_PREFIX}95"));
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("model.onnx"), b"synthetic unresolved artifact").unwrap();
+        assert_eq!(
+            recover_abandoned_stages(&root),
+            Err(Error::CleanupUnconfirmed)
+        );
+        assert!(stage.join("model.onnx").is_file());
+        drop(_lease);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn orphan_authorization_fixture_child() {
+        let Ok(root) = std::env::var("RECALLDESK_ORPHAN_FIXTURE_ROOT") else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let stage = root.join(format!("{STAGE_PREFIX}93"));
+        let _lease = native_loader::lock_reusable_root(&root).unwrap();
+        let worker = launch("normal");
+        let sid = worker.appcontainer_sid().to_owned();
+        let profile = worker.appcontainer_profile_name().to_owned();
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("model.onnx"), b"synthetic parent-crash artifact").unwrap();
+        let locks = native_loader::lock_reusable_stage(&stage).unwrap();
+        write_authorization_state(&stage, &sid, &profile, worker.process_id()).unwrap();
+        minilm::VerifiedMiniLm::grant_debug_model_read(&stage, &sid).unwrap();
+        drop(locks);
+        std::process::exit(93);
+    }
+
+    #[test]
+    fn parent_crash_orphan_authorization_is_revoked_before_recovery_deletion() {
+        let root = disposable_root("orphan");
+        let current_exe = std::env::current_exe().unwrap();
+        let child = std::process::Command::new(current_exe)
+            .args([
+                "--exact",
+                "reusable_worker::tests::orphan_authorization_fixture_child",
+                "--nocapture",
+            ])
+            .env("RECALLDESK_ORPHAN_FIXTURE_ROOT", &root)
+            .status()
+            .unwrap();
+        assert_eq!(child.code(), Some(93));
+        let _lease = native_loader::lock_reusable_root(&root).unwrap();
+        recover_abandoned_stages(&root).unwrap();
+        assert!(!root.join(format!("{STAGE_PREFIX}93")).exists());
+        drop(_lease);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires the already acquired pinned MiniLM model and verified ORT runtime"]
+    fn uncertain_stage_identity_invalidates_session_and_cleans_up() {
+        let ledger = ResourceLedger::new(crate::ResourceLedgerLimits::default()).unwrap();
+        let package = acquired_package(&ledger);
+        let baseline = ledger.snapshot().unwrap().current_total;
+        let mut worker =
+            ReusableMiniLmWorker::launch(&package, &ledger, &Cancellation::default()).unwrap();
+        let staged_model = worker.staged_model_path();
+        worker.stage_locks.as_mut().unwrap().invalidate_for_test();
+        assert_eq!(worker.poll(), Err(Error::ArtifactRejected));
+        assert!(worker.worker_exited());
+        assert!(!staged_model.exists());
+        assert_eq!(ledger.snapshot().unwrap().current_total, baseline);
+        drop(worker);
+        drop(package);
+        assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
+    }
+
+    #[test]
+    #[ignore = "requires the already acquired pinned MiniLM model and verified ORT runtime"]
+    fn actual_contained_reusable_worker_crash_is_reaped_before_acl_and_stage_cleanup() {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::{
+            Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+            System::Threading::{
+                GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+                PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+            },
+        };
+        let ledger = ResourceLedger::new(crate::ResourceLedgerLimits::default()).unwrap();
+        let package = acquired_package(&ledger);
+        let baseline = ledger.snapshot().unwrap().current_total;
+        let mut worker =
+            ReusableMiniLmWorker::launch(&package, &ledger, &Cancellation::default()).unwrap();
+        let model = worker.staged_model_path();
+        let sid = worker.appcontainer_sid().to_owned();
+        assert!(
+            crate::worker::minilm_sync_probe::model_sid_read_mask(&model, &sid)
+                .unwrap()
+                .is_some()
+        );
+        let process = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | 0x0010_0000,
+                0,
+                worker.worker_pid(),
+            )
+        };
+        assert!(!process.is_null());
+        let process = unsafe { OwnedHandle::from_raw_handle(process) };
+        assert_eq!(
+            unsafe { WaitForSingleObject(process.as_raw_handle(), 0) },
+            WAIT_TIMEOUT
+        );
+        assert_ne!(
+            unsafe { TerminateProcess(process.as_raw_handle(), 0xD4B2) },
+            0
+        );
+        assert_eq!(
+            unsafe { WaitForSingleObject(process.as_raw_handle(), 3000) },
+            WAIT_OBJECT_0
+        );
+        let mut exit_code = 0;
+        assert_ne!(
+            unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut exit_code) },
+            0
+        );
+        assert_eq!(exit_code, 0xD4B2);
+        assert_eq!(worker.poll(), Err(Error::WorkerFailed));
+        assert!(worker.worker_exited());
+        assert!(!model.exists());
+        assert_eq!(ledger.snapshot().unwrap().current_total, baseline);
+        drop(worker);
+        drop(package);
+        assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
+    }
+
+    #[test]
+    #[ignore = "requires the already acquired pinned MiniLM model and verified ORT runtime"]
+    fn distinct_reusable_sessions_cannot_reuse_an_authorization_scope() {
+        let ledger = ResourceLedger::new(crate::ResourceLedgerLimits::default()).unwrap();
+        let package = acquired_package(&ledger);
+        let mut first =
+            ReusableMiniLmWorker::launch(&package, &ledger, &Cancellation::default()).unwrap();
+        let first_pid = first.worker_pid();
+        let first_sid = first.appcontainer_sid().to_owned();
+        first.close().unwrap();
+        drop(first);
+        let mut second =
+            ReusableMiniLmWorker::launch(&package, &ledger, &Cancellation::default()).unwrap();
+        assert_ne!(second.worker_pid(), first_pid);
+        assert_ne!(second.appcontainer_sid(), first_sid);
+        second.close().unwrap();
+        drop(second);
+        drop(package);
+        assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
+    }
+
+    #[test]
+    #[ignore = "requires a real 10-minute contained reusable-session lifetime run"]
+    fn real_worker_exits_at_the_ten_minute_lifetime_after_kept_alive_requests() {
+        let ledger = ResourceLedger::new(crate::ResourceLedgerLimits::default()).unwrap();
+        let package = acquired_package(&ledger);
+        let mut worker =
+            ReusableMiniLmWorker::launch(&package, &ledger, &Cancellation::default()).unwrap();
+        let started = Instant::now();
+        let input = SyntheticInput {
+            active_tokens: 8,
+            variant: 0,
+        };
+        while started.elapsed() + Duration::from_secs(35)
+            < Duration::from_millis(reusable_protocol::LIFETIME_MS)
+        {
+            std::thread::sleep(Duration::from_secs(25));
+            let result = worker
+                .infer_synthetic(input, &Cancellation::default())
+                .unwrap();
+            drop(result);
+        }
+        let remaining =
+            Duration::from_millis(reusable_protocol::LIFETIME_MS).saturating_sub(started.elapsed());
+        std::thread::sleep(remaining + Duration::from_secs(3));
+        assert!(worker.worker_exited());
+        assert_eq!(worker.poll(), Err(Error::WorkerTimedOut));
+        assert!(!worker.staged_model_path().exists());
+        drop(worker);
+        drop(package);
+        assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
     }
 }

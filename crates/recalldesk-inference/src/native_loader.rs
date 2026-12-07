@@ -178,7 +178,7 @@ pub(crate) fn reparse_free(path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Identity {
     volume: u32,
     index: u64,
@@ -193,6 +193,7 @@ fn identity(file: &File) -> Result<Identity, Error> {
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
         || info.nNumberOfLinks != 1
+        || info.dwFileAttributes & 0x400 != 0
     {
         return Err(rejected());
     }
@@ -201,6 +202,27 @@ fn identity(file: &File) -> Result<Identity, Error> {
         index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
         size: metadata.len(),
         modified: metadata.modified().map_err(|_| rejected())?,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DirectoryIdentity {
+    volume: u32,
+    index: u64,
+}
+
+fn directory_identity(file: &File) -> Result<DirectoryIdentity, Error> {
+    let metadata = file.metadata().map_err(|_| rejected())?;
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if !metadata.is_dir()
+        || unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
+        || info.dwFileAttributes & (0x10 | 0x400) != 0x10
+    {
+        return Err(rejected());
+    }
+    Ok(DirectoryIdentity {
+        volume: info.dwVolumeSerialNumber,
+        index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
     })
 }
 
@@ -255,11 +277,116 @@ pub(crate) fn lock_directory(path: &Path) -> Result<File, Error> {
     let file = unsafe { File::from_raw_handle(handle) };
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
-        || info.dwFileAttributes & 0x400 != 0
+        || info.dwFileAttributes & (0x10 | 0x400) != 0x10
     {
         return Err(rejected());
     }
     Ok(file)
+}
+
+/// Exclusive process-wide lease: a parent crash releases the handle, while a
+/// live reusable session prevents another parent from treating its stage as
+/// abandoned.
+pub(crate) fn lock_reusable_root(root: &Path) -> Result<File, Error> {
+    reparse_free(root)?;
+    let path = root.join(".recalldesk-minilm-reuse.lock");
+    let name = wide(path.as_os_str());
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            0xc0000000,
+            0,
+            ptr::null(),
+            4,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+            ptr::null_mut(),
+        )
+    };
+    if handle == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+        return Err(Error::ResourceExhausted);
+    }
+    let file = unsafe { File::from_raw_handle(handle) };
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if !file.metadata().map_err(|_| rejected())?.is_file()
+        || unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
+        || info.dwFileAttributes & 0x400 != 0
+        || info.nNumberOfLinks != 1
+    {
+        return Err(rejected());
+    }
+    Ok(file)
+}
+
+pub(crate) struct ReusableStageLocks {
+    stage: PathBuf,
+    directory: File,
+    directory_identity: DirectoryIdentity,
+    model: File,
+    model_identity: Identity,
+    authorization_state: Option<(File, Identity)>,
+}
+
+impl ReusableStageLocks {
+    pub(crate) fn verify(&self) -> Result<(), Error> {
+        reparse_free(&self.stage)?;
+        let current_directory = lock_directory(&self.stage)?;
+        if directory_identity(&self.directory)? != self.directory_identity
+            || directory_identity(&current_directory)? != self.directory_identity
+        {
+            return Err(rejected());
+        }
+        let model_path = self.stage.join("model.onnx");
+        let current_model = open_locked(&model_path)?;
+        if identity(&self.model)? != self.model_identity
+            || identity(&current_model)? != self.model_identity
+        {
+            return Err(rejected());
+        }
+        if let Some((authorization, expected)) = &self.authorization_state {
+            let current = open_locked(&self.stage.join(".recalldesk-authorization"))?;
+            if identity(authorization)? != *expected || identity(&current)? != *expected {
+                return Err(rejected());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn bind_authorization_state(&mut self) -> Result<(), Error> {
+        let authorization = open_locked(&self.stage.join(".recalldesk-authorization"))?;
+        let authorization_identity = identity(&authorization)?;
+        self.authorization_state = Some((authorization, authorization_identity));
+        self.verify()
+    }
+
+    pub(crate) fn verify_authorized(&self) -> Result<(), Error> {
+        if self.authorization_state.is_none() {
+            return Err(rejected());
+        }
+        self.verify()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn invalidate_for_test(&mut self) {
+        self.model_identity.size = self.model_identity.size.saturating_add(1);
+    }
+}
+
+pub(crate) fn lock_reusable_stage(stage: &Path) -> Result<ReusableStageLocks, Error> {
+    reparse_free(stage)?;
+    let directory = lock_directory(stage)?;
+    let directory_identity = directory_identity(&directory)?;
+    let model = open_locked(&stage.join("model.onnx"))?;
+    let model_identity = identity(&model)?;
+    let locks = ReusableStageLocks {
+        stage: stage.to_owned(),
+        directory,
+        directory_identity,
+        model,
+        model_identity,
+        authorization_state: None,
+    };
+    locks.verify()?;
+    Ok(locks)
 }
 
 fn verify_inventory(directory: &Path) -> Result<(), Error> {

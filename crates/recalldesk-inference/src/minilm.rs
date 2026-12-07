@@ -275,6 +275,12 @@ impl VerifiedMiniLm {
             .status()
             .map_err(|_| Error::CleanupUnconfirmed)?;
         if status.success() {
+            #[cfg(all(feature = "test-hooks", debug_assertions))]
+            if crate::worker::minilm_sync_probe::model_sid_read_mask(&model, appcontainer_sid)?
+                .is_some()
+            {
+                return Err(Error::CleanupUnconfirmed);
+            }
             Ok(())
         } else {
             Err(Error::CleanupUnconfirmed)

@@ -246,6 +246,20 @@ impl OwnedWorker {
         }
     }
 
+    #[cfg(windows)]
+    pub fn appcontainer_profile_name(&self) -> &str {
+        match &self.process {
+            ProcessBackend::Native(process) => process.profile_name(),
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn remove_appcontainer_profile(&mut self) -> Result<(), WorkerError> {
+        match &mut self.process {
+            ProcessBackend::Native(process) => process.remove_profile(),
+        }
+    }
+
     pub fn try_wait(&mut self) -> Option<ExitStatus> {
         self.process.try_wait()
     }

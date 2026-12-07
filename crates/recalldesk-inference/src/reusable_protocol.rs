@@ -25,18 +25,22 @@ pub enum State {
     Quarantined,
 }
 
-/// Caller-supplied evidence, obtained only after supervised shutdown. The order
-/// represented here is process and I/O exit, ACE revocation, then owned-stage removal.
+/// Caller-supplied evidence, obtained only after supervised shutdown. The
+/// cleanup order is process/I/O exit, ACE/profile removal, then stage deletion.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CleanupConfirmation {
     pub process_and_io_exited: bool,
     pub model_ace_revoked: bool,
+    pub appcontainer_profile_removed: bool,
     pub owned_stage_removed: bool,
 }
 
 impl CleanupConfirmation {
     fn complete(self) -> bool {
-        self.process_and_io_exited && self.model_ace_revoked && self.owned_stage_removed
+        self.process_and_io_exited
+            && self.model_ace_revoked
+            && self.appcontainer_profile_removed
+            && self.owned_stage_removed
     }
 }
 
@@ -551,6 +555,7 @@ mod tests {
         CleanupConfirmation {
             process_and_io_exited: true,
             model_ace_revoked: true,
+            appcontainer_profile_removed: true,
             owned_stage_removed: true,
         }
     }
@@ -747,7 +752,12 @@ mod tests {
         session.ready(1).unwrap();
         session.worker_crashed();
         assert_eq!(
-            session.confirm_cleanup(CleanupConfirmation::default()),
+            session.confirm_cleanup(CleanupConfirmation {
+                process_and_io_exited: true,
+                model_ace_revoked: true,
+                appcontainer_profile_removed: false,
+                owned_stage_removed: true,
+            }),
             Err(Error::CleanupUnconfirmed)
         );
         assert_eq!(ledger.snapshot().unwrap().current, charge);

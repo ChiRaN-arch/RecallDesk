@@ -144,6 +144,80 @@ pub fn model_sid_read_mask(model: &std::path::Path, sid: &str) -> Result<Option<
     result
 }
 
+pub fn has_appcontainer_allow_ace(model: &std::path::Path) -> Result<bool, Error> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::{Authorization::*, *},
+    };
+    let path: Vec<u16> = model.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut dacl = std::ptr::null_mut();
+    let mut descriptor = std::ptr::null_mut();
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            path.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut dacl,
+            std::ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    let result = (|| {
+        if status != 0 || dacl.is_null() {
+            return Err(Error::CleanupUnconfirmed);
+        }
+        let mut info = ACL_SIZE_INFORMATION::default();
+        if unsafe {
+            GetAclInformation(
+                dacl,
+                (&mut info as *mut ACL_SIZE_INFORMATION).cast(),
+                std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                AclSizeInformation,
+            )
+        } == 0
+        {
+            return Err(Error::CleanupUnconfirmed);
+        }
+        for index in 0..info.AceCount {
+            let mut ace = std::ptr::null_mut();
+            if unsafe { GetAce(dacl, index, &mut ace) } == 0 || ace.is_null() {
+                return Err(Error::CleanupUnconfirmed);
+            }
+            let header = unsafe { &*ace.cast::<ACE_HEADER>() };
+            let sid_offset = match header.AceType {
+                0 | 9 => std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart),
+                5 | 11 => std::mem::offset_of!(ACCESS_ALLOWED_OBJECT_ACE, SidStart),
+                _ => continue,
+            };
+            if usize::from(header.AceSize) < sid_offset + 8 + std::mem::size_of::<u32>() {
+                return Err(Error::CleanupUnconfirmed);
+            }
+            let sid = unsafe { ace.cast::<u8>().add(sid_offset) };
+            let revision = unsafe { *sid };
+            let sub_authorities = unsafe { *sid.add(1) };
+            let authority = unsafe { std::slice::from_raw_parts(sid.add(2), 6) };
+            let first_sub_authority = unsafe {
+                u32::from_le_bytes([*sid.add(8), *sid.add(9), *sid.add(10), *sid.add(11)])
+            };
+            if revision == 1
+                && sub_authorities > 0
+                && authority == [0, 0, 0, 0, 0, 15]
+                && first_sub_authority == 2
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })();
+    unsafe {
+        LocalFree(descriptor);
+    }
+    result
+}
+
 #[derive(Debug)]
 pub struct Ready {
     pub process_id: u32,
