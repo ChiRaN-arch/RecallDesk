@@ -11,6 +11,9 @@ use std::{
 #[path = "../../src/native_loader.rs"]
 mod native_loader;
 #[allow(dead_code)]
+#[path = "../../src/phase_timing.rs"]
+mod phase_timing;
+#[allow(dead_code)]
 #[path = "../../../recalldesk-worker/src/supervisor.rs"]
 mod supervisor;
 mod trust;

@@ -1736,6 +1736,44 @@ invalidation, and parent-crash recovery. The debug-root and release blockers
 in `WORKER_TRUST.md` remain. D.4.B.2.C can build on this test-only path;
 production activation is still denied.
 
+### M6.B.3.D.4.B.2.C.1.A reusable request timing hook
+
+`ReusableMiniLmWorker::launch_profiled` opts into bounded diagnostics on the
+debug/test-hook reusable v2 path. The ordinary `launch` path keeps its original
+v2 frames, and production v1 is unchanged. Each result carries a request-ID
+bound `ReusableTimingProfile` with four parent spans and ten worker spans.
+The parent measures queue delay from submission to dispatch, pipe write,
+pipe read, and response validation. The worker measures request decoding,
+tensor construction, the complete `Session::run` call, pooling/normalization,
+response serialization, and loaded-module audit. The audit reports module
+enumeration/path resolution, file identity checks, DLL hashing, and
+Authenticode verification separately. Response serialization ends when the
+typed response frame is encoded; the diagnostic trailer and pipe flush follow.
+These use monotonic `Instant` boundaries;
+repeated module checks of one kind are summed into one bounded record.
+
+Spans are not additive. Parent pipe read includes worker decoding, inference,
+audit and response work. The second request's queue delay overlaps the first
+request's exchange and validation. The module-audit span encloses its four
+subspans and inventory/path checks. Parent and worker clocks are independent,
+so their timestamps cannot be aligned. `TensorInference` measures the whole
+ORT `Session::run` call, not kernel-only compute. Worker timings are untrusted
+diagnostic claims: they never govern trust, timeouts, admission or cleanup.
+Malformed, mismatched or oversized timing trailers invalidate the reusable
+session and follow the existing supervised shutdown, ACL revocation and owned
+stage cleanup path. No worker diagnostic can authorize a response.
+
+Startup and retained-session creation are outside these per-request records.
+The contained three-request profiled MiniLM smoke passed with one PID/session
+marker and exact fresh-worker embedding parity for 8, 64 and 128 tokens
+(maximum absolute difference `0.00000000`, tolerance `1e-5`). All three
+profiles validated. The 64-token queued request reported about 456 ms of
+queue delay; parent pipe reads were about 451, 427 and 423 ms. Worker audit
+claimed about 409, 366 and 380 ms, including about 366, 329 and 343 ms of DLL
+hashing. These are one-run diagnostics, not benchmark results. The test also
+confirmed worker exit, successful cleanup including ACL revocation, stage
+removal and zero final ledger. Full profiling remains for C.1.B.
+
 ### Reproducible synthetic retrieval benchmark
 
 Use a checked-in generator specification (not generated model files), fixed

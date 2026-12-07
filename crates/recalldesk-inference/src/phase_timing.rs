@@ -39,6 +39,15 @@ pub enum Phase {
     AdapterTensorAdmission = 19,
     ParentRuntimePreparation = 20,
     ParentRequestEncode = 21,
+    ParentQueueDelay = 22,
+    ParentIpcWrite = 23,
+    ParentIpcRead = 24,
+    ParentResponseValidation = 25,
+    ModuleAudit = 26,
+    ModuleEnumeration = 27,
+    ModuleIdentity = 28,
+    ModuleHash = 29,
+    ModuleAuthenticode = 30,
 }
 
 impl TryFrom<u16> for Phase {
@@ -66,6 +75,15 @@ impl TryFrom<u16> for Phase {
             19 => Ok(Self::AdapterTensorAdmission),
             20 => Ok(Self::ParentRuntimePreparation),
             21 => Ok(Self::ParentRequestEncode),
+            22 => Ok(Self::ParentQueueDelay),
+            23 => Ok(Self::ParentIpcWrite),
+            24 => Ok(Self::ParentIpcRead),
+            25 => Ok(Self::ParentResponseValidation),
+            26 => Ok(Self::ModuleAudit),
+            27 => Ok(Self::ModuleEnumeration),
+            28 => Ok(Self::ModuleIdentity),
+            29 => Ok(Self::ModuleHash),
+            30 => Ok(Self::ModuleAuthenticode),
             _ => Err(TimingError::InvalidPhase),
         }
     }
@@ -89,6 +107,50 @@ pub struct TimingProfile {
     pub parent: Vec<Record>,
     pub adapter: Vec<Record>,
     pub worker: Vec<Record>,
+}
+
+/// One reusable request. Parent read includes worker execution and module audit;
+/// module audit includes its enumeration, identity, hash and signature subspans.
+/// Clocks in different processes are never compared or subtracted.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReusableTimingProfile {
+    pub request_id: u64,
+    pub parent: Vec<Record>,
+    pub worker: Vec<Record>,
+}
+
+impl ReusableTimingProfile {
+    pub fn validate(&self, expected_request_id: u64) -> Result<(), TimingError> {
+        if self.request_id == 0 || self.request_id != expected_request_id {
+            return Err(TimingError::InvalidRequest);
+        }
+        if self.parent.len() != 4 || self.worker.len() != 10 {
+            return Err(TimingError::InvalidFrame);
+        }
+        let parent = [22, 23, 24, 25];
+        let worker = [1, 7, 8, 9, 10, 26, 27, 28, 29, 30];
+        for (records, allowed) in [
+            (&self.parent, parent.as_slice()),
+            (&self.worker, worker.as_slice()),
+        ] {
+            let mut seen = 0u32;
+            for record in records {
+                if record.elapsed_ns == 0 {
+                    return Err(TimingError::InvalidDuration);
+                }
+                let phase = record.phase as u16;
+                if !allowed.contains(&phase) {
+                    return Err(TimingError::InvalidPhase);
+                }
+                let bit = 1u32 << phase;
+                if seen & bit != 0 {
+                    return Err(TimingError::DuplicatePhase);
+                }
+                seen |= bit;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl TimingProfile {
@@ -196,7 +258,7 @@ impl Timer {
     pub fn finish(self, phase: Phase) -> Record {
         Record {
             phase,
-            elapsed_ns: self.0.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64,
+            elapsed_ns: (self.0.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64).max(1),
         }
     }
 }

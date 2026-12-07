@@ -19,6 +19,7 @@ use std::{
     io::{self, Read, Write},
     path::PathBuf,
     sync::{
+        Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
@@ -53,7 +54,39 @@ type Standing = (
 );
 type Authorization = (PathBuf, String);
 
-struct V2Transport;
+#[derive(Default)]
+struct TransportTimings {
+    write_ns: AtomicU64,
+    read_ns: AtomicU64,
+}
+
+struct V2Transport {
+    timings: Option<Arc<TransportTimings>>,
+}
+impl V2Transport {
+    fn plain() -> Self {
+        Self { timings: None }
+    }
+    fn profiled() -> Self {
+        Self {
+            timings: Some(Arc::new(TransportTimings::default())),
+        }
+    }
+    fn records(&self) -> [crate::phase_timing::Record; 2] {
+        use crate::phase_timing::{Phase, Record};
+        let timings = self.timings.as_ref();
+        [
+            Record {
+                phase: Phase::ParentIpcWrite,
+                elapsed_ns: timings.map_or(0, |t| t.write_ns.load(Ordering::Relaxed)),
+            },
+            Record {
+                phase: Phase::ParentIpcRead,
+                elapsed_ns: timings.map_or(0, |t| t.read_ns.load(Ordering::Relaxed)),
+            },
+        ]
+    }
+}
 impl WorkerProtocol for V2Transport {
     type Error = Error;
 
@@ -67,7 +100,20 @@ impl WorkerProtocol for V2Transport {
             return Err(Error::InvalidRequest("v2 request wire bound"));
         }
         reusable_protocol::unframe(request)?;
-        writer.write_all(request).map_err(|_| Error::WorkerFailed)
+        let timer = self
+            .timings
+            .as_ref()
+            .map(|_| crate::phase_timing::Timer::start());
+        let result = writer.write_all(request).map_err(|_| Error::WorkerFailed);
+        if let (Some(timings), Some(timer)) = (&self.timings, timer) {
+            timings.write_ns.store(
+                timer
+                    .finish(crate::phase_timing::Phase::ParentIpcWrite)
+                    .elapsed_ns,
+                Ordering::Relaxed,
+            );
+        }
+        result
     }
 
     fn read_response(
@@ -78,7 +124,20 @@ impl WorkerProtocol for V2Transport {
         if max_wire_bytes > MAX_WIRE {
             return Err(Error::InvalidRequest("v2 response wire bound"));
         }
-        reusable_protocol::frame(&reusable_protocol::read_frame(reader)?)
+        let timer = self
+            .timings
+            .as_ref()
+            .map(|_| crate::phase_timing::Timer::start());
+        let result = reusable_protocol::frame(&reusable_protocol::read_frame(reader)?);
+        if let (Some(timings), Some(timer)) = (&self.timings, timer) {
+            timings.read_ns.store(
+                timer
+                    .finish(crate::phase_timing::Phase::ParentIpcRead)
+                    .elapsed_ns,
+                Ordering::Relaxed,
+            );
+        }
+        result
     }
 
     fn is_disconnect(&self, _error: &Error) -> bool {
@@ -101,6 +160,68 @@ fn map_supervision(error: SupervisionError<Error>) -> Error {
         SupervisionError::CleanupUnconfirmed => Error::CleanupUnconfirmed,
         _ => Error::WorkerFailed,
     }
+}
+
+fn queue_record(timer: Option<crate::phase_timing::Timer>) -> crate::phase_timing::Record {
+    use crate::phase_timing::{Phase, Record};
+    timer.map_or(
+        Record {
+            phase: Phase::ParentQueueDelay,
+            elapsed_ns: 0,
+        },
+        |timer| timer.finish(Phase::ParentQueueDelay),
+    )
+}
+
+fn accept_response_inner<R, A>(
+    session: &mut ReusableSession<R, A>,
+    wire: &[u8],
+    request_id: u64,
+    transport: &V2Transport,
+    queue_record: crate::phase_timing::Record,
+    now_ms: u64,
+    profiled: bool,
+) -> Result<
+    (
+        reusable_protocol::Completion,
+        Option<crate::phase_timing::ReusableTimingProfile>,
+    ),
+    Error,
+> {
+    if !profiled {
+        return session
+            .accept(wire, now_ms)
+            .map(|completion| (completion, None));
+    }
+    use crate::phase_timing::{Phase, ReusableTimingProfile};
+    let validation_timer = crate::phase_timing::Timer::start();
+    let result = (|| {
+        let payload = reusable_protocol::unframe(wire)?;
+        let (plain, worker) = crate::phase_timing::split_trailer(payload, request_id)
+            .map_err(|_| Error::InvalidRequest("reusable timing trailer"))?;
+        let plain_wire = reusable_protocol::frame(plain)?;
+        let completion = session.accept(&plain_wire, now_ms)?;
+        let mut parent = vec![queue_record];
+        parent.extend(transport.records());
+        parent.push(crate::phase_timing::Record {
+            phase: Phase::ParentResponseValidation,
+            elapsed_ns: 1,
+        });
+        let mut profile = ReusableTimingProfile {
+            request_id,
+            parent,
+            worker: worker.records,
+        };
+        profile
+            .validate(request_id)
+            .map_err(|_| Error::InvalidRequest("reusable timing phases"))?;
+        profile.parent[3] = validation_timer.finish(Phase::ParentResponseValidation);
+        Ok((completion, Some(profile)))
+    })();
+    if result.is_err() {
+        session.health_failed();
+    }
+    result
 }
 
 /// Fixed, non-user-data inputs under one package authorization scope.
@@ -151,6 +272,7 @@ pub struct ReusableResult {
     pub worker_pid: u32,
     pub session_marker: u64,
     pub elapsed: Duration,
+    pub timing_profile: Option<crate::phase_timing::ReusableTimingProfile>,
 }
 
 impl std::ops::Deref for ReusableResult {
@@ -173,6 +295,7 @@ pub struct ReusableMiniLmWorker<'a> {
     started: Instant,
     session_marker: u64,
     simulate_delete_failure_once: bool,
+    profiled: bool,
 }
 
 impl<'a> ReusableMiniLmWorker<'a> {
@@ -181,7 +304,7 @@ impl<'a> ReusableMiniLmWorker<'a> {
         ledger: &ResourceLedger,
         cancellation: &Cancellation,
     ) -> Result<Self, Error> {
-        Self::launch_inner(package, ledger, cancellation, false)
+        Self::launch_inner(package, ledger, cancellation, false, false, false)
     }
 
     /// Fault injection is fixed and available only in this test-hook build.
@@ -190,7 +313,24 @@ impl<'a> ReusableMiniLmWorker<'a> {
         ledger: &ResourceLedger,
         cancellation: &Cancellation,
     ) -> Result<Self, Error> {
-        Self::launch_inner(package, ledger, cancellation, true)
+        Self::launch_inner(package, ledger, cancellation, true, false, false)
+    }
+
+    pub fn launch_profiled(
+        package: &'a minilm::VerifiedMiniLm,
+        ledger: &ResourceLedger,
+        cancellation: &Cancellation,
+    ) -> Result<Self, Error> {
+        Self::launch_inner(package, ledger, cancellation, false, true, false)
+    }
+
+    #[doc(hidden)]
+    pub fn launch_bad_timing(
+        package: &'a minilm::VerifiedMiniLm,
+        ledger: &ResourceLedger,
+        cancellation: &Cancellation,
+    ) -> Result<Self, Error> {
+        Self::launch_inner(package, ledger, cancellation, false, true, true)
     }
 
     fn launch_inner(
@@ -198,6 +338,8 @@ impl<'a> ReusableMiniLmWorker<'a> {
         ledger: &ResourceLedger,
         cancellation: &Cancellation,
         delayed: bool,
+        profiled: bool,
+        bad_timing: bool,
     ) -> Result<Self, Error> {
         if package.manifest() != &minilm::pinned_manifest() || !minilm::current_cpu_supports_avx2()
         {
@@ -262,6 +404,13 @@ impl<'a> ReusableMiniLmWorker<'a> {
         if delayed {
             args.push(OsString::from("--test-reuse-delay"));
         }
+        if profiled {
+            args.push(OsString::from(if bad_timing {
+                "--test-reuse-bad-timing"
+            } else {
+                "--test-reuse-timings"
+            }));
+        }
         let mut process = match OwnedWorker::launch_debug(verified, &args, WORKER_MEMORY_LIMIT) {
             Ok(process) => process,
             Err(error) => {
@@ -307,6 +456,7 @@ impl<'a> ReusableMiniLmWorker<'a> {
             started,
             session_marker: 0,
             simulate_delete_failure_once: false,
+            profiled,
         };
         let start_frame = reusable_protocol::frame(b"start")?;
         let ready = this.process.exchange_reusable(
@@ -317,7 +467,7 @@ impl<'a> ReusableMiniLmWorker<'a> {
             },
             cancellation,
             Duration::from_millis(reusable_protocol::STARTUP_MS),
-            V2Transport,
+            V2Transport::plain(),
         );
         let marker = match ready {
             Ok(bytes) => {
@@ -384,6 +534,31 @@ impl<'a> ReusableMiniLmWorker<'a> {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
+    fn accept_response(
+        &mut self,
+        wire: &[u8],
+        request_id: u64,
+        transport: &V2Transport,
+        queue_record: crate::phase_timing::Record,
+    ) -> Result<
+        (
+            reusable_protocol::Completion,
+            Option<crate::phase_timing::ReusableTimingProfile>,
+        ),
+        Error,
+    > {
+        let now_ms = self.elapsed_ms();
+        accept_response_inner(
+            &mut self.session,
+            wire,
+            request_id,
+            transport,
+            queue_record,
+            now_ms,
+            self.profiled,
+        )
+    }
+
     /// Call from the owning test harness while idle to reap an expired or
     /// crashed worker and complete the ACL/stage/ledger cleanup sequence.
     pub fn poll(&mut self) -> Result<(), Error> {
@@ -431,8 +606,10 @@ impl<'a> ReusableMiniLmWorker<'a> {
         let deadline = now
             .checked_add(reusable_protocol::REQUEST_MS)
             .ok_or(Error::WorkerTimedOut)?;
+        let request_id = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
+        let queue_timer = self.profiled.then(crate::phase_timing::Timer::start);
         let submitted = self.session.submit(
-            NEXT_STAGE.fetch_add(1, Ordering::Relaxed),
+            request_id,
             deadline,
             TokenBatch {
                 token_ids: vec![tokens],
@@ -452,6 +629,12 @@ impl<'a> ReusableMiniLmWorker<'a> {
         let Some(frame) = frame else {
             return self.fail(Error::InvalidLifecycle, request_lease);
         };
+        let queue_record = queue_record(queue_timer);
+        let transport = if self.profiled {
+            V2Transport::profiled()
+        } else {
+            V2Transport::plain()
+        };
         let started = Instant::now();
         let response = self.process.exchange_reusable(
             frame,
@@ -461,7 +644,9 @@ impl<'a> ReusableMiniLmWorker<'a> {
             },
             cancellation,
             Duration::from_millis(reusable_protocol::REQUEST_MS),
-            V2Transport,
+            V2Transport {
+                timings: transport.timings.clone(),
+            },
         );
         let response = match response {
             Ok(response) => response,
@@ -470,10 +655,11 @@ impl<'a> ReusableMiniLmWorker<'a> {
         if cancellation.check().is_err() {
             return self.fail(Error::Cancelled, request_lease);
         }
-        let completion = match self.session.accept(&response, self.elapsed_ms()) {
-            Ok(completion) => completion,
-            Err(error) => return self.fail(error, request_lease),
-        };
+        let (completion, timing_profile) =
+            match self.accept_response(&response, request_id, &transport, queue_record) {
+                Ok(completion) => completion,
+                Err(error) => return self.fail(error, request_lease),
+            };
         let protocol::Response::Result { embeddings, .. } = completion.response else {
             return self.fail(Error::WorkerFailed, request_lease);
         };
@@ -496,6 +682,7 @@ impl<'a> ReusableMiniLmWorker<'a> {
             worker_pid: self.worker_pid(),
             session_marker: self.session_marker,
             elapsed: started.elapsed(),
+            timing_profile,
         };
         if self.session.state() == State::Invalidating {
             self.close()?;
@@ -544,6 +731,7 @@ impl<'a> ReusableMiniLmWorker<'a> {
             .ok_or(Error::WorkerTimedOut)?;
         let first_id = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
         let second_id = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
+        let first_queue = self.profiled.then(crate::phase_timing::Timer::start);
         let first_frame = match self.session.submit(
             first_id,
             deadline,
@@ -559,6 +747,7 @@ impl<'a> ReusableMiniLmWorker<'a> {
             }
             Err(error) => return self.fail_with_leases(error, vec![first_lease, second_lease]),
         };
+        let second_queue = self.profiled.then(crate::phase_timing::Timer::start);
         match self.session.submit(
             second_id,
             deadline,
@@ -574,6 +763,12 @@ impl<'a> ReusableMiniLmWorker<'a> {
             }
             Err(error) => return self.fail_with_leases(error, vec![first_lease, second_lease]),
         }
+        let first_queue = queue_record(first_queue);
+        let first_transport = if self.profiled {
+            V2Transport::profiled()
+        } else {
+            V2Transport::plain()
+        };
         let first_started = Instant::now();
         let first_wire = self.process.exchange_reusable(
             first_frame,
@@ -583,7 +778,9 @@ impl<'a> ReusableMiniLmWorker<'a> {
             },
             cancellation,
             Duration::from_millis(reusable_protocol::REQUEST_MS),
-            V2Transport,
+            V2Transport {
+                timings: first_transport.timings.clone(),
+            },
         );
         let first_wire = match first_wire {
             Ok(bytes) => bytes,
@@ -595,10 +792,11 @@ impl<'a> ReusableMiniLmWorker<'a> {
         if cancellation.check().is_err() {
             return self.fail_with_leases(Error::Cancelled, vec![first_lease, second_lease]);
         }
-        let completion = match self.session.accept(&first_wire, self.elapsed_ms()) {
-            Ok(completion) => completion,
-            Err(error) => return self.fail_with_leases(error, vec![first_lease, second_lease]),
-        };
+        let (completion, first_profile) =
+            match self.accept_response(&first_wire, first_id, &first_transport, first_queue) {
+                Ok(completion) => completion,
+                Err(error) => return self.fail_with_leases(error, vec![first_lease, second_lease]),
+            };
         let Some(second_frame) = completion.next_frame else {
             return self.fail_with_leases(Error::InvalidLifecycle, vec![first_lease, second_lease]);
         };
@@ -627,6 +825,7 @@ impl<'a> ReusableMiniLmWorker<'a> {
             worker_pid: self.worker_pid(),
             session_marker: self.session_marker,
             elapsed: first_started.elapsed(),
+            timing_profile: first_profile,
         };
         if second_lease.replace(active_amounts).is_err() {
             return self.fail_with_leases(Error::ResourceExhausted, vec![second_lease]);
@@ -635,6 +834,12 @@ impl<'a> ReusableMiniLmWorker<'a> {
         if remaining == 0 {
             return self.fail_with_leases(Error::WorkerTimedOut, vec![second_lease]);
         }
+        let second_queue = queue_record(second_queue);
+        let second_transport = if self.profiled {
+            V2Transport::profiled()
+        } else {
+            V2Transport::plain()
+        };
         let second_started = Instant::now();
         let second_wire = self.process.exchange_reusable(
             second_frame,
@@ -644,7 +849,9 @@ impl<'a> ReusableMiniLmWorker<'a> {
             },
             cancellation,
             Duration::from_millis(remaining),
-            V2Transport,
+            V2Transport {
+                timings: second_transport.timings.clone(),
+            },
         );
         let second_wire = match second_wire {
             Ok(bytes) => bytes,
@@ -653,10 +860,11 @@ impl<'a> ReusableMiniLmWorker<'a> {
         if cancellation.check().is_err() {
             return self.fail_with_leases(Error::Cancelled, vec![second_lease]);
         }
-        let completion = match self.session.accept(&second_wire, self.elapsed_ms()) {
-            Ok(completion) => completion,
-            Err(error) => return self.fail_with_leases(error, vec![second_lease]),
-        };
+        let (completion, second_profile) =
+            match self.accept_response(&second_wire, second_id, &second_transport, second_queue) {
+                Ok(completion) => completion,
+                Err(error) => return self.fail_with_leases(error, vec![second_lease]),
+            };
         let protocol::Response::Result { embeddings, .. } = completion.response else {
             return self.fail_with_leases(Error::WorkerFailed, vec![second_lease]);
         };
@@ -679,6 +887,7 @@ impl<'a> ReusableMiniLmWorker<'a> {
             worker_pid: self.worker_pid(),
             session_marker: self.session_marker,
             elapsed: second_started.elapsed(),
+            timing_profile: second_profile,
         };
         if self.session.state() == State::Invalidating {
             self.close()?;
@@ -755,8 +964,17 @@ pub fn run_worker() -> Result<(), Error> {
         return Err(Error::WorkerTrustRejected);
     }
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let delayed = args.len() == 5 && args[4] == "--test-reuse-delay";
-    if !(args.len() == 4 || delayed)
+    let delayed = args.get(4).is_some_and(|arg| arg == "--test-reuse-delay");
+    let timing_arg = args
+        .iter()
+        .skip(4)
+        .find(|arg| arg.starts_with("--test-reuse-") && *arg != "--test-reuse-delay");
+    let profiled = timing_arg
+        .is_some_and(|arg| arg == "--test-reuse-timings" || arg == "--test-reuse-bad-timing");
+    let bad_timing = timing_arg.is_some_and(|arg| arg == "--test-reuse-bad-timing");
+    if !(args.len() == 4
+        || (args.len() == 5 && (delayed || profiled))
+        || (args.len() == 6 && delayed && profiled))
         || args[0] != "--recalldesk-inference-worker"
         || args[1] != "--minilm-reuse"
         || args[2] != "--minilm-package"
@@ -826,12 +1044,18 @@ pub fn run_worker() -> Result<(), Error> {
             Err(mpsc::RecvTimeoutError::Timeout) => return Ok(()),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Error::WorkerFailed),
         };
+        let decode_timer = profiled.then(crate::phase_timing::Timer::start);
         let framed = reusable_protocol::frame(&payload)?;
         let request = reusable_protocol::decode_request_frame(&framed, &minilm::pinned_manifest())?;
         match request {
             protocol::Request::Infer {
                 request_id, batch, ..
             } => {
+                let mut timing_records = if let Some(timer) = decode_timer {
+                    vec![timer.finish(crate::phase_timing::Phase::WorkerRequestDecode)]
+                } else {
+                    Vec::new()
+                };
                 if !seen.insert(request_id) || batch.token_ids.len() != 1 {
                     return Err(Error::InvalidRequest("v2 duplicate ID or batch"));
                 }
@@ -845,8 +1069,21 @@ pub fn run_worker() -> Result<(), Error> {
                 if delayed {
                     std::thread::sleep(Duration::from_secs(2));
                 }
-                let values = session.run(ids, mask, vec![0; minilm_tensor::SEQUENCE])?;
-                native_loader::audit_after_execution()?;
+                let values = if profiled {
+                    session.run_profiled(
+                        ids,
+                        mask,
+                        vec![0; minilm_tensor::SEQUENCE],
+                        &mut timing_records,
+                    )?
+                } else {
+                    session.run(ids, mask, vec![0; minilm_tensor::SEQUENCE])?
+                };
+                if profiled {
+                    timing_records.extend(native_loader::audit_after_execution_profiled()?);
+                } else {
+                    native_loader::audit_after_execution()?;
+                }
                 let response = protocol::Response::Result {
                     request_id,
                     embeddings: Embeddings {
@@ -854,7 +1091,27 @@ pub fn run_worker() -> Result<(), Error> {
                         vectors: vec![values],
                     },
                 };
-                let bytes = reusable_protocol::encode_response_frame(&response)?;
+                let serialize_timer = profiled.then(crate::phase_timing::Timer::start);
+                let mut bytes = reusable_protocol::encode_response_frame(&response)?;
+                if profiled {
+                    timing_records.push(
+                        serialize_timer
+                            .ok_or(Error::WorkerFailed)?
+                            .finish(crate::phase_timing::Phase::ResponseSerialize),
+                    );
+                    let mut payload = reusable_protocol::unframe(&bytes)?.to_vec();
+                    let records = crate::phase_timing::TimingRecordSet {
+                        request_id,
+                        records: timing_records,
+                    };
+                    crate::phase_timing::append_trailer(&mut payload, &records)
+                        .map_err(|_| Error::WorkerFailed)?;
+                    if bad_timing {
+                        let last = payload.len() - 8;
+                        payload[last] ^= 0xff;
+                    }
+                    bytes = reusable_protocol::frame(&payload)?;
+                }
                 writer.write_all(&bytes).map_err(|_| Error::WorkerFailed)?;
                 writer.flush().map_err(|_| Error::WorkerFailed)?;
                 last_request = Instant::now();
@@ -932,6 +1189,160 @@ pub fn run_synthetic_fixture_worker() -> Result<(), Error> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn valid_reusable_diagnostics_remain_request_bound() {
+        use crate::phase_timing::{Phase, Record, TimingRecordSet};
+        let manifest = crate::synthetic_manifest();
+        let mut session =
+            ReusableSession::new(manifest.clone(), RetainedOwnership::new((), ())).unwrap();
+        session.start(0).unwrap();
+        session.ready(1).unwrap();
+        session
+            .submit(
+                7,
+                100,
+                TokenBatch {
+                    token_ids: vec![vec![1, 2]],
+                },
+                2,
+            )
+            .unwrap();
+        let response = protocol::Response::Result {
+            request_id: 7,
+            embeddings: Embeddings {
+                model: manifest.identity,
+                vectors: vec![vec![1.0, 0.0, 0.0, 0.0]],
+            },
+        };
+        let mut payload = protocol::encode_response(&response).unwrap();
+        let phases = [
+            Phase::WorkerRequestDecode,
+            Phase::TensorCreate,
+            Phase::TensorInference,
+            Phase::PoolNormalize,
+            Phase::ResponseSerialize,
+            Phase::ModuleAudit,
+            Phase::ModuleEnumeration,
+            Phase::ModuleIdentity,
+            Phase::ModuleHash,
+            Phase::ModuleAuthenticode,
+        ];
+        let records = TimingRecordSet {
+            request_id: 7,
+            records: phases
+                .into_iter()
+                .map(|phase| Record {
+                    phase,
+                    elapsed_ns: 5,
+                })
+                .collect(),
+        };
+        crate::phase_timing::append_trailer(&mut payload, &records).unwrap();
+        let wire = reusable_protocol::frame(&payload).unwrap();
+        let transport = V2Transport::profiled();
+        let timing = transport.timings.as_ref().unwrap();
+        timing.write_ns.store(3, Ordering::Relaxed);
+        timing.read_ns.store(4, Ordering::Relaxed);
+        let (_, profile) = accept_response_inner(
+            &mut session,
+            &wire,
+            7,
+            &transport,
+            Record {
+                phase: Phase::ParentQueueDelay,
+                elapsed_ns: 2,
+            },
+            3,
+            true,
+        )
+        .unwrap();
+        let profile = profile.unwrap();
+        profile.validate(7).unwrap();
+        assert_eq!(profile.worker.len(), 10);
+        assert_eq!(session.state(), State::Ready);
+    }
+
+    #[test]
+    fn malformed_reusable_diagnostics_invalidate_before_cleanup() {
+        use crate::phase_timing::{Phase, Record, TimingRecordSet};
+        let manifest = crate::synthetic_manifest();
+        let mut session =
+            ReusableSession::new(manifest.clone(), RetainedOwnership::new((), ())).unwrap();
+        session.start(0).unwrap();
+        session.ready(1).unwrap();
+        session
+            .submit(
+                7,
+                100,
+                TokenBatch {
+                    token_ids: vec![vec![1, 2]],
+                },
+                2,
+            )
+            .unwrap();
+        let response = protocol::Response::Result {
+            request_id: 7,
+            embeddings: Embeddings {
+                model: manifest.identity,
+                vectors: vec![vec![1.0, 0.0, 0.0, 0.0]],
+            },
+        };
+        let mut payload = protocol::encode_response(&response).unwrap();
+        let phases = [
+            Phase::WorkerRequestDecode,
+            Phase::TensorCreate,
+            Phase::TensorInference,
+            Phase::PoolNormalize,
+            Phase::ResponseSerialize,
+            Phase::ModuleAudit,
+            Phase::ModuleEnumeration,
+            Phase::ModuleIdentity,
+            Phase::ModuleHash,
+            Phase::ModuleAuthenticode,
+        ];
+        let records = TimingRecordSet {
+            request_id: 7,
+            records: phases
+                .into_iter()
+                .map(|phase| Record {
+                    phase,
+                    elapsed_ns: 1,
+                })
+                .collect(),
+        };
+        crate::phase_timing::append_trailer(&mut payload, &records).unwrap();
+        let marker_at = payload.len() - 8;
+        payload[marker_at] ^= 1;
+        let wire = reusable_protocol::frame(&payload).unwrap();
+        let result = accept_response_inner(
+            &mut session,
+            &wire,
+            7,
+            &V2Transport::profiled(),
+            Record {
+                phase: Phase::ParentQueueDelay,
+                elapsed_ns: 1,
+            },
+            3,
+            true,
+        );
+        assert!(result.is_err());
+        assert_eq!(session.state(), State::Invalidating);
+        assert!(matches!(
+            session.confirm_cleanup(CleanupConfirmation::default()),
+            Err(Error::CleanupUnconfirmed)
+        ));
+        assert_eq!(session.state(), State::Quarantined);
+        session
+            .confirm_cleanup(CleanupConfirmation {
+                process_and_io_exited: true,
+                model_ace_revoked: true,
+                owned_stage_removed: true,
+            })
+            .unwrap();
+        assert_eq!(session.state(), State::Closed);
+    }
+
     fn launch(mode: &str) -> OwnedWorker {
         let verified = VerifiedWorker::inference_debug().unwrap();
         let args = [
@@ -949,7 +1360,7 @@ mod tests {
                 },
                 &Cancellation::default(),
                 Duration::from_secs(5),
-                V2Transport,
+                V2Transport::plain(),
             )
             .unwrap();
         let payload = reusable_protocol::unframe(&ready).unwrap();
@@ -973,7 +1384,7 @@ mod tests {
             },
             cancel,
             deadline,
-            V2Transport,
+            V2Transport::plain(),
         )
     }
 

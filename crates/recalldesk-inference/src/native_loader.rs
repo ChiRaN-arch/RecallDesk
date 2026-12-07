@@ -82,15 +82,62 @@ pub(crate) fn pinned_runtime_path() -> Result<PathBuf, Error> {
 /// Recheck module origins after session execution; the parent keeps the pinned
 /// package handles locked until the worker is confirmed stopped.
 pub(crate) fn audit_after_execution() -> Result<(), Error> {
+    audit_after_execution_inner(None)
+}
+
+#[cfg(feature = "test-hooks")]
+pub(crate) fn audit_after_execution_profiled() -> Result<Vec<crate::phase_timing::Record>, Error> {
+    let mut timings = AuditTimings::default();
+    let timer = crate::phase_timing::Timer::start();
+    audit_after_execution_inner(Some(&mut timings))?;
+    let mut records = timings.records();
+    records.push(timer.finish(crate::phase_timing::Phase::ModuleAudit));
+    Ok(records)
+}
+
+#[derive(Default)]
+struct AuditTimings {
+    enumeration: u64,
+    identity: u64,
+    hash: u64,
+    authenticode: u64,
+}
+
+impl AuditTimings {
+    #[cfg(feature = "test-hooks")]
+    fn records(self) -> Vec<crate::phase_timing::Record> {
+        use crate::phase_timing::{Phase, Record};
+        [
+            (Phase::ModuleEnumeration, self.enumeration),
+            (Phase::ModuleIdentity, self.identity),
+            (Phase::ModuleHash, self.hash),
+            (Phase::ModuleAuthenticode, self.authenticode),
+        ]
+        .into_iter()
+        .map(|(phase, elapsed_ns)| Record { phase, elapsed_ns })
+        .collect()
+    }
+}
+
+fn audit_after_execution_inner(mut timings: Option<&mut AuditTimings>) -> Result<(), Error> {
     let package = source_directory()?;
     verify_inventory(&package)?;
-    let (core, core_id) = verify_file(&package.join(CORE.0), (CORE.1, CORE.2))?;
-    let (helper, helper_id) = verify_file(&package.join(HELPER.0), (HELPER.1, HELPER.2))?;
+    let (core, core_id) = verify_file_with_audit(
+        &package.join(CORE.0),
+        (CORE.1, CORE.2),
+        timings.as_deref_mut(),
+    )?;
+    let (helper, helper_id) = verify_file_with_audit(
+        &package.join(HELPER.0),
+        (HELPER.1, HELPER.2),
+        timings.as_deref_mut(),
+    )?;
     let result = audit_modules(
         &package,
         &system32()?,
         &std::env::current_exe().map_err(|_| rejected())?,
         Some((&core_id, &helper_id)),
+        timings,
     );
     drop((core, helper));
     result
@@ -286,18 +333,45 @@ fn verify_file(path: &Path, expected: (u64, &str)) -> Result<(File, Identity), E
     verify_file_with_cancel(path, expected, None)
 }
 
+fn verify_file_with_audit(
+    path: &Path,
+    expected: (u64, &str),
+    timings: Option<&mut AuditTimings>,
+) -> Result<(File, Identity), Error> {
+    verify_file_inner(path, expected, None, timings)
+}
+
 fn verify_file_with_cancel(
     path: &Path,
     expected: (u64, &str),
     cancellation: Option<&Cancellation>,
 ) -> Result<(File, Identity), Error> {
+    verify_file_inner(path, expected, cancellation, None)
+}
+
+fn verify_file_inner(
+    path: &Path,
+    expected: (u64, &str),
+    cancellation: Option<&Cancellation>,
+    mut timings: Option<&mut AuditTimings>,
+) -> Result<(File, Identity), Error> {
+    let identity_started = timings.as_ref().map(|_| std::time::Instant::now());
     let mut file = open_locked(path)?;
     let before = identity(&file)?;
+    if let (Some(t), Some(identity_started)) = (timings.as_deref_mut(), identity_started) {
+        t.identity = t.identity.saturating_add(
+            identity_started
+                .elapsed()
+                .as_nanos()
+                .min(u128::from(u64::MAX)) as u64,
+        );
+    }
     if before.size != expected.0 {
         return Err(rejected());
     }
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
+    let hash_started = timings.as_ref().map(|_| std::time::Instant::now());
     loop {
         if let Some(cancellation) = cancellation {
             cancellation.check()?;
@@ -309,14 +383,39 @@ fn verify_file_with_cancel(
         hash.update(&buffer[..count]);
     }
     let digest = hash.finalize();
+    if let (Some(t), Some(hash_started)) = (timings.as_deref_mut(), hash_started) {
+        t.hash = t
+            .hash
+            .saturating_add(hash_started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
+    }
     if let Some(cancellation) = cancellation {
         cancellation.check()?;
     }
-    if hex(&digest) != expected.1 || identity(&file)? != before {
+    let identity_started = timings.as_ref().map(|_| std::time::Instant::now());
+    let unchanged = identity(&file)? == before;
+    if let (Some(t), Some(identity_started)) = (timings.as_deref_mut(), identity_started) {
+        t.identity = t.identity.saturating_add(
+            identity_started
+                .elapsed()
+                .as_nanos()
+                .min(u128::from(u64::MAX)) as u64,
+        );
+    }
+    if hex(&digest) != expected.1 || !unchanged {
         return Err(rejected());
     }
+    let identity_started = timings.as_ref().map(|_| std::time::Instant::now());
     let reopened = open_locked(path)?;
-    if identity(&reopened)? != before {
+    let unchanged = identity(&reopened)? == before;
+    if let (Some(t), Some(identity_started)) = (timings, identity_started) {
+        t.identity = t.identity.saturating_add(
+            identity_started
+                .elapsed()
+                .as_nanos()
+                .min(u128::from(u64::MAX)) as u64,
+        );
+    }
+    if !unchanged {
         return Err(rejected());
     }
     Ok((file, before))
@@ -443,9 +542,11 @@ fn audit_modules(
     system: &Path,
     worker: &Path,
     package_ids: Option<(&Identity, &Identity)>,
+    mut timings: Option<&mut AuditTimings>,
 ) -> Result<(), Error> {
     let mut modules = [ptr::null_mut(); 512];
     let mut needed = 0u32;
+    let enumeration_started = timings.as_ref().map(|_| std::time::Instant::now());
     if unsafe {
         EnumProcessModules(
             GetCurrentProcess(),
@@ -458,12 +559,25 @@ fn audit_modules(
     {
         return Err(rejected());
     }
+    if let (Some(t), Some(enumeration_started)) = (timings.as_deref_mut(), enumeration_started) {
+        t.enumeration = t.enumeration.saturating_add(
+            enumeration_started
+                .elapsed()
+                .as_nanos()
+                .min(u128::from(u64::MAX)) as u64,
+        );
+    }
     for module in modules
         .iter()
         .take(needed as usize / std::mem::size_of::<HMODULE>())
     {
-        let path = module_path(*module)?;
-        let canonical = path;
+        let path_started = timings.as_ref().map(|_| std::time::Instant::now());
+        let canonical = module_path(*module)?;
+        if let (Some(t), Some(path_started)) = (timings.as_deref_mut(), path_started) {
+            t.enumeration = t
+                .enumeration
+                .saturating_add(path_started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
+        }
         // Reparse-free ancestry is checked and held by the parent broker.
         let name = canonical
             .file_name()
@@ -478,11 +592,29 @@ fn audit_modules(
                 } else {
                     helper_id
                 };
+                let identity_started = timings.as_ref().map(|_| std::time::Instant::now());
                 let module_file = open_locked(&canonical)?;
-                if &identity(&module_file)? != expected {
+                let unchanged = &identity(&module_file)? == expected;
+                if let (Some(t), Some(identity_started)) =
+                    (timings.as_deref_mut(), identity_started)
+                {
+                    t.identity = t.identity.saturating_add(
+                        identity_started
+                            .elapsed()
+                            .as_nanos()
+                            .min(u128::from(u64::MAX)) as u64,
+                    );
+                }
+                if !unchanged {
                     return Err(rejected());
                 }
+                let auth_started = timings.as_ref().map(|_| std::time::Instant::now());
                 verify_authenticode(&canonical)?;
+                if let (Some(t), Some(auth_started)) = (timings.as_deref_mut(), auth_started) {
+                    t.authenticode = t.authenticode.saturating_add(
+                        auth_started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64,
+                    );
+                }
             }
             ModuleOrigin::System => {
                 if [
@@ -494,7 +626,13 @@ fn audit_modules(
                 .iter()
                 .any(|n| name.eq_ignore_ascii_case(n))
                 {
+                    let auth_started = timings.as_ref().map(|_| std::time::Instant::now());
                     verify_authenticode(&canonical)?;
+                    if let (Some(t), Some(auth_started)) = (timings.as_deref_mut(), auth_started) {
+                        t.authenticode = t.authenticode.saturating_add(
+                            auth_started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64,
+                        );
+                    }
                 }
             }
         }
@@ -543,7 +681,7 @@ pub(crate) fn initialize() -> Result<(), Error> {
     verify_authenticode(&helper_path)?;
     let system = system32()?;
     let worker = std::env::current_exe().map_err(|_| rejected())?;
-    audit_modules(&package, &system, &worker, None)?;
+    audit_modules(&package, &system, &worker, None, None)?;
     if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } == 0 {
         return Err(rejected());
     }
@@ -576,7 +714,13 @@ pub(crate) fn initialize() -> Result<(), Error> {
     if identity(&open_locked(&module_path(core.0)?)?)? != core_id {
         return Err(rejected());
     }
-    audit_modules(&package, &system, &worker, Some((&core_id, &helper_id)))?;
+    audit_modules(
+        &package,
+        &system,
+        &worker,
+        Some((&core_id, &helper_id)),
+        None,
+    )?;
     verify_inventory(&package)?;
     let get_base =
         unsafe { GetProcAddress(core.0, c"OrtGetApiBase".as_ptr().cast()) }.ok_or_else(rejected)?;
@@ -613,7 +757,13 @@ pub(crate) fn initialize() -> Result<(), Error> {
     unsafe {
         (api.ReleaseEnv)(env);
     }
-    audit_modules(&package, &system, &worker, Some((&core_id, &helper_id)))?;
+    audit_modules(
+        &package,
+        &system,
+        &worker,
+        Some((&core_id, &helper_id)),
+        None,
+    )?;
     Ok(())
 }
 

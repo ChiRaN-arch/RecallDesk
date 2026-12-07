@@ -227,12 +227,35 @@ impl ReusableMiniLmSession {
         attention_mask: Vec<i64>,
         token_type_ids: Vec<i64>,
     ) -> Result<Vec<f32>, Error> {
+        self.run_inner(input_ids, attention_mask, token_type_ids, None)
+    }
+
+    pub(crate) fn run_profiled(
+        &mut self,
+        input_ids: Vec<i64>,
+        attention_mask: Vec<i64>,
+        token_type_ids: Vec<i64>,
+        timings: &mut Vec<crate::phase_timing::Record>,
+    ) -> Result<Vec<f32>, Error> {
+        self.run_inner(input_ids, attention_mask, token_type_ids, Some(timings))
+    }
+
+    fn run_inner(
+        &mut self,
+        input_ids: Vec<i64>,
+        attention_mask: Vec<i64>,
+        token_type_ids: Vec<i64>,
+        mut timings: Option<&mut Vec<crate::phase_timing::Record>>,
+    ) -> Result<Vec<f32>, Error> {
         if input_ids.len() != SEQUENCE
             || attention_mask.len() != SEQUENCE
             || token_type_ids.len() != SEQUENCE
         {
             return Err(Error::InvalidRequest("MiniLM tensor shape"));
         }
+        let timer = timings
+            .as_ref()
+            .map(|_| crate::phase_timing::Timer::start());
         let ids =
             Tensor::from_array(([BATCH, SEQUENCE], input_ids)).map_err(|_| Error::WorkerFailed)?;
         let mask_for_pool = attention_mask.clone();
@@ -240,10 +263,19 @@ impl ReusableMiniLmSession {
             .map_err(|_| Error::WorkerFailed)?;
         let types = Tensor::from_array(([BATCH, SEQUENCE], token_type_ids))
             .map_err(|_| Error::WorkerFailed)?;
+        if let (Some(records), Some(timer)) = (timings.as_deref_mut(), timer) {
+            records.push(timer.finish(crate::phase_timing::Phase::TensorCreate));
+        }
+        let timer = timings
+            .as_ref()
+            .map(|_| crate::phase_timing::Timer::start());
         let outputs = self
             .session
             .run(ort::inputs!["input_ids" => &ids, "attention_mask" => &mask, "token_type_ids" => &types])
             .map_err(|_| Error::WorkerFailed)?;
+        if let (Some(records), Some(timer)) = (timings.as_deref_mut(), timer) {
+            records.push(timer.finish(crate::phase_timing::Phase::TensorInference));
+        }
         if outputs.len() != 1 {
             return Err(Error::InvalidEmbedding("MiniLM output count"));
         }
@@ -256,7 +288,14 @@ impl ReusableMiniLmSession {
         {
             return Err(Error::InvalidEmbedding("MiniLM output shape"));
         }
-        pool_normalize(values, &mask_for_pool)
+        let timer = timings
+            .as_ref()
+            .map(|_| crate::phase_timing::Timer::start());
+        let result = pool_normalize(values, &mask_for_pool)?;
+        if let (Some(records), Some(timer)) = (timings, timer) {
+            records.push(timer.finish(crate::phase_timing::Phase::PoolNormalize));
+        }
+        Ok(result)
     }
 }
 

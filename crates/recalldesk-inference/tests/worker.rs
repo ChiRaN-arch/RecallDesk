@@ -751,7 +751,7 @@ fn acquired_minilm_executes_contained_cpu_session() {
 ))]
 #[test]
 #[ignore = "requires the already acquired pinned MiniLM model and verified ORT runtime"]
-fn acquired_minilm_reuses_one_contained_session_with_fresh_parity() {
+fn acquired_minilm_profiled_three_request_smoke_with_fresh_parity() {
     use recalldesk_inference::{
         Artifact, ArtifactStream, NativeRuntimeWorker, OfflineArtifactSource, ResourceCategory,
         ResourceLedger, ResourceLedgerLimits,
@@ -794,7 +794,7 @@ fn acquired_minilm_reuses_one_contained_session_with_fresh_parity() {
     .unwrap();
     let cold_started = Instant::now();
     let mut reusable =
-        ReusableMiniLmWorker::launch(&package, &ledger, &Cancellation::default()).unwrap();
+        ReusableMiniLmWorker::launch_profiled(&package, &ledger, &Cancellation::default()).unwrap();
     assert!(matches!(
         ReusableMiniLmWorker::launch(&package, &ledger, &Cancellation::default()),
         Err(Error::ResourceExhausted)
@@ -849,6 +849,15 @@ fn acquired_minilm_reuses_one_contained_session_with_fresh_parity() {
         )
         .unwrap();
     for result in pair.into_iter().chain(std::iter::once(third)) {
+        let profile = result
+            .timing_profile
+            .as_ref()
+            .expect("profiled reusable request");
+        profile.validate(profile.request_id).unwrap();
+        eprintln!(
+            "D.4.B.2.C.1.A request={} parent={:?} worker={:?}",
+            profile.request_id, profile.parent, profile.worker
+        );
         assert_eq!(result.worker_pid, pid);
         assert_eq!(result.session_marker, marker);
         assert_eq!(result.len(), 384);
@@ -901,6 +910,63 @@ fn acquired_minilm_reuses_one_contained_session_with_fresh_parity() {
             .map(|x| x.as_secs_f64() * 1000.0)
             .collect::<Vec<_>>()
     );
+}
+
+#[cfg(all(
+    windows,
+    feature = "onnx-runtime",
+    feature = "test-hooks",
+    debug_assertions
+))]
+#[test]
+#[ignore = "requires the already acquired pinned MiniLM model and verified ORT runtime"]
+fn acquired_minilm_malformed_timing_reaps_reusable_worker() {
+    use recalldesk_inference::{
+        Artifact, ArtifactStream, OfflineArtifactSource, ResourceLedger, ResourceLedgerLimits,
+        reusable_worker::{ReusableMiniLmWorker, SyntheticInput},
+    };
+    use std::{fs::File, path::PathBuf};
+    struct LocalSource(PathBuf);
+    impl OfflineArtifactSource for LocalSource {
+        fn open(&self, artifact: &Artifact) -> Result<ArtifactStream, Error> {
+            Ok(ArtifactStream {
+                name: artifact.name.clone(),
+                reader: Box::new(
+                    File::open(self.0.join(&artifact.name)).map_err(|_| Error::ArtifactRejected)?,
+                ),
+            })
+        }
+    }
+    let _guard = native_lock();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/model-acquisition/sentence-transformers--all-MiniLM-L6-v2");
+    let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
+    let package = recalldesk_inference::minilm::prepare(
+        &LocalSource(root),
+        &ledger,
+        &Cancellation::default(),
+    )
+    .unwrap();
+    let mut reusable =
+        ReusableMiniLmWorker::launch_bad_timing(&package, &ledger, &Cancellation::default())
+            .unwrap();
+    let staged = reusable.staged_model_path();
+    assert!(staged.exists());
+    assert!(matches!(
+        reusable.infer_synthetic(
+            SyntheticInput {
+                active_tokens: 8,
+                variant: 0
+            },
+            &Cancellation::default()
+        ),
+        Err(Error::InvalidRequest("reusable timing trailer"))
+    ));
+    assert!(reusable.worker_exited());
+    assert!(!staged.exists());
+    drop(reusable);
+    drop(package);
+    assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
 }
 
 #[cfg(all(
