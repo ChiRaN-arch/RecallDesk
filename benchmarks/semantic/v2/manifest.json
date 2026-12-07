@@ -1,0 +1,48 @@
+{
+  "fixture_version": "rd-english-retrieval-v2.0.0",
+  "protocol_sha256": "a65dc32a489557c79baebdae0997994d12f80b3948e0e83c3b1554e64d992c90",
+  "splits": {
+    "development": {
+      "schema_version": "rd-semantic-dataset-v1",
+      "generator_version": "rd-english-retrieval-v2.0.0",
+      "seed": null,
+      "normalization": "UTF-8 NFC, LF",
+      "split": "development",
+      "document_count": 144,
+      "query_count": 60,
+      "qrel_count": 114,
+      "files_sha256": {
+        "corpus.jsonl": "ddd1c799684282428994dd7dcba0e4875d8bf2c47845100721ff290ad55f67cb",
+        "queries.jsonl": "f1d3f2d14b6d47037796bf1dd13c5734b1a5d714d6bb66c7183841657cc4c02b",
+        "qrels.jsonl": "3910f40f6ec9176c1fd04ed7680aabf27486bcd2d112d17d42838a4179eb4f65",
+        "metadata.jsonl": "bd3a1218e10b86bb4ff7268bcc7816523de76e6f30bacf3d9809bb79d02e8641",
+        "reviewed-negatives.jsonl": "b5bdc88d57689e3ad44156dee2df35de929703e08714ae914f6d50a513c2a110"
+      },
+      "dataset_sha256": "9db6ed72c857f613fd81a8e5adebcd0134ec21dd79582c4db241537af5099f9d",
+      "spec_sha256": {
+        "protocol.json": "a65dc32a489557c79baebdae0997994d12f80b3948e0e83c3b1554e64d992c90"
+      }
+    },
+    "acceptance": {
+      "schema_version": "rd-semantic-dataset-v1",
+      "generator_version": "rd-english-retrieval-v2.0.0",
+      "seed": null,
+      "normalization": "UTF-8 NFC, LF",
+      "split": "acceptance",
+      "document_count": 156,
+      "query_count": 60,
+      "qrel_count": 108,
+      "files_sha256": {
+        "corpus.jsonl": "6fd77c0fa2376bfb0de67e1178d382bd6ec3ac44295b82e55e8080bf2a1f0b3a",
+        "queries.jsonl": "e85e43e4ab9d3c0e53f56356720e3b0f559c855fef260101474b0b1b7124996f",
+        "qrels.jsonl": "a6e8209bbd6584a272c6cd5702e58a88f1b3860ef5e98267f8e477a989569075",
+        "metadata.jsonl": "778c7ffb53249efbec320ae6f9d8f51e6a26aef741e75411580f695c9ab0dca6",
+        "reviewed-negatives.jsonl": "750568d1b7586f516dbb70b48d5be06bdf0286b57f68928ce6a0e95e4e313f8b"
+      },
+      "dataset_sha256": "73f258928ffc6c3e56d41ac65338f9c90f2b34a839501e5a631f49ba4fb5fa62",
+      "spec_sha256": {
+        "protocol.json": "a65dc32a489557c79baebdae0997994d12f80b3948e0e83c3b1554e64d992c90"
+      }
+    }
+  }
+}

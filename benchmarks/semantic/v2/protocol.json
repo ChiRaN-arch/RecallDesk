@@ -1,0 +1,31 @@
+{
+  "fixture_version": "rd-english-retrieval-v2.0.0",
+  "candidate_scope": "Every passage in the query's split. Only the text field of corpus.jsonl and queries.jsonl may enter retrieval. IDs are join keys.",
+  "split_policy": "Develop on development only. Lock system, preprocessing and ranking settings before opening acceptance. Report development and acceptance separately. Never pool their scores.",
+  "grades": {
+    "3": "Directly answers the request within the stated scope. Distinct plausible interpretations can each earn full credit.",
+    "2": "Substantial supporting evidence or a partial answer within scope.",
+    "1": "A concrete but limited clue toward the answer.",
+    "0": "Wrong scope, contradicted, or only topical. Unlisted pairs score zero. The reviewed-negatives rows are specifically considered exclusions."
+  },
+  "identifier_rule": "A positive for an exact identifier request must mention the requested literal and help with the requested property.",
+  "reporting": "Use benchmark.evaluate. Macro-average over every declared query, including empty or missing responses. Report all five metrics by domain, query type and acceptance group. Inspect ambiguous and hard-negative slices even when gates pass.",
+  "systems": {
+    "lexical": "D.2 literal-AND FTS5/BM25",
+    "dense": "Exact cosine over the complete split",
+    "hybrid": "D.2 rank-based RRF, k=60, weights 1:1, depth 50 per branch"
+  },
+  "acceptance": {
+    "split": "acceptance",
+    "group_field": "acceptance_group",
+    "require_all": true,
+    "paraphrase": {
+      "dense_ndcg_at_10_min": 0.7,
+      "dense_minus_lexical_ndcg_at_10_min": 0.1
+    },
+    "exact_identifier": {
+      "lexical_minus_hybrid_ndcg_at_10_max": 0.02,
+      "hybrid_recall_at_10_min": 0.95
+    }
+  }
+}
