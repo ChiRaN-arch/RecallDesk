@@ -38,6 +38,14 @@ pub mod protocol;
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub mod reusable_protocol;
+#[cfg(all(
+    windows,
+    feature = "onnx-runtime",
+    feature = "test-hooks",
+    debug_assertions
+))]
+#[doc(hidden)]
+pub mod reusable_worker;
 #[doc(hidden)]
 pub mod worker;
 pub use worker::{ManagedInferenceResult, SyntheticInferenceWorker};

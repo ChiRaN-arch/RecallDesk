@@ -20,6 +20,30 @@ fn main() {
         }
         return;
     }
+    #[cfg(all(
+        windows,
+        feature = "onnx-runtime",
+        feature = "test-hooks",
+        debug_assertions
+    ))]
+    if std::env::args().nth(2).as_deref() == Some("--minilm-reuse") {
+        if recalldesk_inference::reusable_worker::run_worker().is_err() {
+            std::process::exit(2);
+        }
+        return;
+    }
+    #[cfg(all(
+        windows,
+        feature = "onnx-runtime",
+        feature = "test-hooks",
+        debug_assertions
+    ))]
+    if std::env::args().nth(2).as_deref() == Some("--synthetic-reuse") {
+        if recalldesk_inference::reusable_worker::run_synthetic_fixture_worker().is_err() {
+            std::process::exit(2);
+        }
+        return;
+    }
     #[cfg(all(windows, feature = "onnx-runtime"))]
     if matches!(
         std::env::args().nth(2).as_deref(),

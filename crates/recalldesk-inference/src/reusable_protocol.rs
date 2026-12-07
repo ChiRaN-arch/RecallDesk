@@ -432,7 +432,7 @@ pub fn write_frame(writer: &mut impl Write, payload: &[u8]) -> Result<(), Error>
         .map_err(|_| Error::InvalidRequest("v2 pipe write"))
 }
 
-pub fn read_frame(reader: &mut impl Read) -> Result<Vec<u8>, Error> {
+pub fn read_frame(reader: &mut (impl Read + ?Sized)) -> Result<Vec<u8>, Error> {
     let mut header = [0u8; protocol::HEADER_BYTES];
     reader
         .read_exact(&mut header)

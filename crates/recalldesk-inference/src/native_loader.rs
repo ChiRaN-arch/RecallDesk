@@ -113,7 +113,7 @@ fn clean_path(path: &Path) -> bool {
         .any(|part| part == [b'.' as u16] || part == [b'.' as u16, b'.' as u16])
 }
 
-fn reparse_free(path: &Path) -> Result<(), Error> {
+pub(crate) fn reparse_free(path: &Path) -> Result<(), Error> {
     if !clean_path(path) {
         return Err(rejected());
     }
@@ -157,7 +157,7 @@ fn identity(file: &File) -> Result<Identity, Error> {
     })
 }
 
-fn open_locked(path: &Path) -> Result<File, Error> {
+pub(crate) fn open_locked(path: &Path) -> Result<File, Error> {
     if !clean_path(path)
         || std::fs::symlink_metadata(path)
             .map_err(|_| rejected())?
@@ -189,7 +189,7 @@ fn open_locked(path: &Path) -> Result<File, Error> {
     Ok(file)
 }
 
-fn lock_directory(path: &Path) -> Result<File, Error> {
+pub(crate) fn lock_directory(path: &Path) -> Result<File, Error> {
     let name = wide(path.as_os_str());
     let handle = unsafe {
         CreateFileW(

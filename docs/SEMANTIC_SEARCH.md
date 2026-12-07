@@ -1676,6 +1676,66 @@ untouched. No new measurements were run for this analysis; the recorded
 D.4.A.2 instrumentation and source trace are the evidence, and the 383.309 ms
 residual remains an unresolved measurement target.
 
+### M6.B.3.D.4.B.2.B contained reusable-session smoke (2026-12-07)
+
+The debug + `onnx-runtime test-hooks` prototype uses v2 IPC through the
+existing verified `OwnedWorker` AppContainer/Job Object launcher. One global
+slot owns a serial worker, parent runtime file/directory locks, the verified
+package borrow, a staged model and directory read lock, the worker-SID model
+ACE, and standing ledger reservations. The worker independently verifies the
+pinned ORT pair and staged MiniLM bytes/graph, then creates one retained
+CPU-only environment/session. Request tensors are local to one execution;
+the model buffer stays with the session. The loaded-module audit still runs
+after session creation and every request. Production v1 dispatch is unchanged.
+
+The pinned 23,046,789-byte `onnx/model_quint8_avx2.onnx` SHA-256 was
+`b941bf19f1f1283680f449fa6a7336bb5600bdcd5f84d10ddc5cd72218a0fd21`.
+The complete 10-artifact package, tokenizer and graph passed the existing
+offline validation. Manifest, `tokenizer.json`, and `vocab.txt` SHA-256 were
+`812d371a280b8461ef7aec7a57e8da7f93179ab1e77f82abb4492145fa25aa7c`,
+`be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037`,
+and `07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3`.
+The pinned ORT core/helper hashes were
+`0c42dc4e278f0968fdf9ebf1b1e54a74c657a9942e70803e453c91993451cf4c`
+and `e45d471ea2a842b268c51291b96d53568b0dae10807f43d1fb7dc0eb84e83723`.
+The tested debug worker SHA-256 was
+`95fd6965f896d94622fc5252b04a582d025571fa3a54ae3a687f28e63673f983`,
+read by the test immediately before launch.
+The local source/lock fingerprint was
+`8e135ade791d46988aba2564767f8a5702bebfe2e50a24d1486cd97e144ec793`:
+SHA-256 over UTF-8 relative path, NUL, and file bytes for `Cargo.lock`,
+the changed Rust files, existing `worker.rs`, and `tests/worker.rs` in
+lexicographic order. It identifies an uncommitted local build context.
+
+The final fixed-input smoke used one PID (`13264`) and session marker
+(`56968446214145`) for queued 8/64-token requests and a 128-token request.
+Every output had 384 finite approximately unit-normalized values. The maximum
+absolute difference from separately launched v1 fresh-worker outputs was
+0.00000000 for each input (tolerance `1e-5`). Cold launch through session
+readiness was **2,659.890 ms**. Warm parent exchange through validated result
+reservation was **418.400, 412.715 and 423.926 ms** for 8, 64 and 128
+tokens. This is one smoke run, not a p95 or benchmark. All three observed
+warm times exceed the existing 250 ms target; D.4.B.2.C must investigate
+and report that miss without changing the budget.
+
+Contained synthetic v2 tests passed two serial exchanges and the 32-request
+recycle in one PID, plus cancellation, deadline, crash and malformed-frame
+cleanup. Actual MiniLM cancellation and one-second deadline tests passed with
+a fixed two-second execution delay. A real 60-second idle expiry confirmed
+worker exit, ACE revocation, owned-stage deletion and zero final ledger.
+An injected stage-deletion failure kept the worker charge and owned stage
+quarantined after confirmed exit and ACE removal; confirmed retry released
+them. The normal smoke confirmed worker exit, stage removal and zero final
+ledger after result/package release. No acquisition, retrieval benchmark,
+production reuse or cross-worker verification cache was added.
+
+Remaining D.4.B.2 acceptance work includes multi-run p50/p95 and throughput,
+IPC residual and commit/RSS instrumentation, real 10-minute lifetime evidence,
+startup/model/session fault injection, artifact replacement and update
+invalidation, and parent-crash recovery. The debug-root and release blockers
+in `WORKER_TRUST.md` remain. D.4.B.2.C can build on this test-only path;
+production activation is still denied.
+
 ### Reproducible synthetic retrieval benchmark
 
 Use a checked-in generator specification (not generated model files), fixed

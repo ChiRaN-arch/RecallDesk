@@ -174,6 +174,92 @@ fn outlet(outlet: &ort::value::Outlet, name: &str, output: bool) -> bool {
     }
 }
 
+/// One contained worker owns this environment and session for its bounded
+/// lifetime. Per-request tensors and outputs are local to `run` and dropped
+/// before the next request is read.
+#[cfg(all(feature = "test-hooks", debug_assertions))]
+pub(crate) struct ReusableMiniLmSession {
+    _environment: ort::environment::Environment,
+    session: Session,
+}
+
+#[cfg(all(feature = "test-hooks", debug_assertions))]
+impl ReusableMiniLmSession {
+    pub(crate) fn create(model_bytes: &[u8]) -> Result<Self, Error> {
+        let environment = ort::init_from(crate::native_loader::pinned_runtime_path()?)
+            .map_err(|_| Error::ArtifactRejected)?
+            .with_telemetry(false)
+            .with_execution_providers([CPU::default().build()])
+            .build()
+            .map_err(|_| Error::WorkerFailed)?;
+        let session = Session::builder(&environment)
+            .map_err(|_| Error::WorkerFailed)?
+            .with_execution_providers([CPU::default().build()])
+            .map_err(|_| Error::WorkerFailed)?
+            .with_intra_threads(1)
+            .map_err(|_| Error::WorkerFailed)?
+            .with_parallel_execution(false)
+            .map_err(|_| Error::WorkerFailed)?
+            .with_optimization_level(GraphOptimizationLevel::Disable)
+            .map_err(|_| Error::WorkerFailed)?
+            .with_memory_pattern(false)
+            .map_err(|_| Error::WorkerFailed)?
+            .commit_from_memory(model_bytes)
+            .map_err(|_| Error::WorkerFailed)?;
+        if session.inputs().len() != 3
+            || session.outputs().len() != 1
+            || !outlet(&session.inputs()[0], "input_ids", false)
+            || !outlet(&session.inputs()[1], "attention_mask", false)
+            || !outlet(&session.inputs()[2], "token_type_ids", false)
+            || !outlet(&session.outputs()[0], "last_hidden_state", true)
+        {
+            return Err(Error::IncompatibleModel);
+        }
+        Ok(Self {
+            _environment: environment,
+            session,
+        })
+    }
+
+    pub(crate) fn run(
+        &mut self,
+        input_ids: Vec<i64>,
+        attention_mask: Vec<i64>,
+        token_type_ids: Vec<i64>,
+    ) -> Result<Vec<f32>, Error> {
+        if input_ids.len() != SEQUENCE
+            || attention_mask.len() != SEQUENCE
+            || token_type_ids.len() != SEQUENCE
+        {
+            return Err(Error::InvalidRequest("MiniLM tensor shape"));
+        }
+        let ids =
+            Tensor::from_array(([BATCH, SEQUENCE], input_ids)).map_err(|_| Error::WorkerFailed)?;
+        let mask_for_pool = attention_mask.clone();
+        let mask = Tensor::from_array(([BATCH, SEQUENCE], attention_mask))
+            .map_err(|_| Error::WorkerFailed)?;
+        let types = Tensor::from_array(([BATCH, SEQUENCE], token_type_ids))
+            .map_err(|_| Error::WorkerFailed)?;
+        let outputs = self
+            .session
+            .run(ort::inputs!["input_ids" => &ids, "attention_mask" => &mask, "token_type_ids" => &types])
+            .map_err(|_| Error::WorkerFailed)?;
+        if outputs.len() != 1 {
+            return Err(Error::InvalidEmbedding("MiniLM output count"));
+        }
+        let (shape, values) = outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|_| Error::InvalidEmbedding("MiniLM output type"))?;
+        if shape.as_ref() != [BATCH as i64, SEQUENCE as i64, DIMENSIONS as i64]
+            || values.len() != BATCH * SEQUENCE * DIMENSIONS
+            || values.iter().any(|value| !value.is_finite())
+        {
+            return Err(Error::InvalidEmbedding("MiniLM output shape"));
+        }
+        pool_normalize(values, &mask_for_pool)
+    }
+}
+
 /// Runs the verified model and returns the final normalized 384-float embedding.
 #[cfg(any(not(feature = "test-hooks"), test))]
 pub(crate) fn execute(

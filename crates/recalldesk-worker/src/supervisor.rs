@@ -374,6 +374,116 @@ impl OwnedWorker {
         }
     }
 
+    /// Test-hook transport for a serial, reusable worker. Unlike `exchange`,
+    /// both pipe ends return to this owner after a completed exchange. An
+    /// incomplete exchange leaves them in supervised I/O threads for shutdown.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn exchange_reusable<P: WorkerProtocol, C: CancellationToken>(
+        &mut self,
+        request: Vec<u8>,
+        limits: TransportLimits,
+        cancellation: &C,
+        deadline: Duration,
+        protocol: P,
+    ) -> Result<Vec<u8>, SupervisionError<P::Error>> {
+        if request.len() > limits.max_request_bytes {
+            return Err(SupervisionError::RequestTooLarge);
+        }
+        if cancellation.is_cancelled() {
+            return Err(SupervisionError::Cancelled);
+        }
+        let started = Instant::now();
+        if deadline.is_zero() {
+            return Err(SupervisionError::TimedOut);
+        }
+        let stdin = self
+            .stdin
+            .take()
+            .ok_or(SupervisionError::EndpointsUnavailable)?;
+        let stdout = self
+            .stdout
+            .take()
+            .ok_or(SupervisionError::EndpointsUnavailable)?;
+        let protocol = Arc::new(protocol);
+        let (write_tx, write_rx) = mpsc::sync_channel(1);
+        let write_protocol = Arc::clone(&protocol);
+        let writer = thread::Builder::new()
+            .name("reusable-worker-stdin".into())
+            .spawn(move || {
+                let mut stdin = stdin;
+                let result =
+                    write_protocol.write_request(&mut *stdin, &request, limits.max_request_bytes);
+                let _ = write_tx.send((result, stdin));
+            })
+            .map_err(|_| SupervisionError::IoThreadUnavailable)?;
+        self.io_threads.push(writer);
+        let (read_tx, read_rx) = mpsc::sync_channel(1);
+        let read_protocol = Arc::clone(&protocol);
+        let reader = thread::Builder::new()
+            .name("reusable-worker-stdout".into())
+            .spawn(move || {
+                let mut stdout = stdout;
+                let result = read_protocol.read_response(&mut *stdout, limits.max_response_bytes);
+                let _ = read_tx.send((result, stdout));
+            })
+            .map_err(|_| SupervisionError::IoThreadUnavailable)?;
+        self.io_threads.push(reader);
+
+        let mut written = None;
+        let mut received = None;
+        loop {
+            if cancellation.is_cancelled() {
+                return Err(SupervisionError::Cancelled);
+            }
+            if started.elapsed() >= deadline {
+                return Err(SupervisionError::TimedOut);
+            }
+            if written.is_none() {
+                match write_rx.try_recv() {
+                    Ok((Ok(()), pipe)) => written = Some(pipe),
+                    Ok((Err(error), _)) => return Err(SupervisionError::Transport(error)),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        return Err(SupervisionError::IoThreadUnavailable);
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
+            if received.is_none() {
+                match read_rx.try_recv() {
+                    Ok((Ok(response), pipe)) => {
+                        if response.len() > limits.max_response_bytes {
+                            return Err(SupervisionError::ResponseTooLarge);
+                        }
+                        received = Some((response, pipe));
+                    }
+                    Ok((Err(error), _)) => return Err(SupervisionError::Transport(error)),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        return Err(SupervisionError::IoThreadUnavailable);
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
+            if written.is_some() && received.is_some() {
+                let Some(stdin) = written.take() else {
+                    return Err(SupervisionError::IoThreadUnavailable);
+                };
+                let Some((response, stdout)) = received.take() else {
+                    return Err(SupervisionError::IoThreadUnavailable);
+                };
+                // Both I/O operations are finished. Join their handles before
+                // returning the endpoints for another request.
+                for handle in self.io_threads.drain(..) {
+                    let _ = handle.join();
+                }
+                self.stdin = Some(stdin);
+                self.stdout = Some(stdout);
+                return Ok(response);
+            }
+            thread::sleep(POLL_INTERVAL.min(deadline.saturating_sub(started.elapsed())));
+        }
+    }
+
     fn wait_for_exit_after_disconnect<E, C: CancellationToken>(
         &mut self,
         cancellation: &C,

@@ -743,6 +743,349 @@ fn acquired_minilm_executes_contained_cpu_session() {
     assert!(!staged.join("model.onnx").exists());
 }
 
+#[cfg(all(
+    windows,
+    feature = "onnx-runtime",
+    feature = "test-hooks",
+    debug_assertions
+))]
+#[test]
+#[ignore = "requires the already acquired pinned MiniLM model and verified ORT runtime"]
+fn acquired_minilm_reuses_one_contained_session_with_fresh_parity() {
+    use recalldesk_inference::{
+        Artifact, ArtifactStream, NativeRuntimeWorker, OfflineArtifactSource, ResourceCategory,
+        ResourceLedger, ResourceLedgerLimits,
+        reusable_worker::{ReusableMiniLmWorker, SyntheticInput, synthetic_encoding},
+        worker::minilm_sync_probe,
+    };
+    use sha2::{Digest, Sha256};
+    use std::{fs::File, path::PathBuf, time::Instant};
+    struct LocalSource(PathBuf);
+    impl OfflineArtifactSource for LocalSource {
+        fn open(&self, artifact: &Artifact) -> Result<ArtifactStream, Error> {
+            Ok(ArtifactStream {
+                name: artifact.name.clone(),
+                reader: Box::new(
+                    File::open(self.0.join(&artifact.name)).map_err(|_| Error::ArtifactRejected)?,
+                ),
+            })
+        }
+    }
+    let _guard = native_lock();
+    let worker_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/debug/recalldesk-inference-worker.exe");
+    let worker_hash = Sha256::digest(std::fs::read(&worker_path).unwrap());
+    eprintln!(
+        "D.4.B.2.B worker_sha256={}",
+        worker_hash
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
+    let package = recalldesk_inference::minilm::prepare(
+        &LocalSource(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/model-acquisition/sentence-transformers--all-MiniLM-L6-v2"),
+        ),
+        &ledger,
+        &Cancellation::default(),
+    )
+    .unwrap();
+    let cold_started = Instant::now();
+    let mut reusable =
+        ReusableMiniLmWorker::launch(&package, &ledger, &Cancellation::default()).unwrap();
+    assert!(matches!(
+        ReusableMiniLmWorker::launch(&package, &ledger, &Cancellation::default()),
+        Err(Error::ResourceExhausted)
+    ));
+    let cold = cold_started.elapsed();
+    let pid = reusable.worker_pid();
+    let marker = reusable.session_marker();
+    let staged_model = reusable.staged_model_path();
+    assert!(staged_model.is_file());
+    assert!(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&staged_model)
+            .is_err()
+    );
+    let mask = minilm_sync_probe::model_sid_read_mask(&staged_model, reusable.appcontainer_sid())
+        .unwrap()
+        .expect("worker SID exact-file ACE");
+    assert_ne!(mask & 1, 0);
+    assert_eq!(mask & (2 | 4 | 0x10000 | 0x40000 | 0x80000), 0);
+    assert_eq!(
+        ledger
+            .snapshot()
+            .unwrap()
+            .current
+            .get(ResourceCategory::WorkerMemory)
+            .0,
+        256 * 1024 * 1024
+    );
+    let mut warm = Vec::new();
+    let mut reusable_vectors = Vec::new();
+    let pair = reusable
+        .infer_pair_synthetic(
+            SyntheticInput {
+                active_tokens: 8,
+                variant: 0,
+            },
+            SyntheticInput {
+                active_tokens: 64,
+                variant: 1,
+            },
+            &Cancellation::default(),
+        )
+        .unwrap();
+    let third = reusable
+        .infer_synthetic(
+            SyntheticInput {
+                active_tokens: 128,
+                variant: 2,
+            },
+            &Cancellation::default(),
+        )
+        .unwrap();
+    for result in pair.into_iter().chain(std::iter::once(third)) {
+        assert_eq!(result.worker_pid, pid);
+        assert_eq!(result.session_marker, marker);
+        assert_eq!(result.len(), 384);
+        let norm = result
+            .iter()
+            .map(|v| f64::from(*v) * f64::from(*v))
+            .sum::<f64>()
+            .sqrt();
+        assert!((norm - 1.0).abs() < 0.01);
+        warm.push(result.elapsed);
+        reusable_vectors.push(result.to_vec());
+        drop(result);
+    }
+    reusable.close().unwrap();
+    assert!(reusable.worker_exited());
+    assert!(!staged_model.exists());
+    drop(reusable);
+    for ((active_tokens, variant), values) in [(8, 0), (64, 1), (128, 2)]
+        .into_iter()
+        .zip(reusable_vectors.iter())
+    {
+        let input = SyntheticInput {
+            active_tokens,
+            variant,
+        };
+        let encoding = synthetic_encoding(input, &ledger).unwrap();
+        let fresh = NativeRuntimeWorker::infer_minilm(
+            &package,
+            &encoding,
+            &ledger,
+            &Cancellation::default(),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        let max_abs = values
+            .iter()
+            .zip(fresh.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(max_abs <= 1e-5, "fresh/reuse max abs difference={max_abs}");
+        eprintln!("D.4.B.2.B tokens={active_tokens} max_abs={max_abs:.8}");
+        drop((fresh, encoding));
+    }
+    drop(package);
+    assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
+    eprintln!(
+        "D.4.B.2.B cold_ms={:.3} warm_ms={:?} pid={pid} session_marker={marker}",
+        cold.as_secs_f64() * 1000.0,
+        warm.iter()
+            .map(|x| x.as_secs_f64() * 1000.0)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[cfg(all(
+    windows,
+    feature = "onnx-runtime",
+    feature = "test-hooks",
+    debug_assertions
+))]
+#[test]
+#[ignore = "requires the already acquired pinned MiniLM model and verified ORT runtime"]
+fn acquired_minilm_reuse_cancellation_and_deadline_reap() {
+    use recalldesk_inference::{
+        Artifact, ArtifactStream, OfflineArtifactSource, ResourceLedger, ResourceLedgerLimits,
+        reusable_worker::{ReusableMiniLmWorker, SyntheticInput},
+    };
+    use std::{fs::File, path::PathBuf};
+    struct LocalSource(PathBuf);
+    impl OfflineArtifactSource for LocalSource {
+        fn open(&self, artifact: &Artifact) -> Result<ArtifactStream, Error> {
+            Ok(ArtifactStream {
+                name: artifact.name.clone(),
+                reader: Box::new(
+                    File::open(self.0.join(&artifact.name)).map_err(|_| Error::ArtifactRejected)?,
+                ),
+            })
+        }
+    }
+    let _guard = native_lock();
+    let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
+    let package = recalldesk_inference::minilm::prepare(
+        &LocalSource(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/model-acquisition/sentence-transformers--all-MiniLM-L6-v2"),
+        ),
+        &ledger,
+        &Cancellation::default(),
+    )
+    .unwrap();
+    let input = SyntheticInput {
+        active_tokens: 8,
+        variant: 0,
+    };
+    let mut worker =
+        ReusableMiniLmWorker::launch_delayed(&package, &ledger, &Cancellation::default()).unwrap();
+    let staged = worker.staged_model_path();
+    let cancellation = Cancellation::default();
+    let trigger = cancellation.clone();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        trigger.cancel();
+    });
+    assert!(matches!(
+        worker.infer_synthetic(input, &cancellation),
+        Err(Error::Cancelled)
+    ));
+    canceller.join().unwrap();
+    assert!(!staged.exists());
+    drop(worker);
+    let mut worker =
+        ReusableMiniLmWorker::launch_delayed(&package, &ledger, &Cancellation::default()).unwrap();
+    let staged = worker.staged_model_path();
+    assert!(matches!(
+        worker.infer_synthetic(input, &Cancellation::default()),
+        Err(Error::WorkerTimedOut)
+    ));
+    assert!(!staged.exists());
+    drop(worker);
+    drop(package);
+    assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
+}
+
+#[cfg(all(
+    windows,
+    feature = "onnx-runtime",
+    feature = "test-hooks",
+    debug_assertions
+))]
+#[test]
+#[ignore = "requires the already acquired pinned MiniLM model and verified ORT runtime"]
+fn acquired_minilm_reuse_quarantines_unconfirmed_stage_deletion() {
+    use recalldesk_inference::{
+        Artifact, ArtifactStream, OfflineArtifactSource, ResourceCategory, ResourceLedger,
+        ResourceLedgerLimits, reusable_worker::ReusableMiniLmWorker, worker::minilm_sync_probe,
+    };
+    use std::{fs::File, path::PathBuf};
+    struct LocalSource(PathBuf);
+    impl OfflineArtifactSource for LocalSource {
+        fn open(&self, artifact: &Artifact) -> Result<ArtifactStream, Error> {
+            Ok(ArtifactStream {
+                name: artifact.name.clone(),
+                reader: Box::new(
+                    File::open(self.0.join(&artifact.name)).map_err(|_| Error::ArtifactRejected)?,
+                ),
+            })
+        }
+    }
+    let _guard = native_lock();
+    let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
+    let package = recalldesk_inference::minilm::prepare(
+        &LocalSource(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/model-acquisition/sentence-transformers--all-MiniLM-L6-v2"),
+        ),
+        &ledger,
+        &Cancellation::default(),
+    )
+    .unwrap();
+    let mut worker =
+        ReusableMiniLmWorker::launch(&package, &ledger, &Cancellation::default()).unwrap();
+    let model = worker.staged_model_path();
+    let sid = worker.appcontainer_sid().to_owned();
+    worker.simulate_delete_failure_once();
+    assert_eq!(worker.close(), Err(Error::CleanupUnconfirmed));
+    assert!(worker.worker_exited());
+    assert!(model.is_file());
+    assert_eq!(
+        minilm_sync_probe::model_sid_read_mask(&model, &sid).unwrap(),
+        None
+    );
+    assert_eq!(
+        ledger
+            .snapshot()
+            .unwrap()
+            .current
+            .get(ResourceCategory::WorkerMemory)
+            .0,
+        256 * 1024 * 1024
+    );
+    worker.close().unwrap();
+    assert!(!model.exists());
+    drop(worker);
+    drop(package);
+    assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
+}
+
+#[cfg(all(
+    windows,
+    feature = "onnx-runtime",
+    feature = "test-hooks",
+    debug_assertions
+))]
+#[test]
+#[ignore = "requires pinned MiniLM/ORT and a real 60-second idle expiry"]
+fn acquired_minilm_reuse_expires_idle_worker() {
+    use recalldesk_inference::{
+        Artifact, ArtifactStream, OfflineArtifactSource, ResourceLedger, ResourceLedgerLimits,
+        reusable_worker::ReusableMiniLmWorker,
+    };
+    use std::{fs::File, path::PathBuf};
+    struct LocalSource(PathBuf);
+    impl OfflineArtifactSource for LocalSource {
+        fn open(&self, artifact: &Artifact) -> Result<ArtifactStream, Error> {
+            Ok(ArtifactStream {
+                name: artifact.name.clone(),
+                reader: Box::new(
+                    File::open(self.0.join(&artifact.name)).map_err(|_| Error::ArtifactRejected)?,
+                ),
+            })
+        }
+    }
+    let _guard = native_lock();
+    let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
+    let package = recalldesk_inference::minilm::prepare(
+        &LocalSource(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/model-acquisition/sentence-transformers--all-MiniLM-L6-v2"),
+        ),
+        &ledger,
+        &Cancellation::default(),
+    )
+    .unwrap();
+    let mut worker =
+        ReusableMiniLmWorker::launch(&package, &ledger, &Cancellation::default()).unwrap();
+    let stage = worker.staged_model_path();
+    std::thread::sleep(Duration::from_millis(
+        recalldesk_inference::reusable_protocol::IDLE_MS + 150,
+    ));
+    assert_eq!(worker.poll(), Err(Error::WorkerTimedOut));
+    assert!(worker.worker_exited());
+    assert!(!stage.exists());
+    drop(worker);
+    drop(package);
+    assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
+}
+
 #[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
 #[test]
 fn actual_contained_add_tensor_results() {

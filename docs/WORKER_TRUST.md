@@ -158,6 +158,22 @@ worker's initial validation, removing the loaded-module audit, or weakening
 AppContainer/Job Object supervision. This note changes no runtime behavior;
 the writable debug-root and release trust gates above still apply.
 
+### M6.B.3.D.4.B.2.B test-only reusable worker
+
+The debug + `onnx-runtime test-hooks` path now retains one contained worker,
+its exact parent runtime handles, staged model/directory read locks, worker-SID
+model ACE, ORT session and ledger reservation across bounded serial requests.
+It uses v2 IPC; v1 production dispatch and the fresh-worker reference stay
+unchanged. Parent and worker independently validate pinned artifacts on worker
+creation, and the worker repeats the loaded-module audit after every execution.
+Confirmed process/I/O exit precedes ACE revocation; the stage locks are then
+released for deletion. Unconfirmed cleanup quarantines ownership and charges.
+The stage is a new exact application-owned synthetic directory; no
+user-selected root is eligible. See the
+[contained smoke evidence](SEMANTIC_SEARCH.md#m6b3d4b2b-contained-reusable-session-smoke-2026-12-07).
+This prototype does not authenticate writable debug build roots, resolve the
+startup/image-mapping race, or satisfy protected-installation release policy.
+
 ## Windows verification (2026-12-05)
 
 The G.3 baseline was 325 extractor tests passing with one ignored and 427

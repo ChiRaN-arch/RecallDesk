@@ -194,6 +194,51 @@ impl VerifiedMiniLm {
         Ok(root)
     }
 
+    /// Reusable test worker staging never removes a prior session directory.
+    /// A collision fails closed, preserving any quarantined owned fixture.
+    #[cfg(all(
+        windows,
+        feature = "onnx-runtime",
+        feature = "test-hooks",
+        debug_assertions
+    ))]
+    pub(crate) fn stage_debug_package_reusable(
+        &self,
+        session_id: u64,
+    ) -> Result<std::path::PathBuf, Error> {
+        let debug = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/debug")
+            .canonicalize()
+            .map_err(|_| Error::ArtifactRejected)?;
+        crate::native_loader::reparse_free(&debug)?;
+        let root = debug.join(format!("recalldesk-minilm-package-{session_id}"));
+        std::fs::create_dir(&root).map_err(|_| Error::ArtifactRejected)?;
+        let stage = (|| {
+            for artifact in &self.manifest().artifacts {
+                let path = root.join(&artifact.name);
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|_| Error::ArtifactRejected)?;
+                }
+                std::fs::write(
+                    path,
+                    self.artifact(&artifact.name)
+                        .ok_or(Error::ArtifactRejected)?,
+                )
+                .map_err(|_| Error::ArtifactRejected)?;
+            }
+            std::fs::write(root.join("model.onnx"), self.model_bytes()?)
+                .map_err(|_| Error::ArtifactRejected)
+        })();
+        if let Err(error) = stage {
+            return Err(if std::fs::remove_dir_all(&root).is_ok() {
+                error
+            } else {
+                Error::CleanupUnconfirmed
+            });
+        }
+        Ok(root)
+    }
+
     #[cfg(all(windows, feature = "onnx-runtime"))]
     pub(crate) fn grant_debug_model_read(
         root: &std::path::Path,
