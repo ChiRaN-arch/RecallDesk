@@ -2759,6 +2759,8 @@ name = "recalldesk-inference"
 version = "0.1.0"
 dependencies = [
  "ort",
+ "recalldesk-database",
+ "recalldesk-fulltext",
  "recalldesk-worker",
  "sha2",
  "unicode-normalization",

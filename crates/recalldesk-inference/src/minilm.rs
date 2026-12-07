@@ -172,9 +172,10 @@ impl VerifiedMiniLm {
     /// Stage verified assets in the debug worker's controlled directory. The
     /// worker reopens and rehashes every file; this is not a production path.
     #[cfg(all(windows, feature = "onnx-runtime"))]
-    pub(crate) fn stage_debug_package(&self) -> Result<std::path::PathBuf, Error> {
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/debug/recalldesk-minilm-package");
+    pub(crate) fn stage_debug_package(&self, request_id: u64) -> Result<std::path::PathBuf, Error> {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/debug/recalldesk-minilm-package-{request_id}"
+        ));
         let _ = std::fs::remove_dir_all(&root);
         for artifact in &self.manifest().artifacts {
             let path = root.join(&artifact.name);
@@ -194,11 +195,17 @@ impl VerifiedMiniLm {
     }
 
     #[cfg(all(windows, feature = "onnx-runtime"))]
-    pub(crate) fn grant_debug_model_read(root: &std::path::Path) -> Result<(), Error> {
+    pub(crate) fn grant_debug_model_read(
+        root: &std::path::Path,
+        appcontainer_sid: &str,
+    ) -> Result<(), Error> {
+        if !valid_appcontainer_sid(appcontainer_sid) {
+            return Err(Error::WorkerTrustRejected);
+        }
         let model = root.join("model.onnx");
         let status = std::process::Command::new("icacls.exe")
             .arg(&model)
-            .args(["/grant", "*S-1-15-2-1:R"])
+            .args(["/grant", &format!("*{appcontainer_sid}:R")])
             .status()
             .map_err(|_| Error::ArtifactRejected)?;
         if status.success() {
@@ -209,11 +216,17 @@ impl VerifiedMiniLm {
     }
 
     #[cfg(all(windows, feature = "onnx-runtime"))]
-    pub(crate) fn revoke_debug_model_read(root: &std::path::Path) -> Result<(), Error> {
+    pub(crate) fn revoke_debug_model_read(
+        root: &std::path::Path,
+        appcontainer_sid: &str,
+    ) -> Result<(), Error> {
+        if !valid_appcontainer_sid(appcontainer_sid) {
+            return Err(Error::CleanupUnconfirmed);
+        }
         let model = root.join("model.onnx");
         let status = std::process::Command::new("icacls.exe")
             .arg(&model)
-            .args(["/remove", "*S-1-15-2-1"])
+            .args(["/remove", &format!("*{appcontainer_sid}")])
             .status()
             .map_err(|_| Error::CleanupUnconfirmed)?;
         if status.success() {
@@ -224,12 +237,29 @@ impl VerifiedMiniLm {
     }
 
     #[cfg(all(windows, feature = "onnx-runtime"))]
-    pub(crate) fn cleanup_debug_package() -> Result<(), Error> {
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/debug/recalldesk-minilm-package");
-        Self::revoke_debug_model_read(&root)?;
+    pub(crate) fn cleanup_debug_package(root: &std::path::Path) -> Result<(), Error> {
         std::fs::remove_dir_all(root).map_err(|_| Error::CleanupUnconfirmed)
     }
+
+    #[cfg(all(windows, feature = "onnx-runtime"))]
+    pub(crate) fn cleanup_debug_package_for_sid(
+        root: &std::path::Path,
+        appcontainer_sid: &str,
+    ) -> Result<(), Error> {
+        Self::revoke_debug_model_read(root, appcontainer_sid)?;
+        std::fs::remove_dir_all(root).map_err(|_| Error::CleanupUnconfirmed)
+    }
+}
+
+#[cfg(all(windows, feature = "onnx-runtime"))]
+fn valid_appcontainer_sid(value: &str) -> bool {
+    value.len() <= 128
+        && value.strip_prefix("S-1-15-2-").is_some_and(|suffix| {
+            !suffix.is_empty()
+                && suffix.split('-').all(|component| {
+                    !component.is_empty() && component.bytes().all(|b| b.is_ascii_digit())
+                })
+        })
 }
 
 pub(crate) fn verify_staged_model(bytes: &[u8]) -> Result<(), Error> {
@@ -898,6 +928,16 @@ fn validate_graph(raw: &[u8]) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(windows, feature = "onnx-runtime"))]
+    #[test]
+    fn appcontainer_sid_validation_rejects_injection_and_non_appcontainer_values() {
+        assert!(valid_appcontainer_sid("S-1-15-2-123-456"));
+        assert!(!valid_appcontainer_sid("S-1-15-2-123-abc"));
+        assert!(!valid_appcontainer_sid("S-1-5-18"));
+        assert!(!valid_appcontainer_sid("S-1-15-2-123\\model.onnx"));
+        assert!(!valid_appcontainer_sid("S-1-15-2-"));
+    }
     use crate::{ResourceLedger, ResourceLedgerLimits};
 
     #[test]

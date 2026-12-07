@@ -118,11 +118,126 @@ not retrieval evidence. CLI tests export the fixture and evaluate an empty run.
 
 ## Scope and remaining work
 
-D.1 supplies dataset and evaluator foundations only. Run FTS/BM25, dense and
-hybrid comparisons later on identical candidates, recording retrieval limits
-and runtime/model/host evidence as required by `docs/SEMANTIC_SEARCH.md`.
+### Actual contained MiniLM quality run (M6.B.3.D.2)
+
+The benchmark-only `minilm_quality.py` adapter generates real vectors through
+the accepted `NativeRuntimeWorker::infer_minilm` path. Build matching developer
+binaries before the run, then keep those binaries unchanged while acquiring
+or reusing cache entries:
+
+```powershell
+cargo build --locked -p recalldesk-inference --features "onnx-runtime test-hooks" --bin recalldesk-inference-worker --example semantic_embeddings --example semantic_lexical
+python -B benchmarks/semantic/minilm_quality.py acquire --output target/semantic-minilm-quality
+python -B benchmarks/semantic/minilm_quality.py evaluate --output target/semantic-minilm-quality
+python -B -m unittest discover -s benchmarks/semantic -p "test_*.py" -v
+```
+
+The acquisition command is resumable: it validates every matching cache entry
+and runs inference only for missing or invalid entries. Keys include pinned
+model/tokenizer and runtime manifest digests, actual adapter/worker executable
+digests, corpus/query digests, input kind, ID and exact UTF-8 input digest.
+Entries are atomically replaced only after a complete vector is available.
+Every load requires 384 finite components, unit norm within 0.01, a 1–128-token
+count and matching identity. Invalid entries are counted and regenerated;
+failures are never cached as embeddings. A directory marker and exclusive
+acquisition lock prevent accidental adoption or concurrent writers. An abrupt
+parent/process kill can leave the lock; do not remove it while its acquisition
+is live. No automatic parent-crash recovery is implemented.
+
+All 600 passage bodies and 240 query texts are checked using the actual pinned
+tokenizer before inference. No title, category, relevance grade or document
+role is included in the embedding text. Overlength inputs are rejected, never
+truncated. The preflight and acquisition JSON files list every input, token
+count, failure and cache statistic. The driver stops on unconfirmed contained
+cleanup. Evaluation refuses incomplete embeddings and writes `incomplete.json`
+instead of silently reducing the common candidate/query universe.
+
+Each real embedding uses a fresh contained worker, with the existing
+AppContainer, exact-file SID grant/revocation, Job Object, CPU provider and
+256 MiB limit; cleanup and reservation restoration occur before the next
+request. The benchmark parent does not load ORT. Cache files contain only this
+invented dataset's benchmark embeddings and never enable personal persistence.
+
+Lexical retrieval calls the existing `FullTextEngine` and database-owned FTS5
+BM25 path, in an in-memory synthetic database with one enabled root and one
+segment per document. Its metadata fixtures follow the existing owned-fixture
+convention and are removed afterward. Whitespace parts are escaped as literal
+phrases and ANDed, preserving current lexical semantics without interpreting
+query text as application filters. Natural-language instruction words remain
+in that baseline: empty matches are reported, not repaired with OR or stopword
+tuning. Dense retrieval computes exact cosine over the same 600 documents.
+Both branches return at most **50** results, the existing full-text default cap.
+RRF uses fixed **k=60**, weights **1:1**, branch depth **50**, and stable document
+ID ties. Depth 50 was chosen to honor the existing cap before quality results,
+with no resource-limit increase or relevance-based parameter tuning.
+
+Only after retrieval finishes does the existing evaluator read the fixed qrels.
+The output includes three scored `*.run.json` files, three `*.evaluation.json`
+files, `summary.json` with category breakdowns and the three lowest-nDCG
+queries per system, and `initial-acquisition.json` preserving acquisition
+evidence before a cache-resume check. All query entries remain in each run;
+zero-result queries and missing embeddings are reported separately.
+
+The acquisition duration includes sequential process startup, model staging,
+verification, session creation and cleanup for every input. It is not a warm
+query-latency benchmark. The documented 30-run latency, scale and memory gates
+still need separate measurements. The broad ORT DLL ACL remains an M12
+protected-installation production blocker.
+
+D.1 supplies the dataset/evaluator; D.2 records the first actual MiniLM,
+existing-FTS5 and fixed-RRF quality comparison. The measured report is
+[`results/minilm-d2-20261207.json`](results/minilm-d2-20261207.json), with analysis
+in `docs/SEMANTIC_SEARCH.md`. Further candidate comparisons must use the same
+fixtures and record runtime/model/host evidence.
 Multilingual fixtures, authorization/scale probes, latency and memory sampling
 are separate later work. No quality, latency, memory or candidate-selection
 gate is claimed from the harness tests. Template repetition and small invented
 scenarios limit generalization; these scores cannot establish quality on
 personal documents. Existing production storage/runtime gates remain closed.
+
+### Targeted D.2.1 audit
+
+The [audit findings](../../docs/SEMANTIC_SEARCH_D2_AUDIT.md) and
+[`results/minilm-d2-audit-20261207.json`](results/minilm-d2-audit-20261207.json)
+preserve the original scorecard. The read-only audit validates cache/run
+identity, independent metrics/cosine/RRF, qrel mapping, reference tokenization
+and native lexical controls. It never invokes acquisition. Reference
+tokenization uses the already installed Python `tokenizers` package (measured
+0.22.2), an optional audit prerequisite, not an application dependency.
+No package/model download is part of the command.
+
+```powershell
+cargo build --locked -p recalldesk-inference --example semantic_tokenizer_audit
+python -B benchmarks/semantic/audit_minilm_d2.py --source target/semantic-minilm-d2-20261207 --output target/semantic-minilm-d2-audit-new --replay
+```
+
+Use a fresh output directory. Omit `--replay` for zero new inferences, or use
+`--replay-evidence <previous-audit.json>` to reuse the identical 12-input
+contained replay evidence. Do not rebuild the original worker/embedding
+adapter: their pinned hashes must still match D.2. The tokenizer diagnostic
+creates no ORT session. Replay does not establish independent reference
+embedding or FP32 parity; those remain explicit evidence gaps.
+
+### Independent MiniLM parity (D.2.2.A)
+
+The [24-input frozen plan](minilm-d22a-plan.json),
+[measured report](results/minilm-d22a-20261207.json) and
+[reference configuration/findings](../../docs/SEMANTIC_SEARCH_D22A_PARITY.md)
+record actual independent session/tokenizer/pooling comparisons. All 24 pass;
+both ranking checks have zero changes. No baseline/cache rewrite occurred.
+
+```powershell
+cargo build --locked -p recalldesk-inference --features "onnx-runtime test-hooks" --example semantic_reference
+python -B -m unittest discover -s benchmarks/semantic -p test_minilm_parity.py -v
+python -B benchmarks/semantic/minilm_parity.py run --output target/semantic-minilm-d22a-new
+```
+
+Use a new output directory. This invokes exactly 24 independent reference
+inferences and one model-access denial probe using the original containment
+policy. It uses installed NumPy 2.1.3/tokenizers 0.22.2 and the pinned ORT DLL,
+without importing Python ORT or adding production dependencies. The reference
+child refuses uncontained execution. The exclusive single-link worker copy
+must not already exist; failed runs retain it for inspection instead of
+adopting/removing unknown storage. No FP32 artifact was available in the
+inspected local locations; its acquisition requirements are documented without
+downloading it. Do not regenerate the checked-in plan or original embeddings.

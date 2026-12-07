@@ -239,6 +239,13 @@ impl OwnedWorker {
         self.process.id()
     }
 
+    #[cfg(windows)]
+    pub fn appcontainer_sid(&self) -> &str {
+        match &self.process {
+            ProcessBackend::Native(process) => process.appcontainer_sid(),
+        }
+    }
+
     pub fn try_wait(&mut self) -> Option<ExitStatus> {
         self.process.try_wait()
     }

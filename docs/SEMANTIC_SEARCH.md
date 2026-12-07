@@ -1194,6 +1194,112 @@ gate. Multilingual fixtures, candidate comparisons and measured latency,
 memory and scale/authorization evidence remain later work. The template
 judgments are not independent human assessments of real-document relevance.
 
+### M6.B.3.D.2 actual contained MiniLM retrieval quality (2026-12-07)
+
+The full English fixture ran through `NativeRuntimeWorker::infer_minilm`:
+**600 passage embeddings and 240 query embeddings**, with zero initial cache
+hits and no simulated vectors. The benchmark parent never loads ORT. Every
+request retains the existing AppContainer, exact-model SID grant/revocation,
+Job Object, 256 MiB limit and confirmed cleanup. The model is pinned
+`all-MiniLM-L6-v2@1110a243fdf4706b3f48f1d95db1a4f5529b4d41`,
+`model_quint8_avx2.onnx`, with the verified WordPiece tokenizer, mask-aware mean
+pooling, L2 normalization and ORT 1.31.0 CPU/API 31. No limits were increased.
+
+Host: Windows 11 build 26200, i5-1335U (10 cores/12 logical processors),
+16,401,280 KiB visible memory, existing High performance power mode. Acquisition
+took **1,700.73s (28m 20.73s)**, including sequential startup, staging,
+verification, session creation and cleanup. Ranking/evaluation took **41.55s**;
+combined measured time was **1,742.28s (29m 02.28s)**. These durations are not
+the separately proposed warm-query latency measurements.
+
+All 840 inputs passed preflight: **zero overlength documents/queries, zero
+failed embeddings, zero missing document/query embeddings and zero omitted
+query entries**. Maximum input length was 73 tokens including special tokens.
+All vectors had 384 finite components; maximum absolute norm error was
+`1.2965106432893947e-08`. A real resume run validated/reused all **840** cache
+entries in **2.44s**, with zero invalid records and **zero** new inferences.
+Keys include model/tokenizer/runtime manifests, worker/adapter binary digests,
+corpus/query fingerprints and input kind/ID/exact UTF-8 identity. No truncation
+or query exclusion occurred.
+
+The lexical adapter calls the **existing `FullTextEngine` and database-owned
+FTS5/BM25 service**, with one enabled synthetic root, one segment per document
+and an in-memory database. All systems use the same 600-document universe and
+all 240 queries. Input is passage body/query text, without titles, category
+labels or qrels. Literal whitespace parts are escaped and ANDed under the
+existing lexical policy; no stopword/OR tuning was added. Both branches use
+depth **50**, honoring the existing full-text default cap. Benchmark-only RRF
+fixes **k=60, weights 1:1**, with document-ID ties. Parameters were fixed before
+quality evaluation; qrels enter only after retrieval, for evaluation and
+failure inspection.
+
+| System              | Recall@1 | Recall@5 | Recall@10 | MRR@10 | nDCG@10 |
+| ------------------- | -------: | -------: | --------: | -----: | ------: |
+| Existing FTS5/BM25  |   0.0000 |   0.0000 |    0.0000 | 0.0000 |  0.0000 |
+| MiniLM exact cosine |   0.0507 |   0.3271 |    0.5111 | 0.2654 |  0.2850 |
+| Fixed RRF hybrid    |   0.0507 |   0.3271 |    0.5111 | 0.2654 |  0.2850 |
+
+Values are macro means over every query. Recall is the fraction of all relevant
+passages, not hit rate. The literal-AND baseline produced **180 empty result
+lists and 60 unanswered-ticket hits**, none relevant under the frozen qrels.
+Those zeroes remain in evaluation. This weak natural-language AND baseline
+does not establish how an OR/keyword adapter would perform. RRF changed
+top-ten orders on 13 queries but had the same measured relevance metrics;
+no result-driven ranking changes were made.
+
+Query-type results below apply to dense and RRF; lexical metrics are zero in
+every group. Each type contains 60 queries.
+
+| Query type         | Recall@1 | Recall@5 | Recall@10 | MRR@10 | nDCG@10 |
+| ------------------ | -------: | -------: | --------: | -----: | ------: |
+| Paraphrase         |   0.0000 |   0.5833 |    0.8750 | 0.2850 |  0.3909 |
+| Exact identifier   |   0.0833 |   0.1333 |    0.1667 | 0.1900 |  0.1278 |
+| Hard negative      |   0.0000 |   0.0917 |    0.2667 | 0.0821 |  0.0876 |
+| Technical document |   0.1194 |   0.5000 |    0.7361 | 0.5046 |  0.5336 |
+
+Presentation-category nDCG@10 for dense/RRF was 0.2867 for general documents
+(120 queries), 0.2489 for university material (40), 0.3204 for technical
+documentation (40) and 0.2804 for source code (40). Complete metrics by domain,
+presentation category, type, acceptance group and language, model/tokenizer/
+runtime hashes, host evidence and failure examples are in the
+[machine-readable measured report](../benchmarks/semantic/results/minilm-d2-20261207.json).
+Scored runs, per-query reports, vectors and logs remain in the ignored
+`target/semantic-minilm-d2-20261207/` benchmark directory.
+
+Representative observed failures:
+
+- `q-0009da4e55c22c92c399` asks for the approved internal-mail procedure.
+  Dense/RRF rank unanswered tickets for the requested and another entity,
+  then an unrelated rejected purchase rule. Both approved answers are missing
+  at ten. Lexical returns no results.
+- `q-063b6d9f446dc57f4a20` names queue record `RD-23E03B1FD31E`.
+  Dense/RRF rank a checksum example for another entity and obsolete citation
+  records, missing both relevant passages at ten.
+- `q-064ae991267bf3b41f4e` asks how to avoid a narrow intermediate sum.
+  Dense/RRF rank unanswered tickets and the expressly rejected narrow-sum
+  procedure; the approved widen-before-addition answers are absent at ten.
+
+**The proposed English quality gates are not met.** On acceptance groups
+(80 queries each, distinct from the 60-query types above), paraphrase dense
+nDCG@10 is **0.3865**, below 0.70, although its gain over this lexical baseline
+exceeds 0.10. Exact/rare-token hybrid Recall@10 is **0.34375**, below 0.95.
+No gate, fixture, judgment or RRF parameter was weakened in response.
+
+Targeted verification passed **22 Python tests**, **42 inference unit tests**
+(three acquired-artifact tests ignored) and **11 existing full-text tests**.
+Tests cover cache identity/corruption/dimensions/finiteness/norms, atomic resume,
+known cosine angles/ties, fixed RRF/depth, actual tokenizer overlength rejection
+and actual FTS5 synthetic membership/literal query handling. Strict affected
+Clippy, formatting and diff checks passed. See the
+[benchmark README](../benchmarks/semantic/README.md) for reproduction.
+
+D.2 execution is complete; model selection and production acceptance remain
+open. Template data and the literal-AND baseline limit generalization. Warm/cold
+latency, commit/peak memory, quantization loss versus same-model FP32,
+multilingual and scale/authorization evidence remain later work. The broad
+ORT DLL ACL remains an explicit **M12 protected-installation production
+blocker**. No E5 acquisition, personal data or production activation occurred.
+
 ### Reproducible synthetic retrieval benchmark
 
 Use a checked-in generator specification (not generated model files), fixed

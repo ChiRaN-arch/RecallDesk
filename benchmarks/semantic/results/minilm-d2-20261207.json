@@ -1,0 +1,1219 @@
+{
+  "dataset": {
+    "dataset_sha256": "89dbc39e305c06310777939113cc89f0702fdc211031721060833712069eaf6f",
+    "document_count": 600,
+    "files_sha256": {
+      "corpus.jsonl": "e76ccb2474a6bb8cbe3ff76fb8c7e4fa020d4e831efd44f998f549e748688a2a",
+      "qrels.jsonl": "2499af28b5c4a017f01e16abc15a5021a13650506aa473e6c995ebb7f2cf97d5",
+      "queries.jsonl": "d8613ba582f4db9b5736cb2f5cbade6a9bddda784ee5085d9ae25d4289595870"
+    },
+    "generator_version": "rd-semantic-english-v1",
+    "normalization": "Unicode NFC; LF line endings; UTF-8 canonical sorted-key JSONL with final LF",
+    "qrel_count": 520,
+    "query_count": 240,
+    "schema_version": "rd-semantic-dataset-v1",
+    "seed": "0x5244434D36334233",
+    "spec_sha256": {
+      "judgments.json": "bc8e94c722fea12c8fe93c4a86770355f0628d2734ae37df16c28939def7e65c",
+      "queries.json": "56956c8de6cd0fa0924c8c08b6259c3ba8c6042387e0611a36f75ba2c09003b9",
+      "spec.json": "fa7124fa98aee4dc1a5316007a1c700aa1a2b913b7ac716da74baed5cde1be5a"
+    }
+  },
+  "engine": {
+    "artifacts_sha256": {
+      "adapter_binary": "191760f0d2f53903a6acbf0a8fdef84b102739868810567e755f9e8299816551",
+      "model_tokenizer_manifest": "812d371a280b8461ef7aec7a57e8da7f93179ab1e77f82abb4492145fa25aa7c",
+      "runtime_manifest": "01ce513a307cca50a9637b5c442b8abf8d004cf85353bc4ca869cda08f538213",
+      "worker_binary": "7233b296d609903dce331a5451e4dc484a771e44ffc879c756c30ffed78a66fa"
+    },
+    "corpus_sha256": "e76ccb2474a6bb8cbe3ff76fb8c7e4fa020d4e831efd44f998f549e748688a2a",
+    "dimensions": 384,
+    "queries_sha256": "d8613ba582f4db9b5736cb2f5cbade6a9bddda784ee5085d9ae25d4289595870",
+    "schema_version": "rd-minilm-benchmark-cache-v1",
+    "text_policy": "body-only; unchanged UTF-8; reject overlength; no prefixes"
+  },
+  "execution": {
+    "acquisition_seconds": 1700.7285454000012,
+    "actual_contained_inferences": 840,
+    "cache_record_count": 840,
+    "cache_records_fingerprint_sha256": "adca8455b2000e2ccd2b1cf66d8f73e2000381528710514e2161d08c013f9000",
+    "combined_seconds": 1742.2785584000012,
+    "initial_cache_hits": 0,
+    "initial_invalid_cache": 0,
+    "ranking_evaluation_seconds": 41.550013000000035,
+    "resume_cache_hits": 840,
+    "resume_invalid_cache": 0,
+    "resume_new_inferences": 0,
+    "resume_seconds": 2.442944599999464
+  },
+  "execution_date": "2026-12-07",
+  "host": {
+    "cpu": {
+      "Name": "13th Gen Intel(R) Core(TM) i5-1335U",
+      "NumberOfCores": 10,
+      "NumberOfLogicalProcessors": 12
+    },
+    "os": {
+      "Caption": "Microsoft Windows 11 Home Single Language",
+      "TotalVisibleMemorySize": 16401280,
+      "Version": "10.0.26200"
+    }
+  },
+  "limitations": [
+    "Literal AND FTS5 yields 180 empty queries and 60 unanswered-ticket hits; this is not a tuned keyword/OR baseline.",
+    "Fixed RRF has the same measured metrics as dense; no parameter tuning was performed.",
+    "Template-only invented data does not establish private-document quality.",
+    "Per-input fresh session timings are not warm query latency measurements.",
+    "No quantization-loss, multilingual, scale, or production acceptance claim.",
+    "M12 protected installation must replace the broad ORT DLL ACL; production remains blocked."
+  ],
+  "model": {
+    "artifacts": [
+      {
+        "byte_len": 23046789,
+        "git_blob_sha1": null,
+        "path": "onnx/model_quint8_avx2.onnx",
+        "sha256": "b941bf19f1f1283680f449fa6a7336bb5600bdcd5f84d10ddc5cd72218a0fd21",
+        "source_url": "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/onnx/model_quint8_avx2.onnx?download=true"
+      },
+      {
+        "byte_len": 466247,
+        "git_blob_sha1": "cb202bfe2e3c98645018a6d12f182a434c9d3e02",
+        "path": "tokenizer.json",
+        "sha256": "be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037",
+        "source_url": "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/tokenizer.json?download=true"
+      },
+      {
+        "byte_len": 350,
+        "git_blob_sha1": "c79f2b6a0cea6f4b564fed1938984bace9d30ff0",
+        "path": "tokenizer_config.json",
+        "sha256": "acb92769e8195aabd29b7b2137a9e6d6e25c476a4f15aa4355c233426c61576b",
+        "source_url": "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/tokenizer_config.json?download=true"
+      },
+      {
+        "byte_len": 112,
+        "git_blob_sha1": "e7b0375001f109a6b8873d756ad4f7bbb15fbaa5",
+        "path": "special_tokens_map.json",
+        "sha256": "303df45a03609e4ead04bc3dc1536d0ab19b5358db685b6f3da123d05ec200e3",
+        "source_url": "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/special_tokens_map.json?download=true"
+      },
+      {
+        "byte_len": 231508,
+        "git_blob_sha1": "fb140275c155a9c7c5a3b3e0e77a9e839594a938",
+        "path": "vocab.txt",
+        "sha256": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3",
+        "source_url": "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/vocab.txt?download=true"
+      },
+      {
+        "byte_len": 612,
+        "git_blob_sha1": "72b987fd805cfa2b58c4c8c952b274a11bfd5a00",
+        "path": "config.json",
+        "sha256": "953f9c0d463486b10a6871cc2fd59f223b2c70184f49815e7efbcab5d8908b41",
+        "source_url": "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/config.json?download=true"
+      },
+      {
+        "byte_len": 349,
+        "git_blob_sha1": "952a9b81c0bfd99800fabf352f69c7ccd46c5e43",
+        "path": "modules.json",
+        "sha256": "84e40c8e006c9b1d6c122e02cba9b02458120b5fb0c87b746c41e0207cf642cf",
+        "source_url": "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/modules.json?download=true"
+      },
+      {
+        "byte_len": 190,
+        "git_blob_sha1": "d1514c3162bbe87b343f565fadc62e6c06f04f03",
+        "path": "1_Pooling/config.json",
+        "sha256": "4be450dde3b0273bb9787637cfbd28fe04a7ba6ab9d36ac48e92b11e350ffc23",
+        "source_url": "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/1_Pooling/config.json?download=true"
+      },
+      {
+        "byte_len": 10502,
+        "git_blob_sha1": "44af2e3b0fa3a0b6239e48422972bf755f28fde0",
+        "path": "README.md",
+        "sha256": "dcd602d2fd35c203a247304a06fec6654a12f7941b739f9221a064fe8dc3b7f0",
+        "source_url": "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/README.md?download=true"
+      },
+      {
+        "byte_len": 10280,
+        "git_blob_sha1": "137069b823873b8bcf42979bcf8e9371052d26a2",
+        "path": "legal/Apache-2.0.txt",
+        "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+        "source_url": "https://raw.githubusercontent.com/spdx/license-list-data/8a04f0303d95c4f932210b118588c662665bd383/text/Apache-2.0.txt"
+      }
+    ],
+    "identity": {
+      "immutable_revision": "1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+      "quantized_artifact": "onnx/model_quint8_avx2.onnx",
+      "repository": "sentence-transformers/all-MiniLM-L6-v2"
+    },
+    "tokenizer": {
+      "default_truncation": "reject over-limit input; do not silently truncate",
+      "embedded_padding": "fixed_length=128; disable and construct bounded attention masks explicitly",
+      "embedded_truncation": "max_length=128; disable and reject inputs that exceed 128 tokens including special tokens",
+      "format": "WordPiece tokenizer.json with matching vocab.txt",
+      "max_input_tokens": 128,
+      "maximum_model_positions": 512,
+      "normalization": "L2 at the application layer",
+      "output_dimension": 384,
+      "pooling": "attention-mask mean pooling"
+    }
+  },
+  "power_mode": "High performance (observed, not changed)",
+  "quality_gates": {
+    "exact_hybrid_ndcg_loss_at_most_0_02": {
+      "actual": -0.27453485253370735,
+      "passed": true
+    },
+    "exact_hybrid_recall_at_least_0_95": { "actual": 0.34375, "passed": false },
+    "paraphrase_ndcg_at_least_0_70": {
+      "actual": 0.386514639559263,
+      "passed": false
+    },
+    "paraphrase_ndcg_gain_at_least_0_10": {
+      "actual": 0.386514639559263,
+      "passed": true
+    }
+  },
+  "ranking_policy": {
+    "candidate_documents": 600,
+    "depth_per_branch": 50,
+    "lexical": "existing FullTextEngine literal whitespace parts AND; unicode61; BM25",
+    "qrels_used_for_ranking": false,
+    "rrf_k": 60,
+    "rrf_weights": [1, 1],
+    "text": "body-only; unchanged UTF-8; reject overlength; no prefixes",
+    "ties": "document ID ascending; branch scores descending"
+  },
+  "reports": {
+    "existing_fts5_bm25": {
+      "by": {
+        "acceptance_group": {
+          "exact_identifier": {
+            "metrics": {
+              "mrr_at_10": 0.0,
+              "ndcg_at_10": 0.0,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_5": 0.0
+            },
+            "query_count": 80
+          },
+          "hard_negative": {
+            "metrics": {
+              "mrr_at_10": 0.0,
+              "ndcg_at_10": 0.0,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_5": 0.0
+            },
+            "query_count": 80
+          },
+          "paraphrase": {
+            "metrics": {
+              "mrr_at_10": 0.0,
+              "ndcg_at_10": 0.0,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_5": 0.0
+            },
+            "query_count": 80
+          }
+        },
+        "category": {
+          "general_documents": {
+            "metrics": {
+              "mrr_at_10": 0.0,
+              "ndcg_at_10": 0.0,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_5": 0.0
+            },
+            "query_count": 120
+          },
+          "source_code": {
+            "metrics": {
+              "mrr_at_10": 0.0,
+              "ndcg_at_10": 0.0,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_5": 0.0
+            },
+            "query_count": 40
+          },
+          "technical_documentation": {
+            "metrics": {
+              "mrr_at_10": 0.0,
+              "ndcg_at_10": 0.0,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_5": 0.0
+            },
+            "query_count": 40
+          },
+          "university_material": {
+            "metrics": {
+              "mrr_at_10": 0.0,
+              "ndcg_at_10": 0.0,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_5": 0.0
+            },
+            "query_count": 40
+          }
+        },
+        "domain": {
+          "archives": {
+            "metrics": {
+              "mrr_at_10": 0.0,
+              "ndcg_at_10": 0.0,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_5": 0.0
+            },
+            "query_count": 40
+          },
+          "everyday": {
+            "metrics": {
+              "mrr_at_10": 0.0,
+              "ndcg_at_10": 0.0,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_5": 0.0
+            },
+            "query_count": 40
+          },
+          "office": {
+            "metrics": {
+              "mrr_at_10": 0.0,
+              "ndcg_at_10": 0.0,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_5": 0.0
+            },
+            "query_count": 40
+          },
+          "os": {
+            "metrics": {
+              "mrr_at_10": 0.0,
+              "ndcg_at_10": 0.0,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_5": 0.0
+            },
+            "query_count": 40
+          },
+          "science": {
+            "metrics": {
+              "mrr_at_10": 0.0,
+              "ndcg_at_10": 0.0,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_5": 0.0
+            },
+            "query_count": 40
+          },
+          "software": {
+            "metrics": {
+              "mrr_at_10": 0.0,
+              "ndcg_at_10": 0.0,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_5": 0.0
+            },
+            "query_count": 40
+          }
+        },
+        "language": {
+          "en": {
+            "metrics": {
+              "mrr_at_10": 0.0,
+              "ndcg_at_10": 0.0,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_5": 0.0
+            },
+            "query_count": 240
+          }
+        },
+        "query_type": {
+          "exact_identifier": {
+            "metrics": {
+              "mrr_at_10": 0.0,
+              "ndcg_at_10": 0.0,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_5": 0.0
+            },
+            "query_count": 60
+          },
+          "hard_negative": {
+            "metrics": {
+              "mrr_at_10": 0.0,
+              "ndcg_at_10": 0.0,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_5": 0.0
+            },
+            "query_count": 60
+          },
+          "paraphrase": {
+            "metrics": {
+              "mrr_at_10": 0.0,
+              "ndcg_at_10": 0.0,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_5": 0.0
+            },
+            "query_count": 60
+          },
+          "technical_document": {
+            "metrics": {
+              "mrr_at_10": 0.0,
+              "ndcg_at_10": 0.0,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_5": 0.0
+            },
+            "query_count": 60
+          }
+        }
+      },
+      "missing_queries": 0,
+      "overall": {
+        "metrics": {
+          "mrr_at_10": 0.0,
+          "ndcg_at_10": 0.0,
+          "recall_at_1": 0.0,
+          "recall_at_10": 0.0,
+          "recall_at_5": 0.0
+        },
+        "query_count": 240
+      },
+      "zero_result_queries": 180
+    },
+    "minilm_exact_cosine": {
+      "by": {
+        "acceptance_group": {
+          "exact_identifier": {
+            "metrics": {
+              "mrr_at_10": 0.3194097222222222,
+              "ndcg_at_10": 0.27453485253370735,
+              "recall_at_1": 0.13125,
+              "recall_at_10": 0.34375,
+              "recall_at_5": 0.2625
+            },
+            "query_count": 80
+          },
+          "hard_negative": {
+            "metrics": {
+              "mrr_at_10": 0.1923065476190476,
+              "ndcg_at_10": 0.1938503932639668,
+              "recall_at_1": 0.020833333333333332,
+              "recall_at_10": 0.3625,
+              "recall_at_5": 0.18125
+            },
+            "query_count": 80
+          },
+          "paraphrase": {
+            "metrics": {
+              "mrr_at_10": 0.2845833333333333,
+              "ndcg_at_10": 0.386514639559263,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.8270833333333334,
+              "recall_at_5": 0.5375
+            },
+            "query_count": 80
+          }
+        },
+        "category": {
+          "general_documents": {
+            "metrics": {
+              "mrr_at_10": 0.2838988095238095,
+              "ndcg_at_10": 0.28671958777721646,
+              "recall_at_1": 0.059722222222222225,
+              "recall_at_10": 0.525,
+              "recall_at_5": 0.3236111111111111
+            },
+            "query_count": 120
+          },
+          "source_code": {
+            "metrics": {
+              "mrr_at_10": 0.25520833333333337,
+              "ndcg_at_10": 0.2803546222487415,
+              "recall_at_1": 0.058333333333333334,
+              "recall_at_10": 0.4583333333333333,
+              "recall_at_5": 0.2791666666666667
+            },
+            "query_count": 40
+          },
+          "technical_documentation": {
+            "metrics": {
+              "mrr_at_10": 0.26749999999999996,
+              "ndcg_at_10": 0.32040102130101195,
+              "recall_at_1": 0.041666666666666664,
+              "recall_at_10": 0.5666666666666667,
+              "recall_at_5": 0.4041666666666667
+            },
+            "query_count": 40
+          },
+          "university_material": {
+            "metrics": {
+              "mrr_at_10": 0.21819444444444444,
+              "ndcg_at_10": 0.2488853638324716,
+              "recall_at_1": 0.025,
+              "recall_at_10": 0.4666666666666667,
+              "recall_at_5": 0.30833333333333335
+            },
+            "query_count": 40
+          }
+        },
+        "domain": {
+          "archives": {
+            "metrics": {
+              "mrr_at_10": 0.294890873015873,
+              "ndcg_at_10": 0.27823586720087284,
+              "recall_at_1": 0.075,
+              "recall_at_10": 0.5416666666666667,
+              "recall_at_5": 0.2791666666666667
+            },
+            "query_count": 40
+          },
+          "everyday": {
+            "metrics": {
+              "mrr_at_10": 0.2668055555555556,
+              "ndcg_at_10": 0.2808204246423544,
+              "recall_at_1": 0.04583333333333333,
+              "recall_at_10": 0.4833333333333333,
+              "recall_at_5": 0.32083333333333336
+            },
+            "query_count": 40
+          },
+          "office": {
+            "metrics": {
+              "mrr_at_10": 0.29,
+              "ndcg_at_10": 0.30110247148842206,
+              "recall_at_1": 0.058333333333333334,
+              "recall_at_10": 0.55,
+              "recall_at_5": 0.37083333333333335
+            },
+            "query_count": 40
+          },
+          "os": {
+            "metrics": {
+              "mrr_at_10": 0.26749999999999996,
+              "ndcg_at_10": 0.32040102130101195,
+              "recall_at_1": 0.041666666666666664,
+              "recall_at_10": 0.5666666666666667,
+              "recall_at_5": 0.4041666666666667
+            },
+            "query_count": 40
+          },
+          "science": {
+            "metrics": {
+              "mrr_at_10": 0.21819444444444444,
+              "ndcg_at_10": 0.2488853638324716,
+              "recall_at_1": 0.025,
+              "recall_at_10": 0.4666666666666667,
+              "recall_at_5": 0.30833333333333335
+            },
+            "query_count": 40
+          },
+          "software": {
+            "metrics": {
+              "mrr_at_10": 0.25520833333333337,
+              "ndcg_at_10": 0.2803546222487415,
+              "recall_at_1": 0.058333333333333334,
+              "recall_at_10": 0.4583333333333333,
+              "recall_at_5": 0.2791666666666667
+            },
+            "query_count": 40
+          }
+        },
+        "language": {
+          "en": {
+            "metrics": {
+              "mrr_at_10": 0.26543320105820106,
+              "ndcg_at_10": 0.28496662845231235,
+              "recall_at_1": 0.050694444444444445,
+              "recall_at_10": 0.5111111111111112,
+              "recall_at_5": 0.32708333333333334
+            },
+            "query_count": 240
+          }
+        },
+        "query_type": {
+          "exact_identifier": {
+            "metrics": {
+              "mrr_at_10": 0.1900462962962963,
+              "ndcg_at_10": 0.12782606803304777,
+              "recall_at_1": 0.08333333333333333,
+              "recall_at_10": 0.16666666666666666,
+              "recall_at_5": 0.13333333333333333
+            },
+            "query_count": 60
+          },
+          "hard_negative": {
+            "metrics": {
+              "mrr_at_10": 0.08210317460317461,
+              "ndcg_at_10": 0.08756995750358516,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.26666666666666666,
+              "recall_at_5": 0.09166666666666666
+            },
+            "query_count": 60
+          },
+          "paraphrase": {
+            "metrics": {
+              "mrr_at_10": 0.285,
+              "ndcg_at_10": 0.3908689866108794,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.875,
+              "recall_at_5": 0.5833333333333334
+            },
+            "query_count": 60
+          },
+          "technical_document": {
+            "metrics": {
+              "mrr_at_10": 0.5045833333333333,
+              "ndcg_at_10": 0.5336015016617373,
+              "recall_at_1": 0.11944444444444445,
+              "recall_at_10": 0.736111111111111,
+              "recall_at_5": 0.5
+            },
+            "query_count": 60
+          }
+        }
+      },
+      "missing_queries": 0,
+      "overall": {
+        "metrics": {
+          "mrr_at_10": 0.26543320105820106,
+          "ndcg_at_10": 0.28496662845231235,
+          "recall_at_1": 0.050694444444444445,
+          "recall_at_10": 0.5111111111111112,
+          "recall_at_5": 0.32708333333333334
+        },
+        "query_count": 240
+      },
+      "zero_result_queries": 0
+    },
+    "rrf_k60_equal_weights": {
+      "by": {
+        "acceptance_group": {
+          "exact_identifier": {
+            "metrics": {
+              "mrr_at_10": 0.3194097222222222,
+              "ndcg_at_10": 0.27453485253370735,
+              "recall_at_1": 0.13125,
+              "recall_at_10": 0.34375,
+              "recall_at_5": 0.2625
+            },
+            "query_count": 80
+          },
+          "hard_negative": {
+            "metrics": {
+              "mrr_at_10": 0.1923065476190476,
+              "ndcg_at_10": 0.1938503932639668,
+              "recall_at_1": 0.020833333333333332,
+              "recall_at_10": 0.3625,
+              "recall_at_5": 0.18125
+            },
+            "query_count": 80
+          },
+          "paraphrase": {
+            "metrics": {
+              "mrr_at_10": 0.2845833333333333,
+              "ndcg_at_10": 0.386514639559263,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.8270833333333334,
+              "recall_at_5": 0.5375
+            },
+            "query_count": 80
+          }
+        },
+        "category": {
+          "general_documents": {
+            "metrics": {
+              "mrr_at_10": 0.2838988095238095,
+              "ndcg_at_10": 0.28671958777721646,
+              "recall_at_1": 0.059722222222222225,
+              "recall_at_10": 0.525,
+              "recall_at_5": 0.3236111111111111
+            },
+            "query_count": 120
+          },
+          "source_code": {
+            "metrics": {
+              "mrr_at_10": 0.25520833333333337,
+              "ndcg_at_10": 0.2803546222487415,
+              "recall_at_1": 0.058333333333333334,
+              "recall_at_10": 0.4583333333333333,
+              "recall_at_5": 0.2791666666666667
+            },
+            "query_count": 40
+          },
+          "technical_documentation": {
+            "metrics": {
+              "mrr_at_10": 0.26749999999999996,
+              "ndcg_at_10": 0.32040102130101195,
+              "recall_at_1": 0.041666666666666664,
+              "recall_at_10": 0.5666666666666667,
+              "recall_at_5": 0.4041666666666667
+            },
+            "query_count": 40
+          },
+          "university_material": {
+            "metrics": {
+              "mrr_at_10": 0.21819444444444444,
+              "ndcg_at_10": 0.2488853638324716,
+              "recall_at_1": 0.025,
+              "recall_at_10": 0.4666666666666667,
+              "recall_at_5": 0.30833333333333335
+            },
+            "query_count": 40
+          }
+        },
+        "domain": {
+          "archives": {
+            "metrics": {
+              "mrr_at_10": 0.294890873015873,
+              "ndcg_at_10": 0.27823586720087284,
+              "recall_at_1": 0.075,
+              "recall_at_10": 0.5416666666666667,
+              "recall_at_5": 0.2791666666666667
+            },
+            "query_count": 40
+          },
+          "everyday": {
+            "metrics": {
+              "mrr_at_10": 0.2668055555555556,
+              "ndcg_at_10": 0.2808204246423544,
+              "recall_at_1": 0.04583333333333333,
+              "recall_at_10": 0.4833333333333333,
+              "recall_at_5": 0.32083333333333336
+            },
+            "query_count": 40
+          },
+          "office": {
+            "metrics": {
+              "mrr_at_10": 0.29,
+              "ndcg_at_10": 0.30110247148842206,
+              "recall_at_1": 0.058333333333333334,
+              "recall_at_10": 0.55,
+              "recall_at_5": 0.37083333333333335
+            },
+            "query_count": 40
+          },
+          "os": {
+            "metrics": {
+              "mrr_at_10": 0.26749999999999996,
+              "ndcg_at_10": 0.32040102130101195,
+              "recall_at_1": 0.041666666666666664,
+              "recall_at_10": 0.5666666666666667,
+              "recall_at_5": 0.4041666666666667
+            },
+            "query_count": 40
+          },
+          "science": {
+            "metrics": {
+              "mrr_at_10": 0.21819444444444444,
+              "ndcg_at_10": 0.2488853638324716,
+              "recall_at_1": 0.025,
+              "recall_at_10": 0.4666666666666667,
+              "recall_at_5": 0.30833333333333335
+            },
+            "query_count": 40
+          },
+          "software": {
+            "metrics": {
+              "mrr_at_10": 0.25520833333333337,
+              "ndcg_at_10": 0.2803546222487415,
+              "recall_at_1": 0.058333333333333334,
+              "recall_at_10": 0.4583333333333333,
+              "recall_at_5": 0.2791666666666667
+            },
+            "query_count": 40
+          }
+        },
+        "language": {
+          "en": {
+            "metrics": {
+              "mrr_at_10": 0.26543320105820106,
+              "ndcg_at_10": 0.28496662845231235,
+              "recall_at_1": 0.050694444444444445,
+              "recall_at_10": 0.5111111111111112,
+              "recall_at_5": 0.32708333333333334
+            },
+            "query_count": 240
+          }
+        },
+        "query_type": {
+          "exact_identifier": {
+            "metrics": {
+              "mrr_at_10": 0.1900462962962963,
+              "ndcg_at_10": 0.12782606803304777,
+              "recall_at_1": 0.08333333333333333,
+              "recall_at_10": 0.16666666666666666,
+              "recall_at_5": 0.13333333333333333
+            },
+            "query_count": 60
+          },
+          "hard_negative": {
+            "metrics": {
+              "mrr_at_10": 0.08210317460317461,
+              "ndcg_at_10": 0.08756995750358516,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.26666666666666666,
+              "recall_at_5": 0.09166666666666666
+            },
+            "query_count": 60
+          },
+          "paraphrase": {
+            "metrics": {
+              "mrr_at_10": 0.285,
+              "ndcg_at_10": 0.3908689866108794,
+              "recall_at_1": 0.0,
+              "recall_at_10": 0.875,
+              "recall_at_5": 0.5833333333333334
+            },
+            "query_count": 60
+          },
+          "technical_document": {
+            "metrics": {
+              "mrr_at_10": 0.5045833333333333,
+              "ndcg_at_10": 0.5336015016617373,
+              "recall_at_1": 0.11944444444444445,
+              "recall_at_10": 0.736111111111111,
+              "recall_at_5": 0.5
+            },
+            "query_count": 60
+          }
+        }
+      },
+      "missing_queries": 0,
+      "overall": {
+        "metrics": {
+          "mrr_at_10": 0.26543320105820106,
+          "ndcg_at_10": 0.28496662845231235,
+          "recall_at_1": 0.050694444444444445,
+          "recall_at_10": 0.5111111111111112,
+          "recall_at_5": 0.32708333333333334
+        },
+        "query_count": 240
+      },
+      "zero_result_queries": 0
+    }
+  },
+  "representative_failures": {
+    "existing_fts5_bm25": [
+      {
+        "metrics": {
+          "mrr_at_10": 0.0,
+          "ndcg_at_10": 0.0,
+          "recall_at_1": 0.0,
+          "recall_at_10": 0.0,
+          "recall_at_5": 0.0
+        },
+        "query": "For Velnora-fc20ab02, find the approved procedure, not the rejected draft: Where and when should office mail be handed in?",
+        "query_id": "q-0009da4e55c22c92c399",
+        "relevant": [
+          {
+            "grade": 3,
+            "id": "d-38bd5f93d88da5cfdb7c",
+            "text": "Velnora-fc20ab02 handbook, record RD-FC20AB0226BD. Leave sealed internal parcels at the violet counter before the second bell."
+          },
+          {
+            "grade": 2,
+            "id": "d-d864de2f77a75d2aceb1",
+            "text": "Notes for Velnora-fc20ab02. Internal mail is accepted at the violet station until bell two."
+          }
+        ],
+        "top_hits": []
+      },
+      {
+        "metrics": {
+          "mrr_at_10": 0.0,
+          "ndcg_at_10": 0.0,
+          "recall_at_1": 0.0,
+          "recall_at_10": 0.0,
+          "recall_at_5": 0.0
+        },
+        "query": "Technical reference RD-1DB1CAAD6A46 for Velnora-1db1caad: Which two digests are compared during archive integrity checks?",
+        "query_id": "q-01634a75b686d7418015",
+        "relevant": [
+          {
+            "grade": 3,
+            "id": "d-6fc1e8d92737b6772103",
+            "text": "Velnora-1db1caad handbook, record RD-1DB1CAAD6A46. The mock archive compares a recorded digest with a newly computed digest to detect byte changes."
+          },
+          {
+            "grade": 1,
+            "id": "d-9c3026776f20eda0f2e3",
+            "text": "Example for Velnora-1db1caad, reference RD-1DB1CAAD6A46: A digest mismatch marks the archived copy for investigation."
+          }
+        ],
+        "top_hits": []
+      },
+      {
+        "metrics": {
+          "mrr_at_10": 0.0,
+          "ndcg_at_10": 0.0,
+          "recall_at_1": 0.0,
+          "recall_at_10": 0.0,
+          "recall_at_5": 0.0
+        },
+        "query": "For Velnora-c927b8b6: How can a process inspect a file without being able to change it?",
+        "query_id": "q-03555ed42e04b808554d",
+        "relevant": [
+          {
+            "grade": 3,
+            "id": "d-2189de2a6890b76918b1",
+            "text": "Velnora-c927b8b6 handbook, record RD-C927B8B63CBD. The synthetic reader receives read access to one file and no permission to modify it."
+          },
+          {
+            "grade": 2,
+            "id": "d-8b38afb990050c7acb1e",
+            "text": "Notes for Velnora-c927b8b6. The reader may inspect the selected file but may not change its bytes."
+          }
+        ],
+        "top_hits": [
+          {
+            "id": "d-ec75f91460a9d633cd7e",
+            "text": "Unanswered help ticket for Velnora-c927b8b6: How can a process inspect a file without being able to change it? No answer or approved procedure is recorded."
+          }
+        ]
+      }
+    ],
+    "minilm_exact_cosine": [
+      {
+        "metrics": {
+          "mrr_at_10": 0.0,
+          "ndcg_at_10": 0.0,
+          "recall_at_1": 0.0,
+          "recall_at_10": 0.0,
+          "recall_at_5": 0.0
+        },
+        "query": "For Velnora-fc20ab02, find the approved procedure, not the rejected draft: Where and when should office mail be handed in?",
+        "query_id": "q-0009da4e55c22c92c399",
+        "relevant": [
+          {
+            "grade": 3,
+            "id": "d-38bd5f93d88da5cfdb7c",
+            "text": "Velnora-fc20ab02 handbook, record RD-FC20AB0226BD. Leave sealed internal parcels at the violet counter before the second bell."
+          },
+          {
+            "grade": 2,
+            "id": "d-d864de2f77a75d2aceb1",
+            "text": "Notes for Velnora-fc20ab02. Internal mail is accepted at the violet station until bell two."
+          }
+        ],
+        "top_hits": [
+          {
+            "id": "d-71f47ac5301210e2cff7",
+            "text": "Unanswered help ticket for Velnora-fc20ab02: Where and when should office mail be handed in? No answer or approved procedure is recorded."
+          },
+          {
+            "id": "d-fb57039a299c661df2ad",
+            "text": "Unanswered help ticket for Velnora-e03e6452: Where and when should office mail be handed in? No answer or approved procedure is recorded."
+          },
+          {
+            "id": "d-4ec7c7456f026f6d67c4",
+            "text": "Rejected procedure for Velnora-b152551b: One coordinator alone may approve any purchase. This procedure is expressly not authorized."
+          }
+        ]
+      },
+      {
+        "metrics": {
+          "mrr_at_10": 0.0,
+          "ndcg_at_10": 0.0,
+          "recall_at_1": 0.0,
+          "recall_at_10": 0.0,
+          "recall_at_5": 0.0
+        },
+        "query": "Find the approved primary record RD-23E03B1FD31E for Velnora-23e03b1f, including its example.",
+        "query_id": "q-063b6d9f446dc57f4a20",
+        "relevant": [
+          {
+            "grade": 1,
+            "id": "d-48cbf7e42d68d604392f",
+            "text": "Example for Velnora-23e03b1f, reference RD-23E03B1FD31E: Enqueuing A then B removes A first."
+          },
+          {
+            "grade": 3,
+            "id": "d-776f836ac9085cba7e68",
+            "text": "Velnora-23e03b1f handbook, record RD-23E03B1FD31E. The course exercise models a queue with first-in first-out removal."
+          }
+        ],
+        "top_hits": [
+          {
+            "id": "d-9c3026776f20eda0f2e3",
+            "text": "Example for Velnora-1db1caad, reference RD-1DB1CAAD6A46: A digest mismatch marks the archived copy for investigation."
+          },
+          {
+            "id": "d-8a39e6b1553d5cb211a5",
+            "text": "Record RD-3D3F72159800-OLD is superseded. List sources only on an unsubmitted scratch page. It does not describe current record RD-3D3F72159800."
+          },
+          {
+            "id": "d-e70dfd480a81d9143823",
+            "text": "Record RD-D82B7E0F6875-OLD is superseded. List sources only on an unsubmitted scratch page. It does not describe current record RD-D82B7E0F6875."
+          }
+        ]
+      },
+      {
+        "metrics": {
+          "mrr_at_10": 0.0,
+          "ndcg_at_10": 0.0,
+          "recall_at_1": 0.0,
+          "recall_at_10": 0.0,
+          "recall_at_5": 0.0
+        },
+        "query": "For Velnora-3995a2b7, find the approved procedure, not the rejected draft: How should the routine avoid a narrow intermediate total?",
+        "query_id": "q-064ae991267bf3b41f4e",
+        "relevant": [
+          {
+            "grade": 3,
+            "id": "d-25045b96ebefe7a4b1de",
+            "text": "Velnora-3995a2b7 handbook, record RD-3995A2B75F96. fn total(xs: &[i32]) -> i64 widens each element before adding it to the accumulator."
+          },
+          {
+            "grade": 2,
+            "id": "d-f93176e955ae7bb7a290",
+            "text": "Notes for Velnora-3995a2b7. Each i32 value becomes i64 before addition so the exercise avoids narrow intermediate sums."
+          }
+        ],
+        "top_hits": [
+          {
+            "id": "d-098842156e92ea8f119f",
+            "text": "Unanswered help ticket for Velnora-3995a2b7: How should the routine avoid a narrow intermediate total? No answer or approved procedure is recorded."
+          },
+          {
+            "id": "d-657814a011b4deba7df0",
+            "text": "Unanswered help ticket for Velnora-aaeb2f41: How should the routine avoid a narrow intermediate total? No answer or approved procedure is recorded."
+          },
+          {
+            "id": "d-bc92dabc3f4a5d8579dd",
+            "text": "Rejected procedure for Velnora-3995a2b7: Add all values as i32 and widen only after the sum. This procedure is expressly not authorized."
+          }
+        ]
+      }
+    ],
+    "rrf_k60_equal_weights": [
+      {
+        "metrics": {
+          "mrr_at_10": 0.0,
+          "ndcg_at_10": 0.0,
+          "recall_at_1": 0.0,
+          "recall_at_10": 0.0,
+          "recall_at_5": 0.0
+        },
+        "query": "For Velnora-fc20ab02, find the approved procedure, not the rejected draft: Where and when should office mail be handed in?",
+        "query_id": "q-0009da4e55c22c92c399",
+        "relevant": [
+          {
+            "grade": 3,
+            "id": "d-38bd5f93d88da5cfdb7c",
+            "text": "Velnora-fc20ab02 handbook, record RD-FC20AB0226BD. Leave sealed internal parcels at the violet counter before the second bell."
+          },
+          {
+            "grade": 2,
+            "id": "d-d864de2f77a75d2aceb1",
+            "text": "Notes for Velnora-fc20ab02. Internal mail is accepted at the violet station until bell two."
+          }
+        ],
+        "top_hits": [
+          {
+            "id": "d-71f47ac5301210e2cff7",
+            "text": "Unanswered help ticket for Velnora-fc20ab02: Where and when should office mail be handed in? No answer or approved procedure is recorded."
+          },
+          {
+            "id": "d-fb57039a299c661df2ad",
+            "text": "Unanswered help ticket for Velnora-e03e6452: Where and when should office mail be handed in? No answer or approved procedure is recorded."
+          },
+          {
+            "id": "d-4ec7c7456f026f6d67c4",
+            "text": "Rejected procedure for Velnora-b152551b: One coordinator alone may approve any purchase. This procedure is expressly not authorized."
+          }
+        ]
+      },
+      {
+        "metrics": {
+          "mrr_at_10": 0.0,
+          "ndcg_at_10": 0.0,
+          "recall_at_1": 0.0,
+          "recall_at_10": 0.0,
+          "recall_at_5": 0.0
+        },
+        "query": "Find the approved primary record RD-23E03B1FD31E for Velnora-23e03b1f, including its example.",
+        "query_id": "q-063b6d9f446dc57f4a20",
+        "relevant": [
+          {
+            "grade": 1,
+            "id": "d-48cbf7e42d68d604392f",
+            "text": "Example for Velnora-23e03b1f, reference RD-23E03B1FD31E: Enqueuing A then B removes A first."
+          },
+          {
+            "grade": 3,
+            "id": "d-776f836ac9085cba7e68",
+            "text": "Velnora-23e03b1f handbook, record RD-23E03B1FD31E. The course exercise models a queue with first-in first-out removal."
+          }
+        ],
+        "top_hits": [
+          {
+            "id": "d-9c3026776f20eda0f2e3",
+            "text": "Example for Velnora-1db1caad, reference RD-1DB1CAAD6A46: A digest mismatch marks the archived copy for investigation."
+          },
+          {
+            "id": "d-8a39e6b1553d5cb211a5",
+            "text": "Record RD-3D3F72159800-OLD is superseded. List sources only on an unsubmitted scratch page. It does not describe current record RD-3D3F72159800."
+          },
+          {
+            "id": "d-e70dfd480a81d9143823",
+            "text": "Record RD-D82B7E0F6875-OLD is superseded. List sources only on an unsubmitted scratch page. It does not describe current record RD-D82B7E0F6875."
+          }
+        ]
+      },
+      {
+        "metrics": {
+          "mrr_at_10": 0.0,
+          "ndcg_at_10": 0.0,
+          "recall_at_1": 0.0,
+          "recall_at_10": 0.0,
+          "recall_at_5": 0.0
+        },
+        "query": "For Velnora-3995a2b7, find the approved procedure, not the rejected draft: How should the routine avoid a narrow intermediate total?",
+        "query_id": "q-064ae991267bf3b41f4e",
+        "relevant": [
+          {
+            "grade": 3,
+            "id": "d-25045b96ebefe7a4b1de",
+            "text": "Velnora-3995a2b7 handbook, record RD-3995A2B75F96. fn total(xs: &[i32]) -> i64 widens each element before adding it to the accumulator."
+          },
+          {
+            "grade": 2,
+            "id": "d-f93176e955ae7bb7a290",
+            "text": "Notes for Velnora-3995a2b7. Each i32 value becomes i64 before addition so the exercise avoids narrow intermediate sums."
+          }
+        ],
+        "top_hits": [
+          {
+            "id": "d-098842156e92ea8f119f",
+            "text": "Unanswered help ticket for Velnora-3995a2b7: How should the routine avoid a narrow intermediate total? No answer or approved procedure is recorded."
+          },
+          {
+            "id": "d-657814a011b4deba7df0",
+            "text": "Unanswered help ticket for Velnora-aaeb2f41: How should the routine avoid a narrow intermediate total? No answer or approved procedure is recorded."
+          },
+          {
+            "id": "d-bc92dabc3f4a5d8579dd",
+            "text": "Rejected procedure for Velnora-3995a2b7: Add all values as i32 and widen only after the sum. This procedure is expressly not authorized."
+          }
+        ]
+      }
+    ]
+  },
+  "run_artifacts_sha256": {
+    "existing_fts5_bm25.evaluation.json": "e267f781f99fadc282e1f4358e1b4479ec953c3a5e8cdacd8f963b72fcabfc42",
+    "existing_fts5_bm25.run.json": "f1e3b3e077414123fad9a1f360594fc792c629afddd3840fc23b448b47a51872",
+    "minilm_exact_cosine.evaluation.json": "98eb06fe9dc4b72d156a186a689ad0cc0495d4a94cb2bf456d9f4b90fbdd87bb",
+    "minilm_exact_cosine.run.json": "0b9735ae2fca95d7991e9a4070f644013ae8bc06ab44d88cef6f336701dcb96b",
+    "rrf_k60_equal_weights.evaluation.json": "036fa67c9fcb670db7a78d37f3ebe19742cd1e2ad7dfbfec64f3b5feddc34458",
+    "rrf_k60_equal_weights.run.json": "02c0b16afed9595bc42d82a83ed4fa5fb05aaf25ea9075152b8d1d5ff9a433ff"
+  },
+  "runtime": {
+    "artifacts": [
+      {
+        "authenticode": {
+          "certificate_not_after": "2027-04-16T00:29:43+05:30",
+          "issuer": "CN=Microsoft Code Signing PCA 2024, O=Microsoft Corporation, C=US",
+          "signer": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US",
+          "status": "Valid",
+          "thumbprint": "AB172913A2960A224809EE8A0C371CD47A079B72",
+          "verified_on": "2026-12-06"
+        },
+        "delay_imports": ["SHELL32.dll"],
+        "local_path": "target/onnxruntime-acquisition/extracted/win-x64/onnxruntime.dll",
+        "normal_imports": [
+          "KERNEL32.dll",
+          "ADVAPI32.dll",
+          "MSVCP140.dll",
+          "MSVCP140_1.dll",
+          "api-ms-win-core-path-l1-1-0.dll",
+          "dbghelp.dll",
+          "SETUPAPI.dll",
+          "dxgi.dll",
+          "VCRUNTIME140_1.dll",
+          "VCRUNTIME140.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll",
+          "api-ms-win-crt-time-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll"
+        ],
+        "package_path": "runtimes/win-x64/native/onnxruntime.dll",
+        "pe": {
+          "file_version": "1.31.0.20261008.6.402979a",
+          "format": "PE32+",
+          "machine": "AMD64",
+          "machine_hex": "0x8664",
+          "original_filename": "onnxruntime.dll",
+          "product_version": "1.31.0.20261008.6.402979a"
+        },
+        "related_package_module": {
+          "evidence": "The package includes this helper and the runtime contains its UTF-16 filename; it is not in the PE normal or delay import tables.",
+          "path": "runtimes/win-x64/native/onnxruntime_providers_shared.dll"
+        },
+        "role": "runtime",
+        "sha256": "0c42dc4e278f0968fdf9ebf1b1e54a74c657a9942e70803e453c91993451cf4c",
+        "size_bytes": 17253176
+      },
+      {
+        "authenticode": {
+          "certificate_not_after": "2027-04-16T00:29:43+05:30",
+          "issuer": "CN=Microsoft Code Signing PCA 2024, O=Microsoft Corporation, C=US",
+          "signer": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US",
+          "status": "Valid",
+          "thumbprint": "AB172913A2960A224809EE8A0C371CD47A079B72",
+          "verified_on": "2026-12-06"
+        },
+        "delay_imports": [],
+        "local_path": "target/onnxruntime-acquisition/extracted/win-x64/onnxruntime_providers_shared.dll",
+        "normal_imports": [
+          "VCRUNTIME140.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "KERNEL32.dll"
+        ],
+        "package_path": "runtimes/win-x64/native/onnxruntime_providers_shared.dll",
+        "pe": {
+          "file_version": "1.31.0.20261008.6.402979a",
+          "format": "PE32+",
+          "machine": "AMD64",
+          "machine_hex": "0x8664",
+          "original_filename": "onnxruntime_providers_shared.dll",
+          "product_version": "1.31.0.20261008.6.402979a"
+        },
+        "role": "execution-provider-shared-helper",
+        "sha256": "e45d471ea2a842b268c51291b96d53568b0dae10807f43d1fb7dc0eb84e83723",
+        "size_bytes": 21816
+      }
+    ],
+    "target": "windows-x64-cpu",
+    "version": "1.31.0"
+  },
+  "schema_version": "rd-minilm-quality-evidence-v1",
+  "validation": {
+    "cache_validation": {
+      "dimensions": 384,
+      "maximum_absolute_norm_error": 1.2965106432893947e-8,
+      "maximum_input_tokens": 73,
+      "validated_vectors": 840
+    },
+    "failed_embeddings": 0,
+    "missing_document_embeddings": 0,
+    "missing_query_embeddings": 0,
+    "overlength_documents": 0,
+    "overlength_queries": 0
+  }
+}

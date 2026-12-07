@@ -100,8 +100,12 @@ worker before absolute-path loading. The worker checks loaded module origins,
 VC++ signatures, ORT version 1.31.0 and API 31, then creates and releases one
 environment. It does not create a session or execute a model. The contained
 probe passed on Windows 11 x64 after the ignored local DLL directory and both
-files received read/execute access for `ALL APPLICATION PACKAGES`; no runtime
-ACL provisioning was added to application code.
+files received read/execute access for `ALL APPLICATION PACKAGES`. MiniLM's
+debug-only model staging instead uses a fresh worker-specific AppContainer SID,
+an exact-file read-only ACE, a request-scoped staging directory, and explicit
+ACE revocation before cleanup; no directory-wide, writable, or inherited model
+ACL is granted. The broad runtime ACL remains a protected-installation review
+item and is not a model-file permission.
 
 This development-only gate does not solve writable debug roots, a writable
 mapping opened before verification, startup DLL execution before `main`, or a
@@ -121,6 +125,26 @@ non-System32 dependency. Use the existing worker deadline, 256 MiB memory cap,
 and confirmed process/I/O cleanup; a timed-out in-process initialization is not
 acceptable. Artifact acquisition does not implement or enable this loading
 policy; release denial is unchanged, and extraction IPC v5 is untouched.
+
+## M6.B.2.B.4.A model preflight boundary
+
+An embedded 154-byte synthetic ONNX Add graph now has a fixed manifest,
+SHA-256, shape/operator checks and a debug-only contained validation probe.
+The parent verifies it before launch; the worker rechecks it after the existing
+pinned CPU runtime initialization. The probe does not create a session or run
+inference. Only the fixed embedded model is reachable; there is no path or model
+payload argument. The B.3 release denial and writable-debug-root/DLL caveats
+above remain in force. See [the model graph and B.4.B tensor contract](SEMANTIC_SEARCH.md#m6b2b4a-synthetic-onnx-model-gate).
+
+## M6.B.2.B.4.B contained execution
+
+The same debug worker now creates a CPU-only session from the exact validated
+embedded graph, runs one bounded four-float request and independently checks
+its response in the parent. It disables graph optimization and optional
+providers, and re-audits loaded module origins after execution. The worker is
+stopped and reaped before the parent returns. Runtime assets remain locked by
+the parent during the request. Release denial and the B.3 installation and DLL
+trust limitations above remain unchanged.
 
 ## Windows verification (2026-12-05)
 

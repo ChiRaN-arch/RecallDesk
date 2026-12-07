@@ -10,7 +10,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::*,
-    Security::{Isolation::*, *},
+    Security::{Authorization::ConvertSidToStringSidW, Isolation::*, *},
     System::Threading::*,
 };
 
@@ -58,6 +58,7 @@ pub struct NativeProcess {
     job: crate::windows::job::WorkerJob,
     _profile: Profile,
     pub id: u32,
+    appcontainer_sid: String,
 }
 impl NativeProcess {
     pub fn status(&self) -> Result<Option<std::process::ExitStatus>, String> {
@@ -73,6 +74,9 @@ impl NativeProcess {
             }
             _ => Err(error("process wait")),
         }
+    }
+    pub fn appcontainer_sid(&self) -> &str {
+        &self.appcontainer_sid
     }
     pub fn terminate(&self) {
         unsafe {
@@ -125,6 +129,19 @@ pub(crate) fn launch(
     }
     let profile = Profile(name);
     let sid = Sid(raw_sid);
+    let mut sid_text = std::ptr::null_mut();
+    if unsafe { ConvertSidToStringSidW(sid.0, &mut sid_text) } == 0 || sid_text.is_null() {
+        return Err(crate::WorkerError::LaunchFailed);
+    }
+    let mut sid_len = 0usize;
+    unsafe {
+        while *sid_text.add(sid_len) != 0 {
+            sid_len += 1;
+        }
+    }
+    let appcontainer_sid =
+        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(sid_text, sid_len) });
+    unsafe { LocalFree(sid_text.cast()) };
     let mut capabilities = SECURITY_CAPABILITIES {
         AppContainerSid: sid.0,
         Capabilities: std::ptr::null_mut(),
@@ -333,6 +350,7 @@ pub(crate) fn launch(
         job,
         _profile: profile,
         id: process.dwProcessId,
+        appcontainer_sid,
     })
 }
 
