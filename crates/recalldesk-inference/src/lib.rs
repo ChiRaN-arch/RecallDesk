@@ -35,6 +35,9 @@ pub const MAX_ARTIFACT_BYTES: u64 = 160 * 1024 * 1024;
 #[doc(hidden)]
 pub mod phase_timing;
 pub mod protocol;
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub mod reusable_protocol;
 #[doc(hidden)]
 pub mod worker;
 pub use worker::{ManagedInferenceResult, SyntheticInferenceWorker};
