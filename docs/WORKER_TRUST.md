@@ -146,6 +146,18 @@ stopped and reaped before the parent returns. Runtime assets remain locked by
 the parent during the request. Release denial and the B.3 installation and DLL
 trust limitations above remain unchanged.
 
+### M6.B.3.D.4.B.1 lifecycle analysis (not implemented)
+
+The fresh-worker MiniLM measurements and proposed artifact-lifetime verification
+boundary are documented in
+[SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md#m6b3d4b1-secure-inference-lifecycle-amortization-analysis).
+Amortization is acceptable only while the exact runtime/model identities and
+their authorization remain bound to retained handles and worker-session
+lifetimes. It does not permit path-only verification caches, skipping the
+worker's initial validation, removing the loaded-module audit, or weakening
+AppContainer/Job Object supervision. This note changes no runtime behavior;
+the writable debug-root and release trust gates above still apply.
+
 ## Windows verification (2026-12-05)
 
 The G.3 baseline was 325 extractor tests passing with one ignored and 427

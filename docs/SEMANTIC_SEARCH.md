@@ -1348,6 +1348,334 @@ gate verdicts and historical V1 compatibility evidence. The preserved
 [D.3.B acceptance results](../benchmarks/semantic/results/minilm-d22d3b-acceptance/)
 remain the official record.
 
+### M6.B.3.D.3 contained MiniLM performance characterization
+
+The separate [D.3 performance report](../benchmarks/semantic/results/minilm-perf-m6b3d3/)
+uses only deterministic synthetic repeated-word inputs (8, 64 and 128 tokenizer
+tokens) and the existing benchmark adapter/contained `NativeRuntimeWorker`.
+Each profile has three warmups and 30 measured sequential batch-size-one
+requests. The existing pinned model, tokenizer, CPU ONNX Runtime and AppContainer
+worker are fingerprinted before measurement; no model is acquired and no
+retrieval ranking or quality evaluation is run.
+
+The performance cache is separate and identity-bound. Timed requests always run
+actual inference; a later cache-only validation pass reports its own hit count
+and duration. Process-tree RSS/CPU and staging metadata are sampled every 20 ms.
+Per-worker working-set samples and all shared-ledger reservation categories
+come from the existing inference implementation and ignored acquired-artifact
+integration probes. The cancellation probe uses the existing synchronization
+hook and asserts confirmed shutdown, ACL revocation before staging deletion,
+and ledger restoration.
+
+Every inference creates a fresh worker and ORT session. Consequently, the
+report gives adapter startup and full fresh-worker request latency but cannot
+isolate model-session creation from staging, launch, IPC, inference and cleanup;
+the documented warm persistent-session latency budget is therefore not directly
+measured. RSS samples do not establish committed memory, and 1k/10k/100k chunk
+costs are explicitly linear extrapolations, not measured indexing runs.
+
+The fingerprinted [performance summary](../benchmarks/semantic/results/minilm-perf-m6b3d3/summary.json),
+[raw request measurements](../benchmarks/semantic/results/minilm-perf-m6b3d3/measurements.jsonl)
+and [artifact checksums](../benchmarks/semantic/results/minilm-perf-m6b3d3/checksums.json)
+record 90 timed inferences (30/profile), 9 warmups and a separate 90-entry
+cache-only validation. Result fingerprint:
+`861ee4454adf35d1b76a82868b01bdd093d326e68d54ca8c69b105cc7b9cee44`.
+
+| Input profile | Tokens | Mean ms | p50 ms | p95 ms | Requests/s |
+| ------------- | -----: | ------: | -----: | -----: | ---------: |
+| Short         |      8 | 1,961.5 | 1,936.1 | 2,202.6 |      0.510 |
+| Medium        |     64 | 2,021.8 | 2,008.5 | 2,168.9 |      0.495 |
+| Near limit    |    128 | 1,952.5 | 1,945.5 | 2,050.9 |      0.512 |
+
+Adapter startup to ready was **523.7 ms**; the first fresh-worker request was
+**3,935.6 ms**. Overall measured throughput was **0.503 requests/s**. The first
+request is one post-tokenizer-preflight proxy, not a cold-start p95 or an
+isolated model-load measurement. The later cache-only pass hit all 90 entries,
+performed zero inferences and took **0.663 s**.
+
+At 20 ms sampling, peak RSS was **51,662,848 B** for the adapter,
+**93,921,280 B** for the worker process and **141,189,120 B** for the combined
+process tree; the contained worker's own peak working-set sample was
+**94,523,392 B**. Peak staged package size was **46,813,728 B**. All 99 staging
+directories were observed and removed; median observed residency was
+**1,597 ms** (1,430–3,610 ms). This is residency, not an isolated copy or
+deletion duration. The sampler captured 5,875 samples and reported three
+process-sampling errors. Sampled process-tree CPU utilization was **93.15%**.
+
+The resource-ledger probe observed a **584,842,822 B** reservation high-water
+mark, including 268,435,456 B worker memory and 268,147,968 B runtime memory;
+the final ledger total was zero. Cancellation returned in **35.682 ms**, with
+confirmed cleanup at **35.722 ms**. The probe verified worker shutdown, ACL
+revocation before staging deletion, staging removal and reservation recovery.
+Reservations are accounting ceilings, not RAM measurements.
+
+The English package budget passed at **23,766,939 / 167,772,160 B**. The
+first-request cold-start proxy passed **5 s** at 3,935.6 ms; this is not a
+statistical cold-start verdict. The worker sampled working set passed the
+**256 MiB** cap at 94,523,392 B, and the one-active-worker limit passed. The
+documented **250 ms warm-query budget is not directly measurable** with the
+current fresh-worker-per-request adapter. The conservative fresh-worker p95
+comparison failed that threshold: worst profile p95 was **2,202.6 ms**.
+
+Fresh-worker embedding-only extrapolations (one worker/session per chunk) are:
+
+| Chunks | Estimated wall time | Estimated CPU time |
+| -----: | ------------------: | -----------------: |
+|  1,000 | 0.542–0.562 h        | 0.510–0.530 CPU-h |
+| 10,000 | 5.42–5.62 h          | 5.10–5.30 CPU-h |
+| 100,000 | 54.2–56.2 h         | 51.0–53.0 CPU-h |
+
+These are linear extrapolations from synthetic repeated-word inputs, not
+complete indexing estimates: they exclude file access, extraction, chunking,
+metadata writes, batching and persistent-session amortization. Similar latency
+across 8–128 tokens points to worker/session startup and staging, rather than
+token count, as the measured bottleneck. A warm persistent worker is a possible
+future performance investigation, not part of this benchmark or an approved
+production change.
+
+The D.3.B worker hash was
+`bf52430253f322b85b198145c23a00323f483e1d814ad4d23603dce2c00982f7`; the
+locally rebuilt debug/test-hooks worker used here was
+`6982e302062de41e5954ccf69cdd8b646e71aa82858c7b61d590f505edc436ec`. Model,
+runtime and adapter hashes still matched D.3.B. The measured result is
+therefore attributed only to the fingerprinted local worker build, not the
+historical D.3.B executable. Historical acceptance fixtures, rankings and
+results were not changed.
+
+### M6.B.3.D.4.B.1 secure inference lifecycle amortization analysis
+
+This is an architecture analysis only. It does not change the fresh-worker
+runtime path, enable persistent workers, rerun retrieval, or acquire artifacts.
+The [D.4.A.2 phase summary](../benchmarks/semantic/results/minilm-phase-profile-m6b3d4a2/summary.json),
+[raw measurements](../benchmarks/semantic/results/minilm-phase-profile-m6b3d4a2/raw_measurements.jsonl),
+[fingerprint](../benchmarks/semantic/results/minilm-phase-profile-m6b3d4a2/fingerprint.json)
+and [checksums](../benchmarks/semantic/results/minilm-phase-profile-m6b3d4a2/checksums.json)
+are the evidence of record (summary fingerprint
+`21330c2e553227a47f39c6d2882182449570c8a03d884a2d68ca003705d8c75b`).
+The Windows-only diagnostic used 3 warmups and 15 instrumented measurements
+(five per fixed 8/64/128-active-token profile). It reports means, medians and
+nearest-rank p95; at five samples/profile, p95 is the observed maximum and is
+not a reliable tail estimate. A matched uninstrumented comparison has only one
+observation/profile. The one-sample matched instrumentation deltas were
+5.8–7.4%; they are descriptive and have not been used to adjust the phase
+results. The rebuilt test-hooks worker differs from the historical D.3.B
+worker, so these results describe only the fingerprinted D.4.A.2 build.
+
+| Instrumented phase (15 samples) | Mean ms | Median ms | Observed p95 ms* |
+| ------------------------------- | ------: | --------: | ---------------: |
+| Parent runtime preparation      | 472.563 |   443.700 |          583.766 |
+| Worker runtime initialization   | 519.246 |   530.404 |          632.103 |
+| Worker model verification       | 436.228 |   416.012 |          581.123 |
+| Worker model read               |   9.429 |     8.680 |           16.426 |
+| ORT environment creation        |  39.453 |    39.033 |           49.373 |
+| ONNX session creation           | 128.251 |   122.343 |          162.310 |
+| ONNX session run                |  41.434 |    39.406 |           57.643 |
+
+*Nearest-rank p95 equals the maximum for this five-sample/profile distribution.
+Parent IPC averaged 1,557.865 ms and encloses the 1,174.556 ms sum of measured
+worker phases; their mean difference is **383.309 ms**. Total end-to-end mean
+was 2,172.095 ms. This arithmetic residual is not an independently measured
+phase and must not be added to worker timings or assigned to a guessed cause.
+
+#### Implementation trace and security lifecycle
+
+The measured [parent runtime preparation](../crates/recalldesk-inference/src/native_loader.rs)
+is `prepare_parent`: checks cancellation/profile and fixed paths; rejects
+reparse components; opens directory handles and locks them against write/
+rename sharing; checks the exact two-file runtime inventory; opens locked DLL
+handles; validates file type, link count, size and file identity; reads and
+SHA-256 hashes the 17,253,176-byte ORT DLL and 21,816-byte helper; checks
+identity again and reopens by path; reads PE headers to require x64; and calls
+cache-only `WinVerifyTrustEx` on both files. It repeats directory/inventory
+checks around verification and returns the open handles in `PreparedRuntime`.
+This is required because the parent authorizes only the pinned runtime and
+must keep the exact checked files stable through worker launch and cleanup.
+Today the handle lifetime ends with the request, so every fresh request repeats
+the work. The exact hash/size/architecture and signature decision belongs at
+least once per verified runtime-artifact lifetime; stable directory and file
+identity locks must remain held for that lifetime. Cancellation and every
+failed check must abort before launch and release only resources whose cleanup
+is confirmed.
+
+The measured [worker runtime initialization](../crates/recalldesk-inference/src/native_loader.rs)
+is `initialize`, run once in each currently one-request worker. It repeats
+inventory, file-open/identity/size/hash and PE checks, verifies both
+Authenticode signatures, audits already-loaded module origins, sets the
+worker-local DLL search policy, adds the pinned runtime directory, rechecks
+inventory and identities, loads the helper and ORT DLL by absolute path,
+checks the loaded module identity and origins, validates ORT 1.31.0/API 31,
+creates/releases an ORT environment, then audits modules again. The two
+packaged signatures are therefore checked again during initialization, in
+addition to the later module audits. This independent in-container check is
+required before untrusted model bytes reach ORT; it is per worker start, not
+per inference when a worker is reusable. The environment and loaded runtime
+must remain owned by that worker if sessions are retained. The module audit
+also verifies Authenticode for selected System32 VC++ modules; keep that at
+least per worker and invalidate on file-identity change or OS servicing. Do
+not cache it across workers until its OS-trust lifetime is reviewed.
+
+The [model read and verification](../crates/recalldesk-inference/src/worker.rs)
+are separate phases. The worker reads `model.onnx` into memory (mean 9.429 ms),
+then `verify_staged_model` in [minilm.rs](../crates/recalldesk-inference/src/minilm.rs)
+checks exact length (23,046,789 bytes), SHA-256 against the pinned model
+manifest, and parses/validates the bounded ONNX graph contract (including the
+expected node/input/output counts). The hash protects the bytes actually
+consumed; graph validation rejects a correctly sized but structurally
+incompatible or malformed artifact. The parent-side per-request
+`ParentModelVerification` phase is fixed-input validation plus an in-memory
+pinned-manifest equality check (mean 0.004 ms), not this 436 ms worker
+verification. Package bytes were
+already verified and retained under a ledger reservation by
+[`verify_package`](../crates/recalldesk-inference/src/provisioning.rs); the
+parent stages the package and grants read access to the new worker SID for
+each request. Under reuse, model hash/graph verification can be once per
+worker-session artifact lifetime only if the worker retains the verified
+immutable bytes/session and the staging ACL, identity and cleanup lease remain
+bound to that worker. It cannot be a process-global cache keyed only by a path
+or manifest string.
+
+The phase timing boundary omits an operation that matters to amortization:
+after `execute_profiled` returns, `worker.rs` calls
+`audit_after_execution` before response serialization. That path rechecks the
+runtime inventory, hashes both DLLs again, checks loaded module identities and
+runs Authenticode checks for packaged modules (and signatures for selected
+VC++ modules in System32). This occurs inside Parent IPC but outside the
+worker phase records. Other work inside that wall interval includes process
+startup/readiness, request/response pipe I/O and framing, I/O-thread/channel
+setup, scheduling/polling, and response writes; `OwnedWorker::exchange` in
+[supervisor.rs](../crates/recalldesk-worker/src/supervisor.rs) runs dedicated
+reader/writer threads and polls cancellation, deadline and completion. The
+current records cannot apportion the 383.309 ms among these operations.
+Instrument those boundaries separately in a future test-only diagnostic before
+claiming which one dominates. Preserve the post-load/first-execution module
+audit invariant in any prototype; do not simply remove it to improve latency.
+
+For all three costs, the present per-request frequency is an artifact of the
+fresh-worker design, not proof that the full check must repeat per query:
+
+| Operation | Required invariant / trust boundary | Safe reuse scope and invalidation |
+| --------- | ----------------------------------- | --------------------------------- |
+| Parent runtime path, directory, file identity, hash and signature checks | Parent authorizes the exact pinned DLL pair and holds files stable across launch/cleanup. | Once per verified artifact lifetime if non-write/delete handles and directory identity remain held. Invalidate on file ID/size/hash/signature/version/path, ACL/owner or protected-root change; fail closed and restart verification. |
+| Worker DLL verification, loading and ORT API/environment setup | Contained worker independently establishes the bytes and modules it loads before ORT use. | Once per worker; keep runtime/environment and verified handles alive with the worker. Recheck module origins after load and first execution to catch lazy dependencies. Do not trust a parent-only cache or caller-provided DLL path. |
+| Model read, hash and graph validation | Worker proves the exact bytes passed to session creation are the pinned model and expected bounded graph. | Once per worker session only after reading into worker-owned memory, verifying the bytes, and keeping their verified identity/lifetime stable. Recreate on worker/session restart or any manifest, model, stage identity or ACL change. |
+| ORT environment and session creation | Runtime and model contracts were accepted; session input/output shape and CPU provider contract are checked. | Once per contained worker/session. Destroy on recycle; revalidate version/provider and rebuild on any artifact or configuration change. |
+| Per-request tensor/frame/output checks, cancellation/deadline and admission | Request data is untrusted; IDs, shape, length, finite normalized output, and resource bounds remain request-scoped. | Every request. No cache may bypass validation, authorization, deadlines or resource admission. |
+
+The key TOCTOU distinction is between validating a *name* and retaining the
+verified object. A path-only cache is unsafe: replacement, a reparse point,
+changed parent directory, writable debug target, or update race can make the
+name resolve to different bytes. Reuse must bind a manifest digest and size to
+open file identities, retain appropriate non-write/delete handles through the
+worker lifetime, verify the loaded module's origin/identity, and serialize
+updates so the old worker is reaped before its artifact lease is released.
+Current development artifacts live under a writable debug/acquisition tree;
+the existing trust document still denies production launch and documents
+startup/image-mapping races. This analysis does not promote that debug policy
+to production trust. Current Authenticode checks are cache-only and Windows
+System32 redistributable identity is not pinned to a digest; trust freshness
+and OS servicing remain unresolved for any cross-session cache.
+
+#### Lifecycle alternatives and recommendation
+
+| Option | Security/performance consequence | Decision |
+| ------ | ------------------------------- | -------- |
+| Fresh worker and session for every request (current) | Strong request teardown and simple ownership; repeats parent preparation, worker initialization, model verification, staging, environment and session creation. | Keep as the baseline/fallback. |
+| Bounded reusable contained worker | Amortizes worker start, trust setup and request-independent initialization while retaining AppContainer/Job Object isolation. A hung, cancelled, crashed or protocol-invalid worker can be terminated and discarded. | Recommended prototype boundary, test-only. One serial worker per model/runtime identity; never a thread in the parent. |
+| Reusable ONNX session | Session creation is process/runtime-bound; an in-process parent session would move native runtime/model execution out of the established containment boundary. | Use only as a worker-owned session inside the bounded contained worker; not as a separate parent-side cache. |
+| Secure artifact-lifetime verification | Can amortize full file reads, hashing and signature validation only while verified file identities and directory/ACL state are held stable. | Required enabling mechanism, not a bypass. Reverify on worker creation and artifact identity/policy invalidation; retain locks until worker exit. |
+
+Recommended lifecycle: a supervisor owns one AppContainer/Job Object worker,
+its ORT environment/session, verified runtime lease, staged model lease, pipes
+and resource reservations. Initialize the fixed CPU-only runtime, verify model
+bytes and graph, create/check one session, then serve a bounded serial request
+protocol. Keep at most one active worker and one queued request; reject or
+backpressure rather than growing the queue. Proposed prototype bounds are
+32 requests or 10 minutes per worker (whichever comes first), 60 seconds idle
+expiry, a 5-second startup deadline, and a 1-second per-request deadline.
+Keep the existing 128-token fixed tensor contract, maximum frame size, one
+active inference worker, 256 MiB Job Object worker-memory cap and 252 MiB
+runtime-memory ledger reservation for the persistent runtime. These are
+prototype bounds, not production settings; reservations are not RSS
+measurements, and the existing 60-second benchmark deadline is a harness
+limit, not a suitable persistent-service deadline.
+
+Cancellation of an in-flight request invalidates the worker: cancel I/O,
+terminate the Job Object, close pipes, confirm the worker/process tree has
+exited within the existing 250 ms cleanup bound, revoke that worker SID's
+model-read ACE, and only then remove the owned staging directory and release
+its lease. Do not reuse a worker after cancellation, deadline, malformed or
+misbound response, crash, failed health check, or any cleanup uncertainty.
+Return a structured failure; if shutdown/ACL removal/deletion cannot be
+confirmed, report cleanup-unconfirmed and retain the corresponding resource
+reservation/ownership record rather than claiming success. A worker restart
+always performs fresh trust checks. The current Windows Job Object configures
+kill-on-close, a one-process limit and 256 MiB process/job memory limits; the
+prototype must still test parent-process termination and confirm worker exit.
+Orphan staging cleanup may touch only the exact application-owned session
+directory after process death and ACL state are confirmed, never a
+selected folder or unknown path.
+
+The ledger must reserve persistent model/runtime/worker resources for the
+whole worker lifetime, request tensor/IPC resources while a request is in
+flight, and retained-result bytes until their consumer releases them. A single
+global admission decision must cover the worker plus requests; per-request
+cleanup cannot release the worker's standing reservation. Recycle before
+limits can be exceeded, and preserve the existing fail-closed behavior when
+cleanup cannot be proven. Sampled RSS/commit are measurements, not ledger
+reservations.
+
+#### Expected benefit and D.4.B.2 acceptance criteria
+
+The three named mean phases total **1,428.037 ms per fresh request**. Amortizing
+them across a 32-request worker would arithmetically reduce their share to
+44.626 ms/request on average over that worker lifetime; this is a scenario
+calculation, not a latency measurement or guaranteed saving. Environment and
+session creation add another measured 167.704 ms/request in the current
+one-request worker and should also become once-per-worker. The 383.309 ms IPC
+residual, staging/ACL costs, per-request execution, checks and output handling
+are not included in that arithmetic. A future result must measure actual
+warm-request latency and resource use; do not infer a 1.43-second end-to-end
+improvement from these phase means.
+
+Explicit gates for M6.B.3.D.4.B.2:
+
+1. Keep the prototype behind test-only configuration; production dispatch,
+release trust policy, retrieval behavior, model acquisition and user data
+handling remain unchanged. Bind every run to exact source, worker, model,
+tokenizer, ORT and manifest fingerprints.
+2. Compare the existing fresh-worker path and the prototype on the same host,
+build and fixed synthetic 8/64/128-token inputs. Collect at least 100 measured
+warm requests per profile over three runs after three warmups; report startup
+separately, p50/p95, request throughput, staging/cleanup, IPC residual,
+sampled RSS/commit and complete instrumentation boundaries. Do not rerun
+retrieval-quality benchmarks.
+3. Meet the existing <=250 ms warm-query p95 target for <=128 tokens, and keep
+the cold startup proxy <=5 seconds. Report a miss as a failed gate, not a
+redefined budget; attribute the remaining IPC residual before asserting a
+cause.
+4. Prove one active worker, one in-flight request, bounded queue, max-32-request
+and 10-minute lifetime recycle, 60-second idle expiry, fixed frame/token caps,
+5-second startup and 1-second request deadlines, and the existing 256 MiB
+worker limit. Include a ledger high-water/accounting proof that standing,
+in-flight and retained-result reservations balance after normal operation.
+5. Exercise cancellation/deadline at startup, model verification, session
+creation, request I/O and execution; assert confirmed process-tree exit within
+250 ms, ACL revocation before owned-stage deletion, and ledger restoration.
+Inject worker crash, malformed/duplicate request IDs, truncated/oversized
+frames, stale responses, artifact replacement/reparse changes, and module
+origin changes. Each must fail closed, discard the worker, and prevent reuse;
+unconfirmed cleanup must retain its lease and surface an error.
+6. Verify artifact-lifetime invalidation using exact file IDs, size/hash,
+signature, manifest, directory/ACL identity and runtime/model version. Updates
+must drain the old worker before replacing/releasing files. Keep release and
+writable-debug-root trust limitations explicit; do not weaken signatures,
+containment, filesystem/network policy or cleanup ordering to meet latency.
+
+Historical retrieval, acceptance and D.3 performance artifacts remain
+untouched. No new measurements were run for this analysis; the recorded
+D.4.A.2 instrumentation and source trace are the evidence, and the 383.309 ms
+residual remains an unresolved measurement target.
+
 ### Reproducible synthetic retrieval benchmark
 
 Use a checked-in generator specification (not generated model files), fixed

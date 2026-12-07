@@ -241,3 +241,56 @@ must not already exist; failed runs retain it for inspection instead of
 adopting/removing unknown storage. No FP32 artifact was available in the
 inspected local locations; its acquisition requirements are documented without
 downloading it. Do not regenerate the checked-in plan or original embeddings.
+
+### Contained MiniLM performance characterization (M6.B.3.D.3)
+
+The synthetic performance runner is `minilm_perf_d33.py`. It verifies the
+existing model, tokenizer, ORT, adapter and worker fingerprints; checks exact
+8/64/128-token inputs; then runs three warmups and 30 timed sequential
+batch-size-one inferences per profile. Timed inference never reads the cache.
+The runner subsequently validates the 90 fingerprinted vector cache entries as
+a separate cache-only measurement and invokes two already compiled ignored
+Windows integration probes for resource-ledger high-water and cancellation /
+ACL-cleanup evidence.
+
+Prepare only the debug test/worker targets, with no clean and no model/runtime
+acquisition:
+
+```powershell
+cargo test --locked -p recalldesk-inference --features "onnx-runtime test-hooks" --test worker --no-run
+cargo build --locked -p recalldesk-inference --features "onnx-runtime test-hooks" --bin recalldesk-inference-worker
+python -B -m unittest discover -s benchmarks/semantic -p test_minilm_perf_d33.py -v
+python -B benchmarks/semantic/minilm_perf_d33.py
+```
+
+The runner refuses an existing output directory and stores raw measurements,
+logs, cache entries, fingerprints, host facts and checksums under
+`results/minilm-perf-m6b3d3/`. The captured worker hash is separately checked
+from the historical D.3.B worker hash if this local debug executable has been
+rebuilt; a mismatch is recorded as a limitation, not silently treated as the
+same binary. Review the report's fresh-worker versus warm-session distinction
+before comparing latency with the documented warm-query budget.
+
+This run's [summary](results/minilm-perf-m6b3d3/summary.json),
+[raw measurements](results/minilm-perf-m6b3d3/measurements.jsonl) and
+[checksums](results/minilm-perf-m6b3d3/checksums.json) are fingerprinted
+separately from retrieval-quality results. The summary records the local
+test-hooks worker hash mismatch with D.3.B; do not treat these measurements as
+an acceptance-quality rerun or as measurements of the historical executable.
+
+### Secure inference lifecycle amortization analysis (M6.B.3.D.4.B.1)
+
+The analysis in
+[SEMANTIC_SEARCH.md](../../docs/SEMANTIC_SEARCH.md#m6b3d4b1-secure-inference-lifecycle-amortization-analysis)
+traces D.4.A.2's 472.563 ms parent runtime preparation, 519.246 ms worker
+runtime initialization and 436.228 ms model verification means to their
+implementations and trust invariants. It also distinguishes the 383.309 ms
+mean IPC residual from measured phases and identifies uninstrumented work
+without attributing that residual to any one operation.
+
+Evidence remains the preserved [D.4.A.2 summary](results/minilm-phase-profile-m6b3d4a2/summary.json),
+[raw measurements](results/minilm-phase-profile-m6b3d4a2/raw_measurements.jsonl)
+and [checksums](results/minilm-phase-profile-m6b3d4a2/checksums.json). The
+analysis proposes a bounded, serial, test-only contained-worker lifecycle and
+explicit D.4.B.2 gates. It does not implement persistent workers, bypass
+verification, change production behavior, or rerun retrieval benchmarks.
