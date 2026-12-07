@@ -1300,6 +1300,54 @@ multilingual and scale/authorization evidence remain later work. The broad
 ORT DLL ACL remains an explicit **M12 protected-installation production
 blocker**. No E5 acquisition, personal data or production activation occurred.
 
+### M6.B.3.D.3.C frozen V2.1 acceptance comparator verification
+
+The frozen V2.1 protocol specifies **D.2 literal-AND FTS5/BM25** as its lexical
+comparator. D.3.B used that comparator through the existing native
+`FullTextEngine`; it did not use D.1's improved OR configuration. On acceptance,
+the D.2 query produced no results for all 60 queries, so its paraphrase and
+exact-identifier lexical nDCG@10 were both **0.0000**. Each query requires every
+whitespace-delimited part to match; these natural-language prompts have no
+passage satisfying the full conjunction. The zeroes are therefore genuine
+empty-result scores, not missing evaluations.
+
+D.3.C separately replayed the unchanged `improved_fts5_or_v1` D.1
+configuration: NFKC tokenization, fixed English stopwords, up to 32 unique
+meaningful terms joined with OR, exact-identifier literal gating, BM25 plus
+term-coverage and phrase boosts. It used the already fingerprinted D.3.B
+semantic ranking without modification. This is a supplemental comparison only:
+V2.1 continues to require D.2 literal-AND, and all official D.3.B gates remain
+unchanged and passing.
+
+| D.1 improved FTS on acceptance | Queries | Recall@1 | Recall@5 | Recall@10 | MRR@10 | nDCG@10 |
+| ------------------------------ | ------: | -------: | -------: | --------: | -----: | ------: |
+| Overall                        |      60 |   0.4944 |   0.6611 |    0.7778 | 0.7660 |  0.7024 |
+| Paraphrase                     |      11 |   0.2273 |   0.4394 |    0.5303 | 0.4864 |  0.4196 |
+| Exact identifier               |      12 |   0.9583 |   1.0000 |    1.0000 | 1.0000 |  1.0000 |
+
+With the same thresholds, the supplemental paraphrase gates pass
+(semantic nDCG@10 **0.7383**, advantage over D.1 **0.3187**); exact-identifier
+Recall@10 passes (**1.0000**), while the exact lexical-minus-semantic nDCG@10
+difference is **0.2113**, above the **0.02** maximum. That supplemental gate
+fails, but it does not change the official D.2 verdict or justify tuning.
+The frozen D.3.A fallback is semantic-only; no hybrid was selected or
+computed.
+
+The benchmark-only Rust adapter change accepts both the 600-passage,
+22-character-ID historical V1 fixture and the 156-passage V2.1 acceptance
+fixture. A full historical V1 replay matched the stored audit: 180 empty
+queries (60 each for exact-identifier, hard-negative and technical-document),
+60 nonempty paraphrase results, zero relevant hits, and zero aggregate lexical
+metrics. The D.1 supplemental retriever is an in-memory SQLite FTS5 replay,
+not the native `FullTextEngine`; its results are not directly interchangeable
+with the official comparator.
+
+The separate [D.3.C comparison artifacts](../benchmarks/semantic/results/lexical-d22d3c-acceptance-supplemental/)
+include the acceptance ranking fingerprint, full evaluator output, comparative
+gate verdicts and historical V1 compatibility evidence. The preserved
+[D.3.B acceptance results](../benchmarks/semantic/results/minilm-d22d3b-acceptance/)
+remain the official record.
+
 ### Reproducible synthetic retrieval benchmark
 
 Use a checked-in generator specification (not generated model files), fixed
