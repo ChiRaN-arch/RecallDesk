@@ -17,6 +17,20 @@ def axis(index=0, magnitude=1.0):
 
 
 class CacheTests(unittest.TestCase):
+    def test_rebuilt_worker_identity_cannot_reuse_d2_entry(self):
+        baseline = bench.load(bench.ROOT / "results/minilm-d2-20261207.json")
+        doc = bench.generate()[0][0]
+        old = quality.cache_identity(baseline["engine"], "document", doc)
+        rebuilt = copy.deepcopy(baseline["engine"])
+        rebuilt["artifacts_sha256"]["worker_binary"] = "0" * 64
+        new = quality.cache_identity(rebuilt, "document", doc)
+        self.assertNotEqual(old, new)
+        with tempfile.TemporaryDirectory(prefix="recalldesk-cache-identity-") as temp:
+            path = Path(temp) / "old.json"
+            quality.write_cache(path, old, 3, axis())
+            with self.assertRaises(bench.BenchmarkError):
+                quality.read_cache(path, new)
+
     def test_identity_covers_model_tokenizer_corpus_query_and_input(self):
         engine = {
             "model": "model-v1",
@@ -162,6 +176,21 @@ class RankingTests(unittest.TestCase):
 
 
 class NativePreflightTests(unittest.TestCase):
+    def test_pinned_reference_tokenizer_edges_and_all_baseline_inputs(self):
+        from audit_minilm_d2 import reference_tokenization
+        if not (quality.WORKSPACE / "target/debug/examples/semantic_tokenizer_audit.exe").exists():
+            self.skipTest("build the developer-only tokenizer adapter first")
+        cases = ["[MASK]", "a[MASK]b", "[mask]", "[CLS] [SEP] [UNK] [PAD]",
+                 "«hello»", "‹hello›", "“hello”", "¡hello!", "¿hello?",
+                 "a\u200bb", "a\u200cb", "a\u200db", "a\ufeffb", "a\u2060b",
+                 "a\u00adb", "a\u200eb", "a\u200fb", "hello\tworld"]
+        items = [{"id": str(i), "text": value} for i, value in enumerate(cases)]
+        items.extend(bench.generate()[0:2][0] + bench.generate()[0:2][1])
+        result = reference_tokenization(items)
+        self.assertEqual(result["version"], "0.22.2")
+        self.assertEqual(result["checked"], 840 + len(cases))
+        self.assertEqual(result["mismatches"], [])
+
     def test_actual_tokenizer_rejects_overlength_without_truncation(self):
         if not (
             quality.WORKSPACE / "target/debug/examples/semantic_embeddings.exe"

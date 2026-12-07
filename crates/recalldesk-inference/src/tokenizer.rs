@@ -19,6 +19,13 @@ const CLS: u32 = 101;
 const SEP: u32 = 102;
 const PAD: u32 = 0;
 const UNK: u32 = 100;
+const ADDED_TOKENS: [(&str, u32); 5] = [
+    ("[PAD]", PAD),
+    ("[UNK]", UNK),
+    ("[CLS]", CLS),
+    ("[SEP]", SEP),
+    ("[MASK]", 103),
+];
 
 /// Fixed-shape tensors consumed by the MiniLM ONNX contract.
 pub struct MiniLmEncoding {
@@ -110,9 +117,30 @@ impl MiniLmTokenizer {
         }
         let mut ids = Vec::new();
         ids.push(CLS);
-        for word in basic_tokens(input)? {
+        let mut remaining = input;
+        while !remaining.is_empty() {
             cancellation.check()?;
-            wordpiece(&word, &self.vocab, &mut ids);
+            let next = ADDED_TOKENS
+                .iter()
+                .filter_map(|(token, id)| remaining.find(token).map(|offset| (offset, *token, *id)))
+                .min_by_key(|(offset, _, _)| *offset);
+            let (ordinary, special, id) = match next {
+                Some((offset, token, id)) => (&remaining[..offset], Some(token), Some(id)),
+                None => (remaining, None, None),
+            };
+            for word in basic_tokens(ordinary)? {
+                cancellation.check()?;
+                wordpiece(&word, &self.vocab, &mut ids);
+                if ids.len() > 127 {
+                    return Err(Error::InvalidRequest("tokenizer token limit"));
+                }
+            }
+            remaining = if let (Some(token), Some(id)) = (special, id) {
+                ids.push(id);
+                &remaining[ordinary.len() + token.len()..]
+            } else {
+                ""
+            };
             if ids.len() > 127 {
                 return Err(Error::InvalidRequest("tokenizer token limit"));
             }
@@ -309,7 +337,11 @@ fn wordpiece(word: &str, vocab: &HashMap<String, u32>, output: &mut Vec<u32>) {
 }
 
 fn is_control(ch: char) -> bool {
-    ch.is_control() && !matches!(ch, '\t' | '\n' | '\r')
+    (ch.is_control() && !matches!(ch, '\t' | '\n' | '\r'))
+        || matches!(
+            ch,
+            '\u{00ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}'
+        )
 }
 
 fn is_chinese(ch: char) -> bool {
@@ -321,6 +353,7 @@ fn is_chinese(ch: char) -> bool {
 
 fn is_punctuation(ch: char) -> bool {
     ch.is_ascii_punctuation()
+        || matches!(ch, '¡' | '¿' | '«' | '»' | '‹' | '›')
         || matches!(ch,
         '\u{2000}'..='\u{206F}' | '\u{2E00}'..='\u{2E7F}' |
         '\u{3000}'..='\u{303F}' | '\u{FF00}'..='\u{FF65}')
@@ -353,6 +386,49 @@ mod tests {
         let mut out = Vec::new();
         wordpiece(&"a".repeat(101), &vocab(), &mut out);
         assert_eq!(out, [UNK]);
+    }
+
+    #[test]
+    fn pinned_added_tokens_and_unicode_boundaries() {
+        let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
+        let tokenizer = MiniLmTokenizer {
+            vocab: vocab(),
+            _lease: ledger
+                .reserve(
+                    ResourceAmounts::ZERO.with(ResourceCategory::RuntimeMemory, ResourceBytes(1)),
+                )
+                .unwrap(),
+        };
+        let cancel = Cancellation::default();
+        assert_eq!(
+            tokenizer.encode("[MASK]", &cancel).unwrap(),
+            [CLS, 103, SEP]
+        );
+        assert_eq!(
+            tokenizer.encode("hello[MASK]hello", &cancel).unwrap(),
+            [CLS, 200, 103, 200, SEP]
+        );
+        assert_eq!(
+            basic_tokens("«hello» ‹hello›").unwrap(),
+            ["«", "hello", "»", "‹", "hello", "›"]
+        );
+        for format in [
+            '\u{00ad}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{200e}', '\u{200f}', '\u{2060}',
+            '\u{feff}',
+        ] {
+            assert_eq!(basic_tokens(&format!("a{format}b")).unwrap(), ["ab"]);
+        }
+        assert!(matches!(
+            tokenizer.encode(&"[MASK]".repeat(127), &cancel),
+            Err(Error::InvalidRequest("tokenizer token limit"))
+        ));
+        let padded = tokenizer
+            .encode_batch(&["[MASK]"], &ledger, &cancel)
+            .unwrap();
+        assert_eq!(&padded.input_ids[0][..3], &[CLS, 103, SEP]);
+        assert_eq!(&padded.attention_mask[0][..3], &[1, 1, 1]);
+        assert!(padded.input_ids[0][3..].iter().all(|id| *id == PAD));
+        assert!(padded.attention_mask[0][3..].iter().all(|id| *id == 0));
     }
 
     #[test]
