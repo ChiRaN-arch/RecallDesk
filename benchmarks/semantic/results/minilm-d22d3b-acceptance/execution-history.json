@@ -1,0 +1,52 @@
+{
+  "schema_version": "rd-minilm-d22d3b-execution-history-v1",
+  "selection_sha256": "b2d2f953ae3edd84f31d15fbf70408d8bb8c3c6306e6b309ce004c37a6ebb65f",
+  "dataset_sha256": "3a5ae63c1a1dc2328a3c9d44a51f4f2311df2d65a0e5e4ba2d5c9e14f1f36a05",
+  "ranking_fingerprint_sha256": "a0d1412f2420e772240580a147ba32bcd257d4cb15cef087ce75f63aa38f32da",
+  "attempts": [
+    {
+      "attempt": 1,
+      "phase": "acceptance inference",
+      "outcome": "All 216 embeddings completed; evaluation then stopped at the lexical adapter's development-only passage-count check, before acceptance labels were loaded.",
+      "inputs": 216,
+      "preflight_count": 216,
+      "cache_hits": 0,
+      "cache_invalid": 0,
+      "inferred": 216,
+      "inference_seconds": 451.3494592999996,
+      "max_input_tokens": 41,
+      "worker_shutdowns_confirmed": 216,
+      "worker_peak_samples": 216,
+      "worker_peak_working_set_bytes_max": 94474240,
+      "acl_successful_operations": 432,
+      "staging_cleanup_confirmed": true,
+      "resource_ledger_baseline_checks": 432,
+      "resource_ledger_final_total_zero": true,
+      "measurement_provenance": "Progress values were captured from the completed first-attempt progress.json before the cache-only resume overwrote it. The retained adapter.log independently confirms 216 worker peak samples and 432 successful ACL operations.",
+      "initial_process_tree_rss_persisted": false
+    },
+    {
+      "attempt": 2,
+      "phase": "deterministic ranking and evaluation resume",
+      "outcome": "Completed from the 216 previously cached embeddings; no inference was repeated.",
+      "inputs": 216,
+      "cache_hits": 216,
+      "cache_invalid": 0,
+      "inferred": 0,
+      "inference_seconds": 0.0,
+      "preflight_count": 216,
+      "resource_ledger_baseline_checks": 216,
+      "worker_shutdowns_confirmed": 0,
+      "acl_successful_operations": 0,
+      "sampled_peak_process_tree_rss_bytes": 32669696,
+      "memory_samples": 8,
+      "staging_cleanup_confirmed": true,
+      "resource_ledger_final_total_zero": true
+    }
+  ],
+  "log_sha256": "fa370acd582a57567d24d7a633f7d0e5fc74aad722d0b819f44700908af4395f",
+  "caveats": [
+    "The first attempt's sampled process-tree RSS summary was not persisted when downstream lexical ranking failed; its per-worker sampled peak memory and cleanup evidence remain in the adapter log.",
+    "The second attempt's sampled RSS describes cache validation and evaluation resumption, not model inference."
+  ]
+}

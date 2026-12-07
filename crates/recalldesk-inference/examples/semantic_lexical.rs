@@ -49,13 +49,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut count = [0; 4];
     input.read_exact(&mut count)?;
     let count = u32::from_le_bytes(count);
-    if count != 600 {
-        return Err("expected the fixed 600-passage fixture".into());
+    if count != 600 && count != 156 {
+        return Err("unsupported fixed benchmark passage count".into());
     }
     let mut documents = Vec::new();
     for _ in 0..count {
         let id = read_text(&mut input)?;
-        if id.len() != 22
+        if (id.len() != 22 && id.len() != 10)
             || !id.starts_with("d-")
             || !id[2..].bytes().all(|b| b.is_ascii_hexdigit())
         {
