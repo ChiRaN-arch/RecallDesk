@@ -348,6 +348,8 @@ impl NativeRuntimeWorker {
             })
         };
         #[cfg(all(feature = "test-hooks", debug_assertions))]
+        let cleanup_probe = hook.as_ref().map(|hook| hook.cleanup_probe());
+        #[cfg(all(feature = "test-hooks", debug_assertions))]
         let exchange = if let Some(hook) = hook {
             let pid = process.process_id();
             process.exchange(
@@ -364,6 +366,7 @@ impl NativeRuntimeWorker {
                     id,
                     cancellation.clone(),
                     remaining,
+                    appcontainer_sid.clone(),
                 ),
             )
         } else {
@@ -399,6 +402,20 @@ impl NativeRuntimeWorker {
             );
         }
         let shutdown = process.shutdown().is_confirmed();
+        #[cfg(all(feature = "test-hooks", debug_assertions))]
+        let cleanup = if let Some(probe) = cleanup_probe {
+            probe.cleanup(
+                &staged,
+                &appcontainer_sid,
+                shutdown,
+                matches!(exchange, Err(SupervisionError::WorkerCrashed)),
+                process.try_wait().and_then(|status| status.code()),
+            )
+        } else {
+            crate::minilm::VerifiedMiniLm::cleanup_debug_package_for_sid(&staged, &appcontainer_sid)
+        }
+        .is_ok();
+        #[cfg(not(all(feature = "test-hooks", debug_assertions)))]
         let cleanup = crate::minilm::VerifiedMiniLm::cleanup_debug_package_for_sid(
             &staged,
             &appcontainer_sid,

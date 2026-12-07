@@ -1030,7 +1030,8 @@ access only to `model.onnx`, passes only the validated package name, and
 attempts to revoke the SID ACE before removal. The intended worker successfully
 read the staged model in the acquired-model probe. C.5.1.A now additionally
 verifies unrelated-AppContainer denial on this exact staged model (see below).
-The forced-crash/revocation lifecycle probe remains unimplemented and unverified.
+C.5.1.C verifies forced worker-crash cleanup and simulated cleanup-failure
+quarantine, with the parent alive (see below).
 Parent and worker both enforce the pinned hash, graph bounds,
 operator/domain/opset/type/shape contract, AVX2 gate, CPU provider and output
 pooling/normalization contract. Cancellation, deadlines, crashes, malformed or
@@ -1077,8 +1078,8 @@ cargo test --locked -p recalldesk-inference --features "onnx-runtime test-hooks"
 ```
 
 This developer-only acquired-artifact test is ignored by default. Its access
-check does not load ORT. Forced worker termination and parent-crash recovery
-are separate outstanding evidence; M12's broad ORT DLL ACL blocker remains.
+check does not load ORT. C.5.1.C separately verifies forced worker termination;
+parent-crash recovery remains unverified. M12's ORT DLL ACL blocker remains.
 
 #### C.5.1.B verified-read synchronization (2026-12-07)
 
@@ -1108,9 +1109,58 @@ Build the worker as above, then execute:
 cargo test --locked -p recalldesk-inference --features "onnx-runtime test-hooks" --test worker acquired_minilm_verified_read_barrier_is_live_and_supervised -- --ignored --exact --nocapture
 ```
 
-This is synchronization evidence. Forced-crash lifecycle and parent-crash
-recovery remain outstanding. Release launch denial and M12's protected
-installation/ORT DLL ACL blocker remain unchanged.
+This is synchronization evidence. C.5.1.C separately verifies forced-crash
+lifecycle. Parent-crash recovery remains unverified. Release launch denial and
+M12's protected installation/ORT DLL ACL blocker remain unchanged.
+
+#### C.5.1.C forced worker-crash lifecycle (2026-12-07)
+
+`acquired_minilm_forced_crash_revokes_acl_and_releases_or_quarantines`
+passed on Windows: 1 passed, 0 failed, 6.97 s in the explicit standalone run.
+The test launches the actual contained `--minilm-run` worker twice and observes
+C.5.1.B verified-read readiness. Before termination, it directly inspects the
+model's Windows DACL using `GetNamedSecurityInfoW`/`GetAce`/`EqualSid`, confirms
+the exact worker SID has mask `0x120089` (read, no write/delete/owner/DACL
+permission), and confirms staging and the 584,842,822-byte active ledger charge.
+These are conservative reservations, not measured RAM.
+
+Parent PID 21704 remained alive while the test forcibly terminated workers
+19956 and 14300 using `TerminateProcess` with exit code `0xC51C` (50460).
+It sent no continuation or cancellation and did not wait for a deadline.
+Both OS waits confirmed termination and the exact exit code; the supervisor
+classified `WorkerCrashed` and confirmed process/I/O cleanup. The debug
+handshake now stops its channel-waiting writer when the response reader ends,
+so a dead worker cannot leave that thread waiting until the request deadline.
+
+The real parent cleanup path revokes the model SID ACE and the developer-only
+observer reads the actual DACL **before deletion**, requiring that ACE to be
+absent while `model.onnx` still exists. In the normal case deletion then
+succeeds: model/directory disappear, the public result is `WorkerFailed`, the
+ledger returns to the 27,675,291-byte input/package baseline and finally zero.
+In the fault case, a developer-only hook simulates unconfirmed deletion after
+real shutdown and ACL revocation. It returns `CleanupUnconfirmed`, retains the
+staged fixture and the complete 584,842,822-byte active charge, and keeps
+557,167,531 bytes quarantined after the inputs/package are dropped. The test
+directly rechecks the revoked ACL, then removes only that owned synthetic
+fixture; the quarantined accounting charge deliberately remains. This is a
+**simulated deletion failure**, not evidence of an actual OS cleanup failure.
+
+Targeted locked regressions passed 42 unit tests and 23 regular integration
+tests. All four acquired MiniLM integration tests were explicitly executed
+and passed together, including C.5.1.A, C.5.1.B and this crash probe. Strict
+affected Clippy passed with and without test hooks; formatting and diff checks
+passed. The existing full-workspace acceptance baseline was reused.
+
+Build the worker with matching features as above, then execute:
+
+```powershell
+cargo test --locked -p recalldesk-inference --features "onnx-runtime test-hooks" --test worker acquired_minilm_forced_crash_revokes_acl_and_releases_or_quarantines -- --ignored --exact --nocapture
+```
+
+Parent-crash recovery remains unimplemented/unverified. No persistence,
+production activation or larger resource limits are enabled. The broad
+`ALL APPLICATION PACKAGES` ORT DLL ACL remains an explicit production blocker
+owned by M12 protected installation.
 
 ### Reproducible synthetic retrieval benchmark
 

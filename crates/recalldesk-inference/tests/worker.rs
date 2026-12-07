@@ -200,6 +200,200 @@ fn run_fixture(mode: &str, timeout: Duration) -> Result<recalldesk_inference::Em
     SyntheticInferenceWorker::infer_fixture(mode, &batch(), &Cancellation::default(), timeout)
 }
 
+#[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
+#[test]
+#[ignore = "requires developer-acquired MiniLM and ORT; actual Windows forced-crash probe"]
+fn acquired_minilm_forced_crash_revokes_acl_and_releases_or_quarantines() {
+    use recalldesk_inference::worker::minilm_sync_probe;
+    use recalldesk_inference::{
+        Artifact, ArtifactStream, NativeRuntimeWorker, OfflineArtifactSource, ResourceCategory,
+        ResourceLedger, ResourceLedgerLimits,
+    };
+    use std::{
+        fs::File,
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        path::PathBuf,
+    };
+    use windows_sys::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+        },
+    };
+    struct LocalSource(PathBuf);
+    impl OfflineArtifactSource for LocalSource {
+        fn open(&self, artifact: &Artifact) -> Result<ArtifactStream, Error> {
+            Ok(ArtifactStream {
+                name: artifact.name.clone(),
+                reader: Box::new(
+                    File::open(self.0.join(&artifact.name)).map_err(|_| Error::ArtifactRejected)?,
+                ),
+            })
+        }
+    }
+    let _guard = native_lock();
+    let parent_id = std::process::id();
+    for simulated_failure in [false, true] {
+        let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
+        let package = recalldesk_inference::minilm::prepare(
+            &LocalSource(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../target/model-acquisition/sentence-transformers--all-MiniLM-L6-v2"),
+            ),
+            &ledger,
+            &Cancellation::default(),
+        )
+        .unwrap();
+        let tokenizer = recalldesk_inference::tokenizer::MiniLmTokenizer::from_verified(
+            &package,
+            &ledger,
+            &Cancellation::default(),
+        )
+        .unwrap();
+        let encoding = tokenizer
+            .encode_batch(
+                &["C.5.1.C synthetic forced crash"],
+                &ledger,
+                &Cancellation::default(),
+            )
+            .unwrap();
+        let baseline = ledger.snapshot().unwrap().current_total;
+        let cancellation = Cancellation::default();
+        let (mut hook, control) = minilm_sync_probe::channel();
+        if simulated_failure {
+            hook.simulate_delete_failure();
+        }
+        std::thread::scope(|scope| {
+            let task = scope.spawn(|| {
+                NativeRuntimeWorker::infer_minilm_synchronized(
+                    &package,
+                    &encoding,
+                    &ledger,
+                    &cancellation,
+                    Duration::from_secs(30),
+                    hook,
+                )
+            });
+            let ready = control
+                .ready
+                .recv_timeout(Duration::from_secs(15))
+                .expect("verified model readiness");
+            assert!(!task.is_finished());
+            assert_ne!(ready.process_id, parent_id);
+            let staged = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+                "../../target/debug/recalldesk-minilm-package-{}",
+                ready.request_id
+            ));
+            let model = staged.join("model.onnx");
+            assert!(model.is_file());
+            let mask = minilm_sync_probe::model_sid_read_mask(&model, &ready.appcontainer_sid)
+                .unwrap()
+                .expect("worker-specific allowed ACE");
+            assert_ne!(mask & 1, 0, "FILE_READ_DATA must be granted");
+            assert_eq!(
+                mask & (2 | 4 | 0x10000 | 0x40000 | 0x80000),
+                0,
+                "no write/delete/owner/DACL permission"
+            );
+            let held = ledger.snapshot().unwrap();
+            assert!(held.current_total.0 > baseline.0);
+            assert_eq!(
+                held.current.get(ResourceCategory::WorkerMemory).0,
+                256 * 1024 * 1024
+            );
+            let raw = unsafe {
+                OpenProcess(
+                    PROCESS_SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                    0,
+                    ready.process_id,
+                )
+            };
+            assert!(!raw.is_null());
+            let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+            assert_eq!(
+                unsafe { WaitForSingleObject(process.as_raw_handle(), 0) },
+                WAIT_TIMEOUT
+            );
+            eprintln!(
+                "C.5.1.C parent={parent_id} worker={} request={} verified-read ready; model present; SID={} read-only mask={mask:#x}; held={} bytes; simulated_delete_failure={simulated_failure}",
+                ready.process_id, ready.request_id, ready.appcontainer_sid, held.current_total.0
+            );
+            // This is actual forced process termination, with no cancellation,
+            // deadline expiry, continuation, or worker-side synthetic crash.
+            const FORCED_EXIT: u32 = 0xC51C;
+            assert_ne!(
+                unsafe { TerminateProcess(process.as_raw_handle(), FORCED_EXIT) },
+                0
+            );
+            assert_eq!(
+                unsafe { WaitForSingleObject(process.as_raw_handle(), 3000) },
+                WAIT_OBJECT_0
+            );
+            let mut exit_code = 0;
+            assert_ne!(
+                unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut exit_code) },
+                0
+            );
+            assert_eq!(exit_code, FORCED_EXIT);
+            let result = task.join().unwrap();
+            let evidence = control
+                .lifecycle
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap();
+            assert!(
+                evidence.worker_crashed,
+                "raw supervisor must classify WorkerCrashed: {evidence:?}"
+            );
+            assert!(evidence.shutdown_confirmed);
+            assert_eq!(evidence.exit_code, Some(FORCED_EXIT as i32));
+            assert!(evidence.acl_revoked_before_delete);
+            assert!(evidence.model_present_after_revoke);
+            assert_eq!(evidence.simulated_delete_failure, simulated_failure);
+            assert_eq!(std::process::id(), parent_id);
+            if simulated_failure {
+                assert!(matches!(result, Err(Error::CleanupUnconfirmed)));
+                assert!(!evidence.staging_removed);
+                assert!(model.is_file());
+                assert!(
+                    minilm_sync_probe::model_sid_read_mask(&model, &ready.appcontainer_sid)
+                        .unwrap()
+                        .is_none()
+                );
+                assert_eq!(
+                    ledger.snapshot().unwrap().current,
+                    held.current,
+                    "entire worker lease quarantined"
+                );
+                // Only this owned synthetic fixture is removed after assertions.
+                // The service's deliberately quarantined ledger charge remains.
+                std::fs::remove_dir_all(&staged).unwrap();
+            } else {
+                assert!(matches!(result, Err(Error::WorkerFailed)));
+                assert!(evidence.staging_removed);
+                assert_eq!(ledger.snapshot().unwrap().current_total, baseline);
+            }
+            assert!(!staged.exists());
+            eprintln!(
+                "C.5.1.C exit={exit_code:#x}; {evidence:?}; parent alive; ledger_current={} bytes",
+                ledger.snapshot().unwrap().current_total.0
+            );
+        });
+        drop(encoding);
+        drop(tokenizer);
+        drop(package);
+        let remaining = ledger.snapshot().unwrap().current_total.0;
+        if simulated_failure {
+            assert!(remaining > 0);
+        } else {
+            assert_eq!(remaining, 0);
+        }
+        eprintln!(
+            "C.5.1.C simulated_delete_failure={simulated_failure}; final ledger={remaining} bytes"
+        );
+    }
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn actual_worker_subprocess_returns_parent_validated_synthetic_embeddings() {
