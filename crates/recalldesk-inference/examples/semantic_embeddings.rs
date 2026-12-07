@@ -43,7 +43,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("RDBENCH1\tready\t0\t[]");
     std::io::stdout().flush()?;
     let mut input = std::io::stdin().lock();
-    let mut adapter_request_id = 0u64;
     loop {
         let mut mode = [0];
         if input.read(&mut mode)? == 0 {
@@ -61,9 +60,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let mut text = vec![0; size];
         input.read_exact(&mut text)?;
         let text = std::str::from_utf8(&text)?;
-        adapter_request_id = adapter_request_id
-            .checked_add(1)
-            .ok_or("adapter request id exhausted")?;
         let tokenizer_timer = std::time::Instant::now();
         let encoded = tokenizer.encode(text, &cancellation);
         let tokenizer_ns = tokenizer_timer
@@ -83,6 +79,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .encode_batch(&[text], &ledger, &cancellation)
                     .map_err(|e| format!("{e:?}"))?;
                 let tensor_ns = tensor_timer.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+                #[cfg(not(feature = "test-hooks"))]
+                let _ = (tokenizer_ns, tensor_ns);
                 match NativeRuntimeWorker::infer_minilm(
                     &package,
                     &encoding,
@@ -91,8 +89,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     Duration::from_secs(60),
                 ) {
                     Ok(result) => {
-                        let mut profile = result.timing_profile().clone();
-                        profile.adapter = vec![
+                        #[cfg(feature = "test-hooks")]
+                        {
+                            let mut profile = result.timing_profile().clone();
+                            profile.adapter = vec![
                             recalldesk_inference::phase_timing::Record {
                                 phase: recalldesk_inference::phase_timing::Phase::AdapterTokenizer,
                                 elapsed_ns: tokenizer_ns.max(1),
@@ -102,25 +102,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 elapsed_ns: tensor_ns.max(1),
                             },
                         ];
-                        profile
-                            .validate(profile.request_id)
-                            .map_err(|e| format!("timing profile: {e:?}"))?;
-                        let display = |records: &[recalldesk_inference::phase_timing::Record]| {
-                            records
-                                .iter()
-                                .map(|record| {
-                                    format!("{}:{}", record.phase as u16, record.elapsed_ns)
-                                })
-                                .collect::<Vec<_>>()
-                                .join(",")
-                        };
-                        eprintln!(
-                            "RDTIME1\t{}\t{}\t{}\t{}",
-                            profile.request_id,
-                            display(&profile.parent),
-                            display(&profile.adapter),
-                            display(&profile.worker)
-                        );
+                            profile
+                                .validate(profile.request_id)
+                                .map_err(|e| format!("timing profile: {e:?}"))?;
+                            let display =
+                                |records: &[recalldesk_inference::phase_timing::Record]| {
+                                    records
+                                        .iter()
+                                        .map(|record| {
+                                            format!("{}:{}", record.phase as u16, record.elapsed_ns)
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join(",")
+                                };
+                            eprintln!(
+                                "RDTIME1\t{}\t{}\t{}\t{}",
+                                profile.request_id,
+                                display(&profile.parent),
+                                display(&profile.adapter),
+                                display(&profile.worker)
+                            );
+                        }
                         ("ok", ids.len(), result.to_vec())
                     }
                     Err(Error::CleanupUnconfirmed) => {
