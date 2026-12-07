@@ -8,6 +8,18 @@ fn main() {
             std::process::exit(2);
         }
     }
+    #[cfg(all(
+        windows,
+        feature = "onnx-runtime",
+        feature = "test-hooks",
+        debug_assertions
+    ))]
+    if std::env::args().nth(2).as_deref() == Some("--minilm-read-probe") {
+        if recalldesk_inference::worker::minilm_read_probe::run_worker().is_err() {
+            std::process::exit(2);
+        }
+        return;
+    }
     #[cfg(all(windows, feature = "onnx-runtime"))]
     if matches!(
         std::env::args().nth(2).as_deref(),

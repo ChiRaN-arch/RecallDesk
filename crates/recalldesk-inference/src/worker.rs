@@ -28,6 +28,15 @@ const WORKER_MEMORY_LIMIT: u64 = 256 * 1024 * 1024;
 const MAX_WIRE_BYTES: usize = protocol::MAX_FRAME_BYTES + protocol::HEADER_BYTES;
 static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
+#[cfg(all(
+    windows,
+    feature = "onnx-runtime",
+    feature = "test-hooks",
+    debug_assertions
+))]
+#[path = "minilm_read_probe.rs"]
+pub mod minilm_read_probe;
+
 #[cfg(windows)]
 fn sampled_working_set(pid: u32) -> Option<u64> {
     use windows_sys::Win32::{
@@ -152,8 +161,7 @@ impl std::ops::Deref for ManagedNativeResult {
 
 #[cfg(all(windows, feature = "onnx-runtime"))]
 impl NativeRuntimeWorker {
-    /// Executes one fixed-shape MiniLM request in the contained debug worker.
-    /// The result is unpooled `[1,128,384]` data; pooling is a later milestone.
+    /// Executes one fixed-shape MiniLM request and returns a normalized 384-float embedding.
     pub fn infer_minilm(
         package: &crate::minilm::VerifiedMiniLm,
         encoding: &crate::tokenizer::MiniLmEncoding,
@@ -193,24 +201,22 @@ impl NativeRuntimeWorker {
                         ResourceCategory::IpcStaging,
                         ResourceBytes(2 * MAX_WIRE_BYTES as u64),
                     )
-                    .with(
-                        ResourceCategory::RetainedResults,
-                        ResourceBytes(128 * 384 * 4),
-                    ),
+                    .with(ResourceCategory::RetainedResults, ResourceBytes(384 * 4)),
             )
             .map_err(|_| Error::ResourceExhausted)?;
         let started = std::time::Instant::now();
         let _runtime = crate::native_loader::prepare_parent(cancellation)?;
         cancellation.check()?;
-        package.stage_debug_package()?;
         let id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
         if id == 0 {
             return Err(Error::ResourceExhausted);
         }
+        let request = crate::minilm_tensor::encode_request(id, encoding)?;
+        let staged = package.stage_debug_package(id)?;
         let verified = match VerifiedWorker::inference_debug() {
             Ok(verified) => verified,
             Err(error) => {
-                let _ = crate::minilm::VerifiedMiniLm::cleanup_debug_package();
+                let _ = crate::minilm::VerifiedMiniLm::cleanup_debug_package(&staged);
                 return Err(map_launch_error(error));
             }
         };
@@ -219,33 +225,73 @@ impl NativeRuntimeWorker {
             &[
                 OsString::from("--recalldesk-inference-worker"),
                 OsString::from("--minilm-run"),
+                OsString::from("--minilm-package"),
+                staged
+                    .file_name()
+                    .ok_or(Error::ArtifactRejected)?
+                    .to_os_string(),
             ],
             WORKER_MEMORY_LIMIT,
         ) {
             Ok(process) => process,
             Err(error) => {
-                let _ = crate::minilm::VerifiedMiniLm::cleanup_debug_package();
+                let _ = crate::minilm::VerifiedMiniLm::cleanup_debug_package(&staged);
                 if error == WorkerError::CleanupUnconfirmed {
                     std::mem::forget(lease);
                 }
                 return Err(map_launch_error(error));
             }
         };
+        let appcontainer_sid = process.appcontainer_sid().to_owned();
+        if let Err(error) =
+            crate::minilm::VerifiedMiniLm::grant_debug_model_read(&staged, &appcontainer_sid)
+        {
+            let shutdown = process.shutdown().is_confirmed();
+            let cleanup = crate::minilm::VerifiedMiniLm::cleanup_debug_package_for_sid(
+                &staged,
+                &appcontainer_sid,
+            )
+            .is_ok();
+            if !shutdown || !cleanup {
+                std::mem::forget(lease);
+                return Err(Error::CleanupUnconfirmed);
+            }
+            return Err(error);
+        }
         let Some(remaining) = deadline
             .checked_sub(started.elapsed())
             .filter(|duration| !duration.is_zero())
         else {
-            if !process.shutdown().is_confirmed() {
-                std::mem::forget(lease);
-                return Err(Error::CleanupUnconfirmed);
-            }
-            if crate::minilm::VerifiedMiniLm::cleanup_debug_package().is_err() {
+            let shutdown = process.shutdown().is_confirmed();
+            let cleanup = crate::minilm::VerifiedMiniLm::cleanup_debug_package_for_sid(
+                &staged,
+                &appcontainer_sid,
+            )
+            .is_ok();
+            if !shutdown || !cleanup {
                 std::mem::forget(lease);
                 return Err(Error::CleanupUnconfirmed);
             }
             return Err(Error::WorkerTimedOut);
         };
-        let request = crate::minilm_tensor::encode_request(id, encoding)?;
+        #[cfg(windows)]
+        let sample_stop = Arc::new(AtomicBool::new(false));
+        #[cfg(windows)]
+        let sample_peak = Arc::new(AtomicU64::new(0));
+        #[cfg(windows)]
+        let sampler = {
+            let stop = Arc::clone(&sample_stop);
+            let peak = Arc::clone(&sample_peak);
+            let pid = process.process_id();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Acquire) {
+                    if let Some(bytes) = sampled_working_set(pid) {
+                        peak.fetch_max(bytes, Ordering::Relaxed);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            })
+        };
         let exchange = process.exchange(
             request,
             TransportLimits {
@@ -256,11 +302,22 @@ impl NativeRuntimeWorker {
             remaining,
             InferProtocol,
         );
-        if !process.shutdown().is_confirmed() {
-            std::mem::forget(lease);
-            return Err(Error::CleanupUnconfirmed);
+        #[cfg(windows)]
+        {
+            sample_stop.store(true, Ordering::Release);
+            let _ = sampler.join();
+            eprintln!(
+                "MiniLM contained worker sampled peak working set={} bytes",
+                sample_peak.load(Ordering::Relaxed)
+            );
         }
-        if crate::minilm::VerifiedMiniLm::cleanup_debug_package().is_err() {
+        let shutdown = process.shutdown().is_confirmed();
+        let cleanup = crate::minilm::VerifiedMiniLm::cleanup_debug_package_for_sid(
+            &staged,
+            &appcontainer_sid,
+        )
+        .is_ok();
+        if !shutdown || !cleanup {
             std::mem::forget(lease);
             return Err(Error::CleanupUnconfirmed);
         }
@@ -286,10 +343,20 @@ impl NativeRuntimeWorker {
             });
         }
         let values = crate::minilm_tensor::decode_response(&response, id)?;
+        if values.len() != 384 || values.iter().any(|value| !value.is_finite()) {
+            return Err(Error::InvalidEmbedding("MiniLM embedding shape"));
+        }
+        let norm = values
+            .iter()
+            .map(|value| f64::from(*value) * f64::from(*value))
+            .sum::<f64>();
+        if !norm.is_finite() || norm <= f64::EPSILON || (norm.sqrt() - 1.0).abs() > 0.01 {
+            return Err(Error::InvalidEmbedding("MiniLM embedding normalization"));
+        }
         lease
             .replace(ResourceAmounts::ZERO.with(
                 ResourceCategory::RetainedResults,
-                ResourceBytes((128 * 384 * 4) as u64),
+                ResourceBytes((384 * 4) as u64),
             ))
             .map_err(|_| Error::ResourceExhausted)?;
         Ok(ManagedMiniLmResult {
@@ -583,7 +650,19 @@ pub fn run_native_worker() -> Result<(), Error> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let model = args == ["--recalldesk-inference-worker", "--model-validate"];
     let run = args == ["--recalldesk-inference-worker", "--model-run"];
-    let minilm_run = args == ["--recalldesk-inference-worker", "--minilm-run"];
+    let minilm_package = args
+        .get(3)
+        .filter(|name| {
+            let value = name.as_str();
+            value.starts_with("recalldesk-minilm-package-")
+                && !value.chars().any(|ch| matches!(ch, '\\' | '/' | ':' | '.'))
+        })
+        .cloned();
+    let minilm_run = args.len() == 4
+        && args[0] == "--recalldesk-inference-worker"
+        && args[1] == "--minilm-run"
+        && args[2] == "--minilm-package"
+        && minilm_package.is_some();
     #[cfg(feature = "test-hooks")]
     let fixture = if args.len() == 3
         && args[0] == "--recalldesk-inference-worker"
@@ -628,7 +707,7 @@ pub fn run_native_worker() -> Result<(), Error> {
             .map_err(|_| Error::ArtifactRejected)?
             .parent()
             .ok_or(Error::ArtifactRejected)?
-            .join("recalldesk-minilm-package");
+            .join(minilm_package.ok_or(Error::InvalidLifecycle)?);
         let model_bytes = match std::fs::read(root.join("model.onnx")) {
             Ok(bytes) => bytes,
             Err(_) => {

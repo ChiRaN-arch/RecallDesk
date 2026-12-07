@@ -973,8 +973,9 @@ activation remain later gates.
 
 ### M6.B.3.C.3 contained MiniLM ONNX execution
 
-The debug worker now has a bounded `--minilm-run` contract for one fixed
-`[1,128]` token batch and returns the unpooled `[1,128,384]` FLOAT output.
+The debug worker has a bounded `--minilm-run` contract for one fixed
+`[1,128]` token batch and validates the model's internal `[1,128,384]` FLOAT
+output before C.4 pooling.
 Parent and worker independently enforce the pinned identity, AVX2 gate, model
 SHA-256/size, graph contract, three INT64 inputs (`input_ids`,
 `attention_mask`, `token_type_ids`), one FLOAT output (`last_hidden_state`),
@@ -985,15 +986,99 @@ reservations are acquired before launch/allocation and retained through
 confirmed cleanup or result ownership; release and quarantine behavior remains
 shared with the synthetic path.
 
-The shared bounded frame cap is 256 KiB to carry the 196,608-byte unpooled
-output. The acquired model session executes successfully in a direct ORT
-diagnostic test (initial session plus execution measured at approximately
-0.58 s on the acceptance host; this is not a pooled embedding benchmark).
-The contained acquired-model test is currently blocked because the existing
-AppContainer profile cannot read the app-owned staged model file, while the
-same worker can read the verified ORT runtime. No worker-memory increase was
-made; the existing 256 MiB limit remains unchanged. Resolving the blocker
-requires a reviewed inherited-handle or AppContainer read-ACL mechanism.
+The shared bounded frame cap remains 256 KiB for the bounded internal tensor.
+The acquired model executes in the contained worker using a
+narrowly scoped read-only ACL on the exact staged `model.onnx` file for the
+freshly created worker-specific AppContainer SID. No directory, sibling
+artifact, write, or inherited non-stdio handle is granted. The worker
+independently rehashes and graph-validates that file; the SID ACE is revoked
+before staging cleanup, and revocation/cleanup failure is quarantined. The
+worker accepts only a validated package-name argument and no caller path or
+handle identifier over IPC.
+
+Three contained runs (Unicode/repeated input, repeated input, and a 120-word
+near-maximum input) passed. Measured inference latencies were 1.91 s, 1.91 s,
+and 1.92 s including worker startup/session creation. Sampled worker peak
+working sets were 85.3, 84.8, and 87.5 MiB. Reservation high-water was
+584,842,822 bytes total, including the configured 256 MiB worker reservation
+and 199,680 bytes of tensor reservations; these are accounting ceilings, not
+RAM measurements. The existing 256 MiB worker limit remains unchanged.
+
+### M6.B.3.C.4 MiniLM pooling and normalization
+
+The contained worker now applies attention-mask mean pooling over the validated
+`last_hidden_state`, excluding right-padding rows, then performs f64-accumulated
+L2 normalization before converting the final 384 values to FLOAT32. It rejects
+non-contiguous/invalid masks, empty masks, non-finite values, zero norms, wrong
+dimensions, and non-normalized parent responses. The parent independently
+checks model identity, 384-dimensional shape, finiteness, and unit norm. IPC
+now carries only the 384-float embedding (1,558 bytes including metadata), and
+retained-result accounting is reduced to 1,536 bytes.
+
+Focused tests cover padding exclusion, large-value numerical stability,
+non-finite/zero-norm rejection, repeated-input consistency, and actual
+contained MiniLM embeddings. The pooling helper is compared with an
+independent f64 reference calculation. The runtime DLL's existing broad `ALL
+APPLICATION PACKAGES` debug ACL remains a separate pending protected-
+installation review item; it is not used for the staged model file.
+
+### M6.B.3.C.5 independent security and correctness acceptance
+
+Implementation uses worker-specific model staging: each request uses a
+unique request-scoped directory and fresh AppContainer SID, grants read-only
+access only to `model.onnx`, passes only the validated package name, and
+attempts to revoke the SID ACE before removal. The intended worker successfully
+read the staged model in the acquired-model probe. C.5.1.A now additionally
+verifies unrelated-AppContainer denial on this exact staged model (see below).
+The forced-crash/revocation lifecycle probe remains unimplemented and unverified.
+Parent and worker both enforce the pinned hash, graph bounds,
+operator/domain/opset/type/shape contract, AVX2 gate, CPU provider and output
+pooling/normalization contract. Cancellation, deadlines, crashes, malformed or
+forged responses, cleanup failure and retained-result release continue to use
+the shared ledger's confirmed-transition/quarantine rules.
+
+The acquired three-run check passed with 1.91--1.92 s end-to-end latency,
+84.8--87.5 MiB sampled worker peak working sets, and 584,842,822-byte
+reservation high-water (accounting ceiling, not measured RAM). No resource
+limit was increased. A worker crash is distinct from a parent process crash:
+worker termination is supervised by the live parent, while parent-crash recovery
+of staged files or their ACLs is not verified. The broad `ALL APPLICATION
+PACKAGES` ORT DLL ACL is an explicit production blocker owned by M12 protected
+installation; debug probes do not resolve it.
+
+#### C.5.1.A exact-file AppContainer read probe (2026-12-07)
+
+`acquired_minilm_unrelated_appcontainer_read_is_denied` passed on Windows
+build 26200 (1 passed, 0 failed, 3.20 s in the final explicit probe run).
+Actual responses were `control-ok:model-verified` for the intended SID and
+`control-ok:access-denied:5` for the distinct unrelated SID. Targeted locked
+inference regressions passed 42 unit tests and 23 integration tests (five
+acquired-artifact tests ignored by default; this probe executed separately).
+Strict affected Clippy, formatting and diff checks passed.
+The debug + `test-hooks` worker mode uses the existing verified launcher,
+AppContainer/Job Object, memory cap, fixed stdio handle set and bounded IPC.
+It accepts only a numeric staging-package name and two fixed filenames, never
+a caller-selected filesystem path. The parent stages the verified package and
+grants the intended SID read access to `model.onnx`. Both freshly launched
+containers read a known `read-control` file in that same directory, whose exact
+file ACL grants both SIDs read access. The intended container then verifies the
+model's pinned bytes; the other SID returns only Win32 `ACCESS_DENIED` (5) as
+successful denial evidence. Missing files, control failures, other errors, or
+unexpected model access fail the test. The parent independently verifies the
+same staged model before either read. Both workers are reaped, the model SID
+ACE is revoked, the owned staging tree is removed, and the ledger returns to
+its pre-probe charge, then zero after releasing the verified package.
+
+Execute after building the worker with matching features:
+
+```powershell
+cargo build --locked -p recalldesk-inference --features "onnx-runtime test-hooks" --bin recalldesk-inference-worker
+cargo test --locked -p recalldesk-inference --features "onnx-runtime test-hooks" --test worker acquired_minilm_unrelated_appcontainer_read_is_denied -- --ignored --exact --nocapture
+```
+
+This developer-only acquired-artifact test is ignored by default. Its access
+check does not load ORT. Forced worker termination and parent-crash recovery
+are separate outstanding evidence; M12's broad ORT DLL ACL blocker remains.
 
 ### Reproducible synthetic retrieval benchmark
 

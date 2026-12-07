@@ -15,6 +15,47 @@ fn native_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poison| poison.into_inner())
 }
 
+#[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
+#[test]
+#[ignore = "requires the developer-acquired verified MiniLM package; Windows AppContainer probe"]
+fn acquired_minilm_unrelated_appcontainer_read_is_denied() {
+    use recalldesk_inference::{
+        Artifact, ArtifactStream, OfflineArtifactSource, ResourceLedger, ResourceLedgerLimits,
+    };
+    use std::{fs::File, path::PathBuf};
+    struct LocalSource(PathBuf);
+    impl OfflineArtifactSource for LocalSource {
+        fn open(&self, artifact: &Artifact) -> Result<ArtifactStream, Error> {
+            Ok(ArtifactStream {
+                name: artifact.name.clone(),
+                reader: Box::new(
+                    File::open(self.0.join(&artifact.name)).map_err(|_| Error::ArtifactRejected)?,
+                ),
+            })
+        }
+    }
+    let _guard = native_lock();
+    let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
+    let package = recalldesk_inference::minilm::prepare(
+        &LocalSource(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/model-acquisition/sentence-transformers--all-MiniLM-L6-v2"),
+        ),
+        &ledger,
+        &Cancellation::default(),
+    )
+    .unwrap();
+    let before = ledger.snapshot().unwrap().current_total;
+    let evidence =
+        recalldesk_inference::worker::minilm_read_probe::execute(&package, &ledger).unwrap();
+    assert_ne!(evidence.intended_sid, evidence.unrelated_sid);
+    assert!(!evidence.staged.exists());
+    assert_eq!(ledger.snapshot().unwrap().current_total, before);
+    drop(package);
+    assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
+    eprintln!("C.5.1.A staging/worker reservations released; package released; ledger=0");
+}
+
 #[cfg(debug_assertions)]
 fn batch() -> TokenBatch {
     TokenBatch {
@@ -279,6 +320,8 @@ fn acquired_minilm_executes_contained_cpu_session() {
     let _guard = native_lock();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/model-acquisition/sentence-transformers--all-MiniLM-L6-v2");
+    let staged = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/debug/recalldesk-minilm-package");
     let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
     let package = recalldesk_inference::minilm::prepare(
         &LocalSource(root),
@@ -292,30 +335,49 @@ fn acquired_minilm_executes_contained_cpu_session() {
         &Cancellation::default(),
     )
     .unwrap();
-    let encoding = tokenizer
-        .encode_batch(&["Hello, Unicode 世界!"], &ledger, &Cancellation::default())
+    let maximum = "the ".repeat(120);
+    for input in ["Hello, Unicode 世界!", "Hello, Unicode 世界!", &maximum] {
+        let encoding = tokenizer
+            .encode_batch(&[input], &ledger, &Cancellation::default())
+            .unwrap();
+        let started = std::time::Instant::now();
+        let result = recalldesk_inference::NativeRuntimeWorker::infer_minilm(
+            &package,
+            &encoding,
+            &ledger,
+            &Cancellation::default(),
+            Duration::from_secs(60),
+        )
         .unwrap();
-    let started = std::time::Instant::now();
-    let result = recalldesk_inference::NativeRuntimeWorker::infer_minilm(
-        &package,
-        &encoding,
-        &ledger,
-        &Cancellation::default(),
-        Duration::from_secs(60),
-    )
-    .unwrap();
+        eprintln!(
+            "MiniLM contained inference: {:?}, output={} floats",
+            started.elapsed(),
+            result.len()
+        );
+        assert_eq!(result.len(), 384);
+        assert!(result.iter().all(|value| value.is_finite()));
+        let norm = result
+            .iter()
+            .map(|value| f64::from(*value) * f64::from(*value))
+            .sum::<f64>()
+            .sqrt();
+        assert!((norm - 1.0).abs() < 0.01);
+        drop(result);
+        drop(encoding);
+    }
+    let peak = ledger.snapshot().unwrap().high_water;
     eprintln!(
-        "MiniLM first contained inference: {:?}, output={} floats",
-        started.elapsed(),
-        result.len()
+        "MiniLM reservation high-water total={} bytes, worker={} bytes, tensor={} bytes",
+        ledger.snapshot().unwrap().high_water_total.0,
+        peak.get(recalldesk_inference::ResourceCategory::WorkerMemory)
+            .0,
+        peak.get(recalldesk_inference::ResourceCategory::TensorBytes)
+            .0
     );
-    assert_eq!(result.len(), 128 * 384);
-    assert!(result.iter().all(|value| value.is_finite()));
-    drop(result);
-    drop(encoding);
     drop(tokenizer);
     drop(package);
     assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
+    assert!(!staged.join("model.onnx").exists());
 }
 
 #[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
