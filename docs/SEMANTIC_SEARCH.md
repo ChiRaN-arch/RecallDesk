@@ -1080,6 +1080,38 @@ This developer-only acquired-artifact test is ignored by default. Its access
 check does not load ORT. Forced worker termination and parent-crash recovery
 are separate outstanding evidence; M12's broad ORT DLL ACL blocker remains.
 
+#### C.5.1.B verified-read synchronization (2026-12-07)
+
+`acquired_minilm_verified_read_barrier_is_live_and_supervised` passed on
+Windows (1 passed, 0 failed; 10.95 s). It runs the actual `--minilm-run` path
+with the debug + `test-hooks` flag `--test-minilm-sync`. Only after the worker
+reads and independently verifies the staged model does it send and explicitly
+flush a request-bound readiness frame. It then waits for a fixed continuation
+frame over the existing stdin pipe before creating the session and executing.
+The parent protocol validates readiness and exposes a bounded in-process
+channel to the test harness. No additional OS handles or caller paths are sent.
+The existing supervisor enforces cancellation/deadline and owns pipe threads,
+AppContainer, Job Object and resource cleanup throughout the pause.
+
+The test observed live worker PIDs 4916, 3008 and 17128 at readiness, with
+the configured 256 MiB worker reservation held. Continuing produced a validated
+384-value normalized embedding; cancelling returned `Cancelled`; withholding
+continuation reached the five-second deadline and returned `WorkerTimedOut`.
+Every case confirmed shutdown, removal of the staged directory, and restoration
+of ledger charges; releasing the inputs/package returned the ledger to zero.
+The initial implementation's buffered readiness write timed out; explicit
+stdout flushing fixed that handshake defect before the successful run.
+
+Build the worker as above, then execute:
+
+```powershell
+cargo test --locked -p recalldesk-inference --features "onnx-runtime test-hooks" --test worker acquired_minilm_verified_read_barrier_is_live_and_supervised -- --ignored --exact --nocapture
+```
+
+This is synchronization evidence. Forced-crash lifecycle and parent-crash
+recovery remain outstanding. Release launch denial and M12's protected
+installation/ORT DLL ACL blocker remain unchanged.
+
 ### Reproducible synthetic retrieval benchmark
 
 Use a checked-in generator specification (not generated model files), fixed

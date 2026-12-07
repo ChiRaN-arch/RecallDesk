@@ -63,6 +63,138 @@ fn batch() -> TokenBatch {
     }
 }
 
+#[cfg(all(windows, feature = "onnx-runtime", debug_assertions))]
+#[test]
+#[ignore = "requires developer-acquired MiniLM and ORT; actual contained synchronization probe"]
+fn acquired_minilm_verified_read_barrier_is_live_and_supervised() {
+    use recalldesk_inference::worker::minilm_sync_probe;
+    use recalldesk_inference::{
+        Artifact, ArtifactStream, NativeRuntimeWorker, OfflineArtifactSource, ResourceCategory,
+        ResourceLedger, ResourceLedgerLimits,
+    };
+    use std::{fs::File, path::PathBuf};
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, WAIT_TIMEOUT},
+        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    };
+    struct LocalSource(PathBuf);
+    impl OfflineArtifactSource for LocalSource {
+        fn open(&self, artifact: &Artifact) -> Result<ArtifactStream, Error> {
+            Ok(ArtifactStream {
+                name: artifact.name.clone(),
+                reader: Box::new(
+                    File::open(self.0.join(&artifact.name)).map_err(|_| Error::ArtifactRejected)?,
+                ),
+            })
+        }
+    }
+    let _guard = native_lock();
+    let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
+    let package = recalldesk_inference::minilm::prepare(
+        &LocalSource(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/model-acquisition/sentence-transformers--all-MiniLM-L6-v2"),
+        ),
+        &ledger,
+        &Cancellation::default(),
+    )
+    .unwrap();
+    let tokenizer = recalldesk_inference::tokenizer::MiniLmTokenizer::from_verified(
+        &package,
+        &ledger,
+        &Cancellation::default(),
+    )
+    .unwrap();
+    let encoding = tokenizer
+        .encode_batch(
+            &["C.5.1.B synthetic synchronization control"],
+            &ledger,
+            &Cancellation::default(),
+        )
+        .unwrap();
+    let baseline = ledger.snapshot().unwrap().current_total;
+    for action in ["resume", "cancel", "deadline"] {
+        let cancellation = Cancellation::default();
+        let (hook, control) = minilm_sync_probe::channel();
+        let deadline = Duration::from_secs(if action == "deadline" { 5 } else { 30 });
+        std::thread::scope(|scope| {
+            let task = scope.spawn(|| {
+                NativeRuntimeWorker::infer_minilm_synchronized(
+                    &package,
+                    &encoding,
+                    &ledger,
+                    &cancellation,
+                    deadline,
+                    hook,
+                )
+            });
+            let ready = control
+                .ready
+                .recv_timeout(Duration::from_secs(15))
+                .expect("verified-read readiness");
+            assert!(!task.is_finished(), "worker must pause before completion");
+            let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, ready.process_id) };
+            assert!(!process.is_null(), "open actual contained worker");
+            let status = unsafe { WaitForSingleObject(process, 0) };
+            unsafe { CloseHandle(process) };
+            assert_eq!(
+                status, WAIT_TIMEOUT,
+                "worker must remain alive at readiness"
+            );
+            assert_eq!(
+                ledger
+                    .snapshot()
+                    .unwrap()
+                    .current
+                    .get(ResourceCategory::WorkerMemory)
+                    .0,
+                256 * 1024 * 1024
+            );
+            let staged = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+                "../../target/debug/recalldesk-minilm-package-{}",
+                ready.request_id
+            ));
+            assert!(staged.join("model.onnx").is_file());
+            eprintln!(
+                "C.5.1.B action={action} pid={} request={} verified-read ready; process alive; reservation held",
+                ready.process_id, ready.request_id
+            );
+            match action {
+                "resume" => control.resume.send(()).unwrap(),
+                "cancel" => cancellation.cancel(),
+                "deadline" => {}
+                _ => unreachable!(),
+            }
+            let result = task.join().unwrap();
+            match action {
+                "resume" => {
+                    let embedding = result.unwrap();
+                    assert_eq!(embedding.len(), 384);
+                    let norm = embedding
+                        .iter()
+                        .map(|v| f64::from(*v).powi(2))
+                        .sum::<f64>()
+                        .sqrt();
+                    assert!((norm - 1.0).abs() < 0.01);
+                    drop(embedding);
+                }
+                "cancel" => assert!(matches!(result, Err(Error::Cancelled))),
+                "deadline" => assert!(matches!(result, Err(Error::WorkerTimedOut))),
+                _ => unreachable!(),
+            }
+            assert!(!staged.exists());
+            assert_eq!(ledger.snapshot().unwrap().current_total, baseline);
+            eprintln!(
+                "C.5.1.B action={action} expected outcome; confirmed shutdown; staging removed; reservations restored"
+            );
+        });
+    }
+    drop(encoding);
+    drop(tokenizer);
+    drop(package);
+    assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
+}
+
 #[cfg(debug_assertions)]
 fn run_fixture(mode: &str, timeout: Duration) -> Result<recalldesk_inference::Embeddings, Error> {
     SyntheticInferenceWorker::infer_fixture(mode, &batch(), &Cancellation::default(), timeout)

@@ -37,6 +37,15 @@ static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 #[path = "minilm_read_probe.rs"]
 pub mod minilm_read_probe;
 
+#[cfg(all(
+    windows,
+    feature = "onnx-runtime",
+    feature = "test-hooks",
+    debug_assertions
+))]
+#[path = "minilm_sync_probe.rs"]
+pub mod minilm_sync_probe;
+
 #[cfg(windows)]
 fn sampled_working_set(pid: u32) -> Option<u64> {
     use windows_sys::Win32::{
@@ -169,6 +178,46 @@ impl NativeRuntimeWorker {
         cancellation: &Cancellation,
         deadline: Duration,
     ) -> Result<ManagedMiniLmResult, Error> {
+        Self::infer_minilm_inner(
+            package,
+            encoding,
+            ledger,
+            cancellation,
+            deadline,
+            #[cfg(all(feature = "test-hooks", debug_assertions))]
+            None,
+        )
+    }
+
+    #[cfg(all(feature = "test-hooks", debug_assertions))]
+    pub fn infer_minilm_synchronized(
+        package: &crate::minilm::VerifiedMiniLm,
+        encoding: &crate::tokenizer::MiniLmEncoding,
+        ledger: &ResourceLedger,
+        cancellation: &Cancellation,
+        deadline: Duration,
+        hook: minilm_sync_probe::Hook,
+    ) -> Result<ManagedMiniLmResult, Error> {
+        // Reject release-derived profiles before staging or launching.
+        let _verified = VerifiedWorker::inference_debug().map_err(map_launch_error)?;
+        Self::infer_minilm_inner(
+            package,
+            encoding,
+            ledger,
+            cancellation,
+            deadline,
+            Some(hook),
+        )
+    }
+
+    fn infer_minilm_inner(
+        package: &crate::minilm::VerifiedMiniLm,
+        encoding: &crate::tokenizer::MiniLmEncoding,
+        ledger: &ResourceLedger,
+        cancellation: &Cancellation,
+        deadline: Duration,
+        #[cfg(all(feature = "test-hooks", debug_assertions))] hook: Option<minilm_sync_probe::Hook>,
+    ) -> Result<ManagedMiniLmResult, Error> {
         crate::minilm_tensor::validate_input(encoding)?;
         if package.manifest() != &crate::minilm::pinned_manifest() {
             return Err(Error::IncompatibleModel);
@@ -220,19 +269,25 @@ impl NativeRuntimeWorker {
                 return Err(map_launch_error(error));
             }
         };
-        let mut process = match OwnedWorker::launch_debug(
-            verified,
-            &[
-                OsString::from("--recalldesk-inference-worker"),
-                OsString::from("--minilm-run"),
-                OsString::from("--minilm-package"),
-                staged
-                    .file_name()
-                    .ok_or(Error::ArtifactRejected)?
-                    .to_os_string(),
-            ],
-            WORKER_MEMORY_LIMIT,
-        ) {
+        let arguments = vec![
+            OsString::from("--recalldesk-inference-worker"),
+            OsString::from("--minilm-run"),
+            OsString::from("--minilm-package"),
+            staged
+                .file_name()
+                .ok_or(Error::ArtifactRejected)?
+                .to_os_string(),
+        ];
+        #[cfg(all(feature = "test-hooks", debug_assertions))]
+        let arguments = {
+            let mut arguments = arguments;
+            if hook.is_some() {
+                arguments.push("--test-minilm-sync".into());
+            }
+            arguments
+        };
+        let mut process = match OwnedWorker::launch_debug(verified, &arguments, WORKER_MEMORY_LIMIT)
+        {
             Ok(process) => process,
             Err(error) => {
                 let _ = crate::minilm::VerifiedMiniLm::cleanup_debug_package(&staged);
@@ -292,6 +347,38 @@ impl NativeRuntimeWorker {
                 }
             })
         };
+        #[cfg(all(feature = "test-hooks", debug_assertions))]
+        let exchange = if let Some(hook) = hook {
+            let pid = process.process_id();
+            process.exchange(
+                request,
+                TransportLimits {
+                    max_request_bytes: MAX_WIRE_BYTES,
+                    max_response_bytes: MAX_WIRE_BYTES,
+                },
+                cancellation,
+                remaining,
+                minilm_sync_probe::SyncProtocol::new(
+                    hook,
+                    pid,
+                    id,
+                    cancellation.clone(),
+                    remaining,
+                ),
+            )
+        } else {
+            process.exchange(
+                request,
+                TransportLimits {
+                    max_request_bytes: MAX_WIRE_BYTES,
+                    max_response_bytes: MAX_WIRE_BYTES,
+                },
+                cancellation,
+                remaining,
+                InferProtocol,
+            )
+        };
+        #[cfg(not(all(feature = "test-hooks", debug_assertions)))]
         let exchange = process.exchange(
             request,
             TransportLimits {
@@ -658,7 +745,13 @@ pub fn run_native_worker() -> Result<(), Error> {
                 && !value.chars().any(|ch| matches!(ch, '\\' | '/' | ':' | '.'))
         })
         .cloned();
-    let minilm_run = args.len() == 4
+    #[cfg(all(feature = "test-hooks", debug_assertions))]
+    let synchronized = args.len() == 5
+        && args[4] == "--test-minilm-sync"
+        && env!("RECALLDESK_INFERENCE_BUILD_PROFILE") == "debug";
+    #[cfg(not(all(feature = "test-hooks", debug_assertions)))]
+    let synchronized = false;
+    let minilm_run = (args.len() == 4 || synchronized)
         && args[0] == "--recalldesk-inference-worker"
         && args[1] == "--minilm-run"
         && args[2] == "--minilm-package"
@@ -722,6 +815,10 @@ pub fn run_native_worker() -> Result<(), Error> {
             };
             protocol::write_frame(&mut io::stdout().lock(), marker)?;
             return Ok(());
+        }
+        #[cfg(all(feature = "test-hooks", debug_assertions))]
+        if synchronized {
+            minilm_sync_probe::worker_barrier(id)?;
         }
         let result =
             crate::minilm_tensor::execute(&model_bytes, input_ids, attention_mask, token_type_ids);
@@ -933,7 +1030,8 @@ impl SyntheticInferenceWorker {
             arguments.push(OsString::from("--fixture"));
             arguments.push(OsString::from(mode));
         }
-        let process = match OwnedWorker::launch_debug(verified, &arguments, WORKER_MEMORY_LIMIT) {
+        let mut process = match OwnedWorker::launch_debug(verified, &arguments, WORKER_MEMORY_LIMIT)
+        {
             Ok(process) => process,
             Err(error) => {
                 if error == WorkerError::CleanupUnconfirmed {
@@ -942,8 +1040,6 @@ impl SyntheticInferenceWorker {
                 return Err(map_launch_error(error));
             }
         };
-        #[cfg(feature = "test-hooks")]
-        let mut process = process;
         #[cfg(feature = "test-hooks")]
         if fixture == Some("cleanup-failure") {
             process.force_cleanup_unconfirmed_for_test();
