@@ -14,6 +14,10 @@ const REQUEST_MAGIC: &[u8; 4] = b"RDM1";
 const RESPONSE_MAGIC: &[u8; 4] = b"RMO1";
 const FLOAT_TYPE: u8 = 1;
 type InputTensors = (u64, Vec<i64>, Vec<i64>, Vec<i64>);
+#[cfg(feature = "test-hooks")]
+type ExecutionTimings = Vec<crate::phase_timing::Record>;
+#[cfg(not(feature = "test-hooks"))]
+type ExecutionTimings = ();
 const RESPONSE_HEADER: usize = 4 + 8 + 1 + 1 + 2 * 4;
 const MAX_RESPONSE_BYTES: usize = RESPONSE_HEADER + DIMENSIONS * 4;
 
@@ -140,6 +144,17 @@ pub(crate) fn decode_response(bytes: &[u8], id: u64) -> Result<Vec<f32>, Error> 
     Ok(values)
 }
 
+#[cfg(feature = "test-hooks")]
+pub(crate) fn decode_profiled_response(
+    bytes: &[u8],
+    id: u64,
+) -> Result<(Vec<f32>, crate::phase_timing::TimingRecordSet), Error> {
+    let (payload, timings) = crate::phase_timing::split_trailer(bytes, id)
+        .map_err(|_| Error::InvalidEmbedding("MiniLM timing frame"))?;
+    let values = decode_response(payload, id)?;
+    Ok((values, timings))
+}
+
 fn outlet(outlet: &ort::value::Outlet, name: &str, output: bool) -> bool {
     if outlet.name() != name {
         return false;
@@ -160,12 +175,34 @@ fn outlet(outlet: &ort::value::Outlet, name: &str, output: bool) -> bool {
 }
 
 /// Runs the verified model and returns the final normalized 384-float embedding.
+#[cfg(any(not(feature = "test-hooks"), test))]
 pub(crate) fn execute(
     model_bytes: &[u8],
     input_ids: Vec<i64>,
     attention_mask: Vec<i64>,
     token_type_ids: Vec<i64>,
 ) -> Result<Vec<f32>, Error> {
+    execute_inner(model_bytes, input_ids, attention_mask, token_type_ids).map(|(values, _)| values)
+}
+
+#[cfg(feature = "test-hooks")]
+pub(crate) fn execute_profiled(
+    model_bytes: &[u8],
+    input_ids: Vec<i64>,
+    attention_mask: Vec<i64>,
+    token_type_ids: Vec<i64>,
+) -> Result<(Vec<f32>, ExecutionTimings), Error> {
+    execute_inner(model_bytes, input_ids, attention_mask, token_type_ids)
+}
+
+fn execute_inner(
+    model_bytes: &[u8],
+    input_ids: Vec<i64>,
+    attention_mask: Vec<i64>,
+    token_type_ids: Vec<i64>,
+) -> Result<(Vec<f32>, ExecutionTimings), Error> {
+    #[cfg(feature = "test-hooks")]
+    let mut timings = Vec::with_capacity(6);
     if input_ids.len() != SEQUENCE
         || attention_mask.len() != SEQUENCE
         || token_type_ids.len() != SEQUENCE
@@ -173,12 +210,18 @@ pub(crate) fn execute(
         return Err(Error::InvalidRequest("MiniLM tensor shape"));
     }
     let mask_for_pool = attention_mask.clone();
+    #[cfg(feature = "test-hooks")]
+    let timer = crate::phase_timing::Timer::start();
     let environment = ort::init_from(crate::native_loader::pinned_runtime_path()?)
         .map_err(|_| Error::ArtifactRejected)?
         .with_telemetry(false)
         .with_execution_providers([CPU::default().build()])
         .build()
         .map_err(|_| Error::WorkerFailed)?;
+    #[cfg(feature = "test-hooks")]
+    timings.push(timer.finish(crate::phase_timing::Phase::OrtEnvironment));
+    #[cfg(feature = "test-hooks")]
+    let timer = crate::phase_timing::Timer::start();
     let mut session = Session::builder(&environment)
         .map_err(|_| Error::WorkerFailed)?
         .with_execution_providers([CPU::default().build()])
@@ -193,6 +236,8 @@ pub(crate) fn execute(
         .map_err(|_| Error::WorkerFailed)?
         .commit_from_memory(model_bytes)
         .map_err(|_| Error::WorkerFailed)?;
+    #[cfg(feature = "test-hooks")]
+    timings.push(timer.finish(crate::phase_timing::Phase::SessionCreate));
     if session.inputs().len() != 3
         || session.outputs().len() != 1
         || !outlet(&session.inputs()[0], "input_ids", false)
@@ -202,15 +247,23 @@ pub(crate) fn execute(
     {
         return Err(Error::IncompatibleModel);
     }
+    #[cfg(feature = "test-hooks")]
+    let timer = crate::phase_timing::Timer::start();
     let ids =
         Tensor::from_array(([BATCH, SEQUENCE], input_ids)).map_err(|_| Error::WorkerFailed)?;
     let mask =
         Tensor::from_array(([BATCH, SEQUENCE], attention_mask)).map_err(|_| Error::WorkerFailed)?;
     let types =
         Tensor::from_array(([BATCH, SEQUENCE], token_type_ids)).map_err(|_| Error::WorkerFailed)?;
+    #[cfg(feature = "test-hooks")]
+    timings.push(timer.finish(crate::phase_timing::Phase::TensorCreate));
+    #[cfg(feature = "test-hooks")]
+    let timer = crate::phase_timing::Timer::start();
     let outputs = session
         .run(ort::inputs!["input_ids" => &ids, "attention_mask" => &mask, "token_type_ids" => &types])
         .map_err(|_| Error::WorkerFailed)?;
+    #[cfg(feature = "test-hooks")]
+    timings.push(timer.finish(crate::phase_timing::Phase::TensorInference));
     if outputs.len() != 1 {
         return Err(Error::InvalidEmbedding("MiniLM output count"));
     }
@@ -223,7 +276,15 @@ pub(crate) fn execute(
     {
         return Err(Error::InvalidEmbedding("MiniLM output shape"));
     }
-    pool_normalize(values, &mask_for_pool)
+    #[cfg(feature = "test-hooks")]
+    {
+        let timer = crate::phase_timing::Timer::start();
+        let pooled = pool_normalize(values, &mask_for_pool)?;
+        timings.push(timer.finish(crate::phase_timing::Phase::PoolNormalize));
+        Ok((pooled, timings))
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    Ok((pool_normalize(values, &mask_for_pool)?, ()))
 }
 
 pub(crate) fn pool_normalize(values: &[f32], mask: &[i64]) -> Result<Vec<f32>, Error> {
@@ -313,6 +374,16 @@ mod tests {
         assert!(decode_response(&forged, 7).is_err());
         assert!(decode_request(&[0; 32]).is_err());
         assert!(validate_input(&input).is_ok());
+    }
+
+    #[cfg(not(feature = "test-hooks"))]
+    #[test]
+    fn instrumentation_disabled_response_keeps_legacy_frame() {
+        let output = vec![0.25f32; DIMENSIONS];
+        let response = encode_response(9, &output).unwrap();
+        assert_eq!(response.len(), RESPONSE_HEADER + DIMENSIONS * 4);
+        assert_eq!(&response[..4], RESPONSE_MAGIC);
+        assert_eq!(decode_response(&response, 9).unwrap(), output);
     }
 
     #[test]

@@ -125,6 +125,16 @@ pub struct ManagedInferenceResult {
 pub struct ManagedMiniLmResult {
     value: Vec<f32>,
     _reservation: ResourceReservation,
+    #[cfg(feature = "test-hooks")]
+    timings: crate::phase_timing::TimingProfile,
+}
+
+#[cfg(all(windows, feature = "onnx-runtime", feature = "test-hooks"))]
+impl ManagedMiniLmResult {
+    /// Untrusted diagnostic timings, validated for framing and request association.
+    pub fn timing_profile(&self) -> &crate::phase_timing::TimingProfile {
+        &self.timings
+    }
 }
 
 #[cfg(all(windows, feature = "onnx-runtime"))]
@@ -218,10 +228,16 @@ impl NativeRuntimeWorker {
         deadline: Duration,
         #[cfg(all(feature = "test-hooks", debug_assertions))] hook: Option<minilm_sync_probe::Hook>,
     ) -> Result<ManagedMiniLmResult, Error> {
+        #[cfg(feature = "test-hooks")]
+        let mut parent_timings = Vec::with_capacity(9);
+        #[cfg(feature = "test-hooks")]
+        let timer = crate::phase_timing::Timer::start();
         crate::minilm_tensor::validate_input(encoding)?;
         if package.manifest() != &crate::minilm::pinned_manifest() {
             return Err(Error::IncompatibleModel);
         }
+        #[cfg(feature = "test-hooks")]
+        parent_timings.push(timer.finish(crate::phase_timing::Phase::ParentModelVerification));
         cancellation.check()?;
         if deadline.is_zero() || !crate::minilm::current_cpu_supports_avx2() {
             return Err(if deadline.is_zero() {
@@ -231,6 +247,8 @@ impl NativeRuntimeWorker {
             });
         }
         const MIB: u64 = 1024 * 1024;
+        #[cfg(feature = "test-hooks")]
+        let timer = crate::phase_timing::Timer::start();
         let mut lease = ledger
             .reserve(
                 ResourceAmounts::ZERO
@@ -253,15 +271,29 @@ impl NativeRuntimeWorker {
                     .with(ResourceCategory::RetainedResults, ResourceBytes(384 * 4)),
             )
             .map_err(|_| Error::ResourceExhausted)?;
+        #[cfg(feature = "test-hooks")]
+        parent_timings.push(timer.finish(crate::phase_timing::Phase::ParentResourceAdmission));
         let started = std::time::Instant::now();
+        #[cfg(feature = "test-hooks")]
+        let timer = crate::phase_timing::Timer::start();
         let _runtime = crate::native_loader::prepare_parent(cancellation)?;
+        #[cfg(feature = "test-hooks")]
+        parent_timings.push(timer.finish(crate::phase_timing::Phase::ParentRuntimePreparation));
         cancellation.check()?;
         let id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
         if id == 0 {
             return Err(Error::ResourceExhausted);
         }
+        #[cfg(feature = "test-hooks")]
+        let timer = crate::phase_timing::Timer::start();
         let request = crate::minilm_tensor::encode_request(id, encoding)?;
+        #[cfg(feature = "test-hooks")]
+        parent_timings.push(timer.finish(crate::phase_timing::Phase::ParentRequestEncode));
+        #[cfg(feature = "test-hooks")]
+        let timer = crate::phase_timing::Timer::start();
         let staged = package.stage_debug_package(id)?;
+        #[cfg(feature = "test-hooks")]
+        parent_timings.push(timer.finish(crate::phase_timing::Phase::ParentStaging));
         let verified = match VerifiedWorker::inference_debug() {
             Ok(verified) => verified,
             Err(error) => {
@@ -286,6 +318,8 @@ impl NativeRuntimeWorker {
             }
             arguments
         };
+        #[cfg(feature = "test-hooks")]
+        let timer = crate::phase_timing::Timer::start();
         let mut process = match OwnedWorker::launch_debug(verified, &arguments, WORKER_MEMORY_LIMIT)
         {
             Ok(process) => process,
@@ -297,7 +331,11 @@ impl NativeRuntimeWorker {
                 return Err(map_launch_error(error));
             }
         };
+        #[cfg(feature = "test-hooks")]
+        parent_timings.push(timer.finish(crate::phase_timing::Phase::ParentWorkerLaunch));
         let appcontainer_sid = process.appcontainer_sid().to_owned();
+        #[cfg(feature = "test-hooks")]
+        let timer = crate::phase_timing::Timer::start();
         if let Err(error) =
             crate::minilm::VerifiedMiniLm::grant_debug_model_read(&staged, &appcontainer_sid)
         {
@@ -313,6 +351,8 @@ impl NativeRuntimeWorker {
             }
             return Err(error);
         }
+        #[cfg(feature = "test-hooks")]
+        parent_timings.push(timer.finish(crate::phase_timing::Phase::ParentAclSetup));
         let Some(remaining) = deadline
             .checked_sub(started.elapsed())
             .filter(|duration| !duration.is_zero())
@@ -349,6 +389,8 @@ impl NativeRuntimeWorker {
         };
         #[cfg(all(feature = "test-hooks", debug_assertions))]
         let cleanup_probe = hook.as_ref().map(|hook| hook.cleanup_probe());
+        #[cfg(feature = "test-hooks")]
+        let timer = crate::phase_timing::Timer::start();
         #[cfg(all(feature = "test-hooks", debug_assertions))]
         let exchange = if let Some(hook) = hook {
             let pid = process.process_id();
@@ -392,6 +434,8 @@ impl NativeRuntimeWorker {
             remaining,
             InferProtocol,
         );
+        #[cfg(feature = "test-hooks")]
+        parent_timings.push(timer.finish(crate::phase_timing::Phase::ParentIpc));
         #[cfg(windows)]
         {
             sample_stop.store(true, Ordering::Release);
@@ -401,6 +445,8 @@ impl NativeRuntimeWorker {
                 sample_peak.load(Ordering::Relaxed)
             );
         }
+        #[cfg(feature = "test-hooks")]
+        let timer = crate::phase_timing::Timer::start();
         let shutdown = process.shutdown().is_confirmed();
         #[cfg(all(feature = "test-hooks", debug_assertions))]
         let cleanup = if let Some(probe) = cleanup_probe {
@@ -421,6 +467,8 @@ impl NativeRuntimeWorker {
             &appcontainer_sid,
         )
         .is_ok();
+        #[cfg(feature = "test-hooks")]
+        parent_timings.push(timer.finish(crate::phase_timing::Phase::ParentCleanup));
         if !shutdown || !cleanup {
             std::mem::forget(lease);
             return Err(Error::CleanupUnconfirmed);
@@ -446,6 +494,12 @@ impl NativeRuntimeWorker {
                 _ => Error::WorkerFailed,
             });
         }
+        // Parse untrusted diagnostics only after worker exit, ACL revocation,
+        // and staging deletion have all been confirmed above.
+        #[cfg(feature = "test-hooks")]
+        let (values, worker_timings) =
+            crate::minilm_tensor::decode_profiled_response(&response, id)?;
+        #[cfg(not(feature = "test-hooks"))]
         let values = crate::minilm_tensor::decode_response(&response, id)?;
         if values.len() != 384 || values.iter().any(|value| !value.is_finite()) {
             return Err(Error::InvalidEmbedding("MiniLM embedding shape"));
@@ -466,6 +520,19 @@ impl NativeRuntimeWorker {
         Ok(ManagedMiniLmResult {
             value: values,
             _reservation: lease,
+            #[cfg(feature = "test-hooks")]
+            timings: {
+                let profile = crate::phase_timing::TimingProfile {
+                    request_id: id,
+                    parent: parent_timings,
+                    adapter: Vec::new(),
+                    worker: worker_timings.records,
+                };
+                profile
+                    .validate(id)
+                    .map_err(|_| Error::InvalidEmbedding("MiniLM timing profile"))?;
+                profile
+            },
         })
     }
 
@@ -801,10 +868,21 @@ pub fn run_native_worker() -> Result<(), Error> {
         return Err(Error::InvalidLifecycle);
     }
     if minilm_run {
+        #[cfg(feature = "test-hooks")]
+        let mut timing_records = Vec::with_capacity(9);
+        #[cfg(feature = "test-hooks")]
+        let timer = crate::phase_timing::Timer::start();
         let request = protocol::read_frame(&mut io::stdin().lock())?;
         let (id, input_ids, attention_mask, token_type_ids) =
             crate::minilm_tensor::decode_request(&request)?;
-        if let Err(error) = crate::native_loader::initialize() {
+        #[cfg(feature = "test-hooks")]
+        timing_records.push(timer.finish(crate::phase_timing::Phase::WorkerRequestDecode));
+        #[cfg(feature = "test-hooks")]
+        let timer = crate::phase_timing::Timer::start();
+        let initialized = crate::native_loader::initialize();
+        #[cfg(feature = "test-hooks")]
+        timing_records.push(timer.finish(crate::phase_timing::Phase::RuntimeInitialize));
+        if let Err(error) = initialized {
             let marker = match error {
                 Error::IncompatibleModel => b"minilm-error:incompatible".as_slice(),
                 Error::ArtifactRejected => b"minilm-error:artifact".as_slice(),
@@ -813,6 +891,8 @@ pub fn run_native_worker() -> Result<(), Error> {
             protocol::write_frame(&mut io::stdout().lock(), marker)?;
             return Ok(());
         }
+        #[cfg(feature = "test-hooks")]
+        let timer = crate::phase_timing::Timer::start();
         let root = std::env::current_exe()
             .map_err(|_| Error::ArtifactRejected)?
             .parent()
@@ -825,7 +905,14 @@ pub fn run_native_worker() -> Result<(), Error> {
                 return Ok(());
             }
         };
-        if let Err(error) = crate::minilm::verify_staged_model(&model_bytes) {
+        #[cfg(feature = "test-hooks")]
+        timing_records.push(timer.finish(crate::phase_timing::Phase::ModelRead));
+        #[cfg(feature = "test-hooks")]
+        let timer = crate::phase_timing::Timer::start();
+        let model_verified = crate::minilm::verify_staged_model(&model_bytes);
+        #[cfg(feature = "test-hooks")]
+        timing_records.push(timer.finish(crate::phase_timing::Phase::ModelVerify));
+        if let Err(error) = model_verified {
             let marker = match error {
                 Error::IncompatibleModel => b"minilm-error:incompatible".as_slice(),
                 _ => b"minilm-error:package-artifact".as_slice(),
@@ -837,6 +924,19 @@ pub fn run_native_worker() -> Result<(), Error> {
         if synchronized {
             minilm_sync_probe::worker_barrier(id)?;
         }
+        #[cfg(feature = "test-hooks")]
+        let (result, mut execution_timings) = match crate::minilm_tensor::execute_profiled(
+            &model_bytes,
+            input_ids,
+            attention_mask,
+            token_type_ids,
+        ) {
+            Ok((values, records)) => (Ok(values), records),
+            Err(error) => (Err(error), Vec::new()),
+        };
+        #[cfg(feature = "test-hooks")]
+        timing_records.append(&mut execution_timings);
+        #[cfg(not(feature = "test-hooks"))]
         let result =
             crate::minilm_tensor::execute(&model_bytes, input_ids, attention_mask, token_type_ids);
         if let Err(error) = crate::native_loader::audit_after_execution() {
@@ -858,10 +958,27 @@ pub fn run_native_worker() -> Result<(), Error> {
                 return Ok(());
             }
         };
-        return protocol::write_frame(
-            &mut io::stdout().lock(),
-            &crate::minilm_tensor::encode_response(id, &values)?,
-        );
+        #[cfg(feature = "test-hooks")]
+        let response_timer = crate::phase_timing::Timer::start();
+        let response = crate::minilm_tensor::encode_response(id, &values)?;
+        #[cfg(feature = "test-hooks")]
+        {
+            let mut response = response;
+            timing_records
+                .push(response_timer.finish(crate::phase_timing::Phase::ResponseSerialize));
+            let diagnostics = crate::phase_timing::TimingRecordSet {
+                request_id: id,
+                records: timing_records,
+            }
+            .encode()
+            .map_err(|_| Error::WorkerFailed)?;
+            response.extend_from_slice(&diagnostics);
+            response.extend_from_slice(b"RDPH");
+            response.extend_from_slice(&(diagnostics.len() as u32).to_le_bytes());
+            return protocol::write_frame(&mut io::stdout().lock(), &response);
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        return protocol::write_frame(&mut io::stdout().lock(), &response);
     }
     if run || fixture.is_some() {
         let request = protocol::read_frame(&mut io::stdin().lock())?;

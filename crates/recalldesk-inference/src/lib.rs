@@ -31,6 +31,9 @@ pub const MAX_TOKENS: usize = 256;
 pub const MAX_DIMENSIONS: usize = 1024;
 pub const MAX_ARTIFACTS: usize = 16;
 pub const MAX_ARTIFACT_BYTES: u64 = 160 * 1024 * 1024;
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub mod phase_timing;
 pub mod protocol;
 #[doc(hidden)]
 pub mod worker;

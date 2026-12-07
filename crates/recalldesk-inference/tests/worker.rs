@@ -159,13 +159,21 @@ fn acquired_minilm_verified_read_barrier_is_live_and_supervised() {
                 "C.5.1.B action={action} pid={} request={} verified-read ready; process alive; reservation held",
                 ready.process_id, ready.request_id
             );
+            let mut cancel_started = None;
+            let mut cancel_to_result_ms = None;
             match action {
                 "resume" => control.resume.send(()).unwrap(),
-                "cancel" => cancellation.cancel(),
+                "cancel" => {
+                    cancel_started = Some(std::time::Instant::now());
+                    cancellation.cancel();
+                }
                 "deadline" => {}
                 _ => unreachable!(),
             }
             let result = task.join().unwrap();
+            if let Some(started) = cancel_started {
+                cancel_to_result_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+            }
             match action {
                 "resume" => {
                     let embedding = result.unwrap();
@@ -181,6 +189,24 @@ fn acquired_minilm_verified_read_barrier_is_live_and_supervised() {
                 "cancel" => assert!(matches!(result, Err(Error::Cancelled))),
                 "deadline" => assert!(matches!(result, Err(Error::WorkerTimedOut))),
                 _ => unreachable!(),
+            }
+            let lifecycle = control
+                .lifecycle
+                .recv_timeout(Duration::from_secs(5))
+                .expect("confirmed cleanup lifecycle");
+            assert!(lifecycle.shutdown_confirmed);
+            assert!(lifecycle.acl_revoked_before_delete);
+            assert!(lifecycle.model_present_after_revoke);
+            assert!(lifecycle.staging_removed);
+            if let Some(started) = cancel_started {
+                eprintln!(
+                    "RDPERF1\tcancel_to_result_ms={:.3}",
+                    cancel_to_result_ms.expect("cancel result timing")
+                );
+                eprintln!(
+                    "RDPERF1\tcancel_to_confirmed_cleanup_ms={:.3}",
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
             }
             assert!(!staged.exists());
             assert_eq!(ledger.snapshot().unwrap().current_total, baseline);
@@ -675,6 +701,15 @@ fn acquired_minilm_executes_contained_cpu_session() {
             Duration::from_secs(60),
         )
         .unwrap();
+        let profile = result.timing_profile();
+        profile.validate(profile.request_id).unwrap();
+        assert!(!profile.parent.is_empty());
+        assert!(profile.worker.iter().any(|record| {
+            record.phase == recalldesk_inference::phase_timing::Phase::SessionCreate
+        }));
+        assert!(profile.worker.iter().any(|record| {
+            record.phase == recalldesk_inference::phase_timing::Phase::TensorInference
+        }));
         eprintln!(
             "MiniLM contained inference: {:?}, output={} floats",
             started.elapsed(),
@@ -691,18 +726,20 @@ fn acquired_minilm_executes_contained_cpu_session() {
         drop(result);
         drop(encoding);
     }
-    let peak = ledger.snapshot().unwrap().high_water;
-    eprintln!(
-        "MiniLM reservation high-water total={} bytes, worker={} bytes, tensor={} bytes",
-        ledger.snapshot().unwrap().high_water_total.0,
-        peak.get(recalldesk_inference::ResourceCategory::WorkerMemory)
-            .0,
-        peak.get(recalldesk_inference::ResourceCategory::TensorBytes)
-            .0
-    );
+    let peak = ledger.snapshot().unwrap();
+    let categories = recalldesk_inference::ResourceCategory::ALL
+        .into_iter()
+        .map(|category| format!("{category:?}={}", peak.high_water.get(category).0))
+        .collect::<Vec<_>>()
+        .join(",");
     drop(tokenizer);
     drop(package);
-    assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
+    let final_total = ledger.snapshot().unwrap().current_total.0;
+    assert_eq!(final_total, 0);
+    eprintln!(
+        "RDPERF1\treservation\thigh_water_total={}\tfinal_total={}\tcategories={categories}",
+        peak.high_water_total.0, final_total
+    );
     assert!(!staged.join("model.onnx").exists());
 }
 
