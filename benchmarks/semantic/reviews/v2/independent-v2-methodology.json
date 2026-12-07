@@ -1,0 +1,45 @@
+{
+  "fixture": "rd-english-retrieval-v2.0.0",
+  "source": "Recovered from the original D.2.2.C session SQL review and judgment tables.",
+  "assessor_pass": "Independent first-pass, recorded before opening frozen qrels, reviewed negatives, or metadata.",
+  "review_inputs": [
+    "queries.jsonl text",
+    "corpus.jsonl text from the same split"
+  ],
+  "not_used": [
+    "frozen qrels",
+    "reviewed-negatives.jsonl",
+    "metadata.jsonl",
+    "model rankings",
+    "embeddings"
+  ],
+  "rubric": {
+    "3": "Directly answers the request within the stated scope; distinct plausible interpretations can each earn full credit.",
+    "2": "Substantial supporting evidence or a partial answer within scope.",
+    "1": "A concrete but limited clue toward the answer.",
+    "0": "Wrong scope, contradicted, or only topical. Unlisted pairs score zero."
+  },
+  "zero_convention": "The original session record stores positive-grade alternatives. Every other eligible query-passage pair is grade 0.",
+  "coverage": {
+    "development": {
+      "query_count": 60,
+      "corpus_count": 144,
+      "eligible_pairs": 8640,
+      "positive_records": 90,
+      "implicit_grade_zero_pairs": 8550
+    },
+    "acceptance": {
+      "query_count": 60,
+      "corpus_count": 156,
+      "eligible_pairs": 9360,
+      "positive_records": 97,
+      "implicit_grade_zero_pairs": 9263
+    },
+    "total_eligible_pairs": 18000,
+    "total_positive_records": 187
+  },
+  "limitations": [
+    "Single-assessor first pass; disagreements require adjudication.",
+    "Positive records are explicit; grade-zero pairs are implicit by the frozen evaluator convention."
+  ]
+}

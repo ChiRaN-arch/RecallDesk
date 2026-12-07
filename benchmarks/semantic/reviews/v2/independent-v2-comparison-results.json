@@ -1,0 +1,74 @@
+{
+  "fixture": "rd-english-retrieval-v2.0.0",
+  "comparison": "Independent session judgments versus frozen qrels; complete eligible split pairs, with unlisted pairs grade 0.",
+  "overall": {
+    "pairs": 18000,
+    "exact_agreement_pairs": 17913,
+    "exact_agreement_rate": 0.99516667,
+    "quadratic_weighted_cohen_kappa": 0.9999956298,
+    "frozen_positive_judgments": 222,
+    "independent_positive_judgments": 187,
+    "shared_positive_pairs": 180,
+    "shared_pairs_with_same_grade": 142,
+    "shared_pairs_with_grade_difference": 38,
+    "frozen_positive_pairs_missed_independently": 42,
+    "independent_only_positive_pairs": 7,
+    "kappa_note": "All-pair kappa is dominated by grade-zero/grade-zero pairs and should not be read as positive-label agreement."
+  },
+  "by_split": {
+    "development": {
+      "pairs": 8640,
+      "exact_agreement_pairs": 8590,
+      "exact_agreement_rate": 0.99421296,
+      "quadratic_weighted_cohen_kappa": 0.9999880594,
+      "frozen_positive_pairs_missed_independently": 27,
+      "independent_only_positive_pairs": 3,
+      "shared_positive_grade_differences": 20
+    },
+    "acceptance": {
+      "pairs": 9360,
+      "exact_agreement_pairs": 9323,
+      "exact_agreement_rate": 0.99604701,
+      "quadratic_weighted_cohen_kappa": 0.9999941031,
+      "frozen_positive_pairs_missed_independently": 15,
+      "independent_only_positive_pairs": 4,
+      "shared_positive_grade_differences": 18
+    }
+  },
+  "by_query_type": [
+    {"split":"development","query_type":"ambiguous","agreement_rate":0.98871528,"quadratic_weighted_cohen_kappa":0.9998083542,"disagreement_pairs":13,"missed_frozen_positives":9},
+    {"split":"development","query_type":"exact_identifier","agreement_rate":0.99537037,"quadratic_weighted_cohen_kappa":0.9999645842,"disagreement_pairs":8,"missed_frozen_positives":0},
+    {"split":"development","query_type":"hard_negative","agreement_rate":0.99801587,"quadratic_weighted_cohen_kappa":0.9999868305,"disagreement_pairs":2,"missed_frozen_positives":0},
+    {"split":"development","query_type":"paraphrase","agreement_rate":0.99247685,"quadratic_weighted_cohen_kappa":0.9999390157,"disagreement_pairs":13,"missed_frozen_positives":8},
+    {"split":"development","query_type":"technical_document","agreement_rate":0.99722222,"quadratic_weighted_cohen_kappa":0.9999410424,"disagreement_pairs":4,"missed_frozen_positives":4},
+    {"split":"development","query_type":"version_distinction","agreement_rate":0.99368687,"quadratic_weighted_cohen_kappa":0.9999310411,"disagreement_pairs":10,"missed_frozen_positives":6},
+    {"split":"acceptance","query_type":"ambiguous","agreement_rate":0.99038462,"quadratic_weighted_cohen_kappa":0.9998013627,"disagreement_pairs":6,"missed_frozen_positives":3},
+    {"split":"acceptance","query_type":"exact_identifier","agreement_rate":0.99946581,"quadratic_weighted_cohen_kappa":0.9999976090,"disagreement_pairs":1,"missed_frozen_positives":0},
+    {"split":"acceptance","query_type":"hard_negative","agreement_rate":0.99626068,"quadratic_weighted_cohen_kappa":0.9999815162,"disagreement_pairs":7,"missed_frozen_positives":1},
+    {"split":"acceptance","query_type":"paraphrase","agreement_rate":0.99475524,"quadratic_weighted_cohen_kappa":0.9999713677,"disagreement_pairs":9,"missed_frozen_positives":2},
+    {"split":"acceptance","query_type":"technical_document","agreement_rate":0.99572650,"quadratic_weighted_cohen_kappa":0.9999441266,"disagreement_pairs":6,"missed_frozen_positives":4},
+    {"split":"acceptance","query_type":"version_distinction","agreement_rate":0.99572650,"quadratic_weighted_cohen_kappa":0.9999639727,"disagreement_pairs":8,"missed_frozen_positives":5}
+  ],
+  "comparison_findings": {
+    "mechanical_frozen_qrel_checks": {
+      "qrel_join_errors": 0,
+      "reviewed_negative_qrel_overlaps": 0,
+      "exact_identifier_positive_missing_literal": 0,
+      "manifest_and_split_file_hashes_match": true
+    },
+    "objective_independent_label_errors_identified": [
+      "At least six independent-only positives were unsupported: two were specifically reviewed exclusions; two violated exact-identifier literal/help requirements; two were scope mismatches."
+    ],
+    "material_subjective_example": "Development q-55db7359: frozen full-credit judgments include both an obsolete overnight-drop-off leaflet and the current stay-with-item rule; adjudication is recommended."
+  },
+  "acceptance_protocol": {
+    "split_isolation": "Audit passed: no shared families or identifiers across splits; zero cross-split identifier mentions.",
+    "acceptance_gates_consistent": true,
+    "fixture_tests": "9 passed",
+    "retrieval_performance_assessed": false
+  },
+  "limitations": [
+    "Single assessor; no consensus adjudication.",
+    "No rankings, embeddings, model outputs, or threshold tuning were used."
+  ]
+}

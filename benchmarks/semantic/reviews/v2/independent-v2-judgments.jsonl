@@ -1,0 +1,188 @@
+{"record_type":"review_metadata","fixture":"rd-english-retrieval-v2.0.0","assessor":"independent first-pass","grade_scale":{"0":"Wrong scope, contradicted, or only topical; unlisted pairs score zero","1":"Concrete but limited clue","2":"Substantial supporting evidence or partial answer within scope","3":"Direct answer within scope"},"coverage":{"development":{"queries":60,"passages_per_query":144,"pairs":8640,"positive_records":90,"implicit_zero_pairs":8550},"acceptance":{"queries":60,"passages_per_query":156,"pairs":9360,"positive_records":97,"implicit_zero_pairs":9263}},"zero_convention":"Positive grades are listed explicitly; every other eligible query-passage pair is grade 0.","independence":"Created from query and verbatim split-corpus text before opening frozen qrels, reviewed negatives, or metadata. No rankings inspected.","correction_note":"development q-949bc93e: passage-key typo corrected from d-0d0db9d9 to d-0d0db9bc after comparison; grade 3 unchanged."}
+{"split":"acceptance","query_id":"q-070c5087","document_id":"d-56b548c2","grade":2,"evidence":"Pencil numbers preserve draw order despite alphabetized sheet."}
+{"split":"acceptance","query_id":"q-070c5087","document_id":"d-81c8634d","grade":3,"evidence":"Reserve list is draw order, not arrival date."}
+{"split":"acceptance","query_id":"q-0c07672e","document_id":"d-3d16872e","grade":3,"evidence":"Updated sheet caps neighborhood weights; explains pilot distortion."}
+{"split":"acceptance","query_id":"q-115f05b4","document_id":"d-cb5d3cf8","grade":3,"evidence":"OH-17 allows seminar playback, not open exhibition website."}
+{"split":"acceptance","query_id":"q-13316945","document_id":"d-9310aea2","grade":3,"evidence":"Spring bylaws treat half plot as existing tenancy."}
+{"split":"acceptance","query_id":"q-14ef4e66","document_id":"d-86239548","grade":3,"evidence":"Receiver initials retained until new room signs for crate."}
+{"split":"acceptance","query_id":"q-1ae7f547","document_id":"d-aa2f1477","grade":3,"evidence":"PR-226 inside stock is short-grain cream."}
+{"split":"acceptance","query_id":"q-1c4e8553","document_id":"d-bc1569b7","grade":3,"evidence":"Currency mark makes value text, omitted from totals."}
+{"split":"acceptance","query_id":"q-1dae9e20","document_id":"d-0176a1d2","grade":2,"evidence":"Scuff present on sheets before they reached stitcher."}
+{"split":"acceptance","query_id":"q-1dae9e20","document_id":"d-0712aa87","grade":3,"evidence":"Covers scuffed and discarded before stitching."}
+{"split":"acceptance","query_id":"q-1dae9e20","document_id":"d-7303b4e4","grade":2,"evidence":"Rotating stack moved scuff; wheel replacement cleared it."}
+{"split":"acceptance","query_id":"q-2333d3ad","document_id":"d-5d60d72e","grade":2,"evidence":"Inventory records separate box number for chipped plate."}
+{"split":"acceptance","query_id":"q-2333d3ad","document_id":"d-80690a9c","grade":3,"evidence":"Blank sleeve slot deliberate; chipped plate in separate padded box."}
+{"split":"acceptance","query_id":"q-271540ee","document_id":"d-7513b2f9","grade":3,"evidence":"White circle marks through coaches independent of train ordering."}
+{"split":"acceptance","query_id":"q-271540ee","document_id":"d-a187ac9e","grade":2,"evidence":"Coastal coaches can move; look for chalk circle."}
+{"split":"acceptance","query_id":"q-2ea0a916","document_id":"d-e3bac604","grade":3,"evidence":"Codes 98 blank answer and 99 unasked branch distinguish states."}
+{"split":"acceptance","query_id":"q-3578af35","document_id":"d-c3f15a2c","grade":3,"evidence":"Disable booklet reorder for PDF already imposed in spreads."}
+{"split":"acceptance","query_id":"q-3d8e0737","document_id":"d-a4271727","grade":3,"evidence":"Distinct membership numbers count a cox only once."}
+{"split":"acceptance","query_id":"q-42a2f172","document_id":"d-6b2112cd","grade":3,"evidence":"Autumn rate rolls envelope into print price; postage itemized."}
+{"split":"acceptance","query_id":"q-43d9098c","document_id":"d-8c954d1f","grade":3,"evidence":"Separate locker rental continues during dues pause."}
+{"split":"acceptance","query_id":"q-4618f071","document_id":"d-89c01c70","grade":3,"evidence":"DR-19 strip has fourth patch circled for final sky."}
+{"split":"acceptance","query_id":"q-466e0fa8","document_id":"d-359597bc","grade":3,"evidence":"v2 metres versus v3 centimetres; divide v3 by 100."}
+{"split":"acceptance","query_id":"q-466e0fa8","document_id":"d-48936d47","grade":2,"evidence":"Plot overlays old/new traces after rescaling new file."}
+{"split":"acceptance","query_id":"q-497806a9","document_id":"d-3156ccb4","grade":3,"evidence":"Children were credited to parent row, not individual membership IDs."}
+{"split":"acceptance","query_id":"q-497806a9","document_id":"d-5e3fb4de","grade":2,"evidence":"Household transfer split across members before reminders."}
+{"split":"acceptance","query_id":"q-4ad951c9","document_id":"d-43eebddb","grade":3,"evidence":"B-247 applicant declines steep plot; reserve called."}
+{"split":"acceptance","query_id":"q-4ad951c9","document_id":"d-8fee3283","grade":2,"evidence":"Returned plot triggers reserve-gardener contact."}
+{"split":"acceptance","query_id":"q-50436256","document_id":"d-59c71e94","grade":3,"evidence":"Draft C adds reel-one duration for continuous citation time."}
+{"split":"acceptance","query_id":"q-50436256","document_id":"d-f8eede59","grade":2,"evidence":"Citation requires joined-file time; tape counter resets at reel."}
+{"split":"acceptance","query_id":"q-53079ab2","document_id":"d-7139692b","grade":3,"evidence":"Summer routine after tap warmed: three water changes."}
+{"split":"acceptance","query_id":"q-53079ab2","document_id":"d-d21d09a5","grade":2,"evidence":"Tap thermometer and location of summer wash card."}
+{"split":"acceptance","query_id":"q-5902d81b","document_id":"d-c18c5760","grade":3,"evidence":"Foam lid touches dividers without pressure on negatives."}
+{"split":"acceptance","query_id":"q-5b325e87","document_id":"d-84c43639","grade":2,"evidence":"Old arrangement limited breakfast bags to coastal portion."}
+{"split":"acceptance","query_id":"q-5b325e87","document_id":"d-c2622a6b","grade":3,"evidence":"Spring timetable now brings breakfast bags before divide."}
+{"split":"acceptance","query_id":"q-5caeabd8","document_id":"d-47fdfed9","grade":1,"evidence":"Coach diagram locates upper berth 12, a near-miss to assigned bunk."}
+{"split":"acceptance","query_id":"q-5caeabd8","document_id":"d-8f1930d9","grade":3,"evidence":"TC-491 lower berth 11 reissued after ankle injury."}
+{"split":"acceptance","query_id":"q-5d9c8a95","document_id":"d-6f37a6d6","grade":3,"evidence":"DS-716 deducts only missing refrigerator shelf."}
+{"split":"acceptance","query_id":"q-5df83a1d","document_id":"d-0f6e4dc8","grade":3,"evidence":"Classroom excerpt begins at first tower-door strike."}
+{"split":"acceptance","query_id":"q-5df83a1d","document_id":"d-67ddf17e","grade":2,"evidence":"Seminar excerpt starts on metallic clank; apprentices unnamed."}
+{"split":"acceptance","query_id":"q-666bc7d0","document_id":"d-135c4901","grade":2,"evidence":"Old tally ties dues suspension to weeks with boathouse shut."}
+{"split":"acceptance","query_id":"q-666bc7d0","document_id":"d-5819995c","grade":3,"evidence":"Adopted policy pauses fees during closure, rejects outing credits."}
+{"split":"acceptance","query_id":"q-67342087","document_id":"d-0832d130","grade":3,"evidence":"Returns kiosk retains older 2.3 profile due registration stripe."}
+{"split":"acceptance","query_id":"q-67342087","document_id":"d-f339becc","grade":2,"evidence":"Gap-stock 2.4 profile caused return sensor to skip stickers."}
+{"split":"acceptance","query_id":"q-75abe4e2","document_id":"d-a05b7c9c","grade":3,"evidence":"Chosen frame 14 shows bow clear of cheek."}
+{"split":"acceptance","query_id":"q-7740999e","document_id":"d-0de6e268","grade":1,"evidence":"Contrasts local-wall-time ambiguity, though not UTC correction."}
+{"split":"acceptance","query_id":"q-7740999e","document_id":"d-c414f12a","grade":3,"evidence":"UTC-tagged values must not receive summer offset again."}
+{"split":"acceptance","query_id":"q-80e7c148","document_id":"d-ad0463e3","grade":3,"evidence":"Missing refrigerator piece is glass above salad bin."}
+{"split":"acceptance","query_id":"q-81ef8f53","document_id":"d-b0ebf34a","grade":3,"evidence":"Proof 2 moves plan to right page with blank margin."}
+{"split":"acceptance","query_id":"q-81ef8f53","document_id":"d-f387028d","grade":1,"evidence":"Reception copy readable map and blank strip by staples."}
+{"split":"acceptance","query_id":"q-8cd9c5a6","document_id":"d-370d1a29","grade":3,"evidence":"2.4 pitch includes 32 mm sticker-plus-gap, replacing 30+2."}
+{"split":"acceptance","query_id":"q-8cd9c5a6","document_id":"d-f339becc","grade":2,"evidence":"Profile exported with 2.4 pitch set to 32."}
+{"split":"acceptance","query_id":"q-8d6d20de","document_id":"d-7513b2f9","grade":3,"evidence":"Stay in chalk-circled through coaches to reach coast."}
+{"split":"acceptance","query_id":"q-8d6d20de","document_id":"d-a187ac9e","grade":2,"evidence":"Coach order changes; chalk circle is reliable cue."}
+{"split":"acceptance","query_id":"q-9381ab01","document_id":"d-01671e43","grade":2,"evidence":"Cleaned roller; repeating smudge absent in trial."}
+{"split":"acceptance","query_id":"q-9381ab01","document_id":"d-a76f6e16","grade":3,"evidence":"Cleaning platen cleared recurring smear despite same roll."}
+{"split":"acceptance","query_id":"q-949dd214","document_id":"d-0d42dbb9","grade":3,"evidence":"Bundles of eight with alternating spines prevent slipping."}
+{"split":"acceptance","query_id":"q-9519725f","document_id":"d-6fbc8297","grade":2,"evidence":"Duplicate check joins street number with postcode."}
+{"split":"acceptance","query_id":"q-9519725f","document_id":"d-d917693a","grade":3,"evidence":"Household counted once even when two adults returned forms."}
+{"split":"acceptance","query_id":"q-965f2df7","document_id":"d-57ebc0fa","grade":3,"evidence":"Table 4 denominator excludes bus-question nonresponses."}
+{"split":"acceptance","query_id":"q-965f2df7","document_id":"d-b7fa44af","grade":2,"evidence":"Proposal to treat blanks as no trips was rejected."}
+{"split":"acceptance","query_id":"q-9c672a5c","document_id":"d-4859b052","grade":2,"evidence":"Courtyard ramp is cleared for plate trolley after schedule change."}
+{"split":"acceptance","query_id":"q-9c672a5c","document_id":"d-7c2a612f","grade":3,"evidence":"Tall plate trolleys use courtyard ramp, not goods lift."}
+{"split":"acceptance","query_id":"q-9e4e263b","document_id":"d-1bbbc4bd","grade":2,"evidence":"Interior empty sensor cells must retain sequence positions."}
+{"split":"acceptance","query_id":"q-9e4e263b","document_id":"d-26f59dec","grade":2,"evidence":"Filtering empty cells shifted humidity into temperature."}
+{"split":"acceptance","query_id":"q-9e4e263b","document_id":"d-f52d46f2","grade":3,"evidence":"Drop trailing empty only; interior blanks denote offline sensors."}
+{"split":"acceptance","query_id":"q-a2f487e2","document_id":"d-6afe5c40","grade":2,"evidence":"Exposure map oval for shoulder dodge; keep card moving."}
+{"split":"acceptance","query_id":"q-a2f487e2","document_id":"d-ba55ffb8","grade":3,"evidence":"Card exposure over shoulder restores jacket fabric weave."}
+{"split":"acceptance","query_id":"q-ace4a1b8","document_id":"d-acb2efde","grade":3,"evidence":"MI-248 noon jump came from probe lifted for cleaning."}
+{"split":"acceptance","query_id":"q-ae15582d","document_id":"d-c2712077","grade":3,"evidence":"Move-in photos show stain already under sill."}
+{"split":"acceptance","query_id":"q-b62af0b4","document_id":"d-67ddf17e","grade":3,"evidence":"Seminar excerpt removes apprentice names though audible later."}
+{"split":"acceptance","query_id":"q-bf9a780a","document_id":"d-5e3fb4de","grade":3,"evidence":"OAR-82 payment split equally between two juniors."}
+{"split":"acceptance","query_id":"q-c18600fe","document_id":"d-b034b3ad","grade":3,"evidence":"Clock masks surname; transcript marks it inaudible, not guessed."}
+{"split":"acceptance","query_id":"q-c4f8a38f","document_id":"d-43eebddb","grade":3,"evidence":"B-247 ballot applicant declined; reserve list called."}
+{"split":"acceptance","query_id":"q-c7aed622","document_id":"d-7010538d","grade":3,"evidence":"PS-1048 bills retouching six portraits."}
+{"split":"acceptance","query_id":"q-c7aed622","document_id":"d-d4acf2e4","grade":2,"evidence":"Seven proofs but only six selected; supports six-edit count."}
+{"split":"acceptance","query_id":"q-ca028d32","document_id":"d-04c605c7","grade":3,"evidence":"Deposit and remainder both paid before retouching."}
+{"split":"acceptance","query_id":"q-ca028d32","document_id":"d-7010538d","grade":2,"evidence":"Sitting fee already billed separately, not due again."}
+{"split":"acceptance","query_id":"q-cc51d7ef","document_id":"d-4edb5bc3","grade":3,"evidence":"Gap resets feed counter; solid backing prevents hunt."}
+{"split":"acceptance","query_id":"q-d632a694","document_id":"d-19f239fc","grade":3,"evidence":"LP-601 folder photo shows blade lifting glossy corner."}
+{"split":"acceptance","query_id":"q-d632a694","document_id":"d-2cedd301","grade":2,"evidence":"LP-601 badge taped to lid to show blade catch."}
+{"split":"acceptance","query_id":"q-d6715805","document_id":"d-8f1930d9","grade":3,"evidence":"Lower berth assigned after ankle injury."}
+{"split":"acceptance","query_id":"q-d742f785","document_id":"d-7010538d","grade":3,"evidence":"PS-1048 covers retouching six portraits."}
+{"split":"acceptance","query_id":"q-d7a7d84c","document_id":"d-9ca00c79","grade":2,"evidence":"Photo register moon reads 1846; sun digit obscured."}
+{"split":"acceptance","query_id":"q-d7a7d84c","document_id":"d-d8fa41c5","grade":3,"evidence":"Signed move-out sheet shows moon/night reading 1846."}
+{"split":"acceptance","query_id":"q-ddeb8155","document_id":"d-d4010ed2","grade":3,"evidence":"AM-63 negatives upright in slotted foam; long-table unload."}
+{"split":"acceptance","query_id":"q-e8438e7c","document_id":"d-e1fa4bcd","grade":3,"evidence":"TRN_B asks about yesterday; TRN_A typical week."}
+{"split":"acceptance","query_id":"q-e8f7ed82","document_id":"d-267fd429","grade":2,"evidence":"Second household applicant added without new draw number."}
+{"split":"acceptance","query_id":"q-e8f7ed82","document_id":"d-6a45ca6f","grade":3,"evidence":"One envelope/draw number per household, including couples."}
+{"split":"acceptance","query_id":"q-e8f7ed82","document_id":"d-d917693a","grade":2,"evidence":"Two adult forms counted once per household."}
+{"split":"acceptance","query_id":"q-efeb1276","document_id":"d-6c66380e","grade":3,"evidence":"Neighbour still has triangular key for gas reader."}
+{"split":"acceptance","query_id":"q-efeb1276","document_id":"d-9be63409","grade":3,"evidence":"Inventory records three flat keys signed for by agent."}
+{"split":"acceptance","query_id":"q-efeb1276","document_id":"d-ac5b3ba3","grade":3,"evidence":"Agent took key ring in person, not neighbour as planned."}
+{"split":"acceptance","query_id":"q-efeb1276","document_id":"d-e4f34123","grade":3,"evidence":"Gas cabinet triangular key was never on agent ring."}
+{"split":"acceptance","query_id":"q-f94cb688","document_id":"d-6afe5c40","grade":2,"evidence":"Shoulder dodge uses moving card to avoid hard outline."}
+{"split":"acceptance","query_id":"q-f94cb688","document_id":"d-ba55ffb8","grade":3,"evidence":"Card held over shoulder restores detail in violinist jacket."}
+{"split":"acceptance","query_id":"q-fd33c490","document_id":"d-26f59dec","grade":3,"evidence":"Filtering empty strings shifted humidity into temperature."}
+{"split":"acceptance","query_id":"q-fd33c490","document_id":"d-f52d46f2","grade":2,"evidence":"Preserve interior blank fields during parsing."}
+{"split":"development","query_id":"q-03d01dfe","document_id":"d-a1814c7d","grade":3,"evidence":"Bring shade and bulb; full lamp assembly needed for repair check."}
+{"split":"development","query_id":"q-03d01dfe","document_id":"d-f3996eab","grade":2,"evidence":"Booking made when owner can bring the rest of the lamp."}
+{"split":"development","query_id":"q-0cf5f180","document_id":"d-b3dfc676","grade":3,"evidence":"Attendance uses crossed-off names, not sales/second-helping counts."}
+{"split":"development","query_id":"q-1679defa","document_id":"d-9394f2fa","grade":3,"evidence":"Named proof identifies accessible Mill Lane entrance."}
+{"split":"development","query_id":"q-17d5ca18","document_id":"d-89d21616","grade":3,"evidence":"KT-508 shallow pans fit blue trolley; deep trays do not."}
+{"split":"development","query_id":"q-17d5ca18","document_id":"d-db1fa09e","grade":1,"evidence":"Docket mentions catering pans but omits their dimensions."}
+{"split":"development","query_id":"q-1ec93874","document_id":"d-93fb104e","grade":3,"evidence":"SQ-12 oversize triangle cut and trim after diagonal seam."}
+{"split":"development","query_id":"q-1ec93874","document_id":"d-9908a698","grade":1,"evidence":"Envelope holds SQ-12-related strip chart; measurements include binding."}
+{"split":"development","query_id":"q-22ef38e5","document_id":"d-923786e0","grade":3,"evidence":"Separates Tuesday visiting-class count from Thursday weather."}
+{"split":"development","query_id":"q-246289b5","document_id":"d-28fec2fe","grade":3,"evidence":"Toasters refused because no time/person available for safety tests."}
+{"split":"development","query_id":"q-25fcae45","document_id":"d-cf8ccc31","grade":2,"evidence":"RC-56 tag locates a brass washer beneath lamp base."}
+{"split":"development","query_id":"q-25fcae45","document_id":"d-e04c1258","grade":3,"evidence":"RC-56 sketch puts brass washer under knob and steel washers in base."}
+{"split":"development","query_id":"q-26cb579b","document_id":"d-413fdd8b","grade":3,"evidence":"Personal card paid replacement single after refund to department card."}
+{"split":"development","query_id":"q-2c6501b8","document_id":"d-a77d4801","grade":3,"evidence":"New clamp kept washer dry on fastest spin."}
+{"split":"development","query_id":"q-2e1ffc33","document_id":"d-4d95758a","grade":3,"evidence":"Revision weighs powder and adjusts water to marked flow time."}
+{"split":"development","query_id":"q-3452f66b","document_id":"d-0f284afa","grade":3,"evidence":"Since July missed-connection claim needs delay slip, not screenshot alone."}
+{"split":"development","query_id":"q-3452f66b","document_id":"d-94e2b133","grade":2,"evidence":"Stamped arrival time is accepted as delay slip under July rule."}
+{"split":"development","query_id":"q-3733f9ca","document_id":"d-651a1b13","grade":3,"evidence":"Double-dipped bottom alone ran over tile foot."}
+{"split":"development","query_id":"q-3733f9ca","document_id":"d-f267a3ba","grade":2,"evidence":"Contrasts thick glaze test with thin side staying above foot."}
+{"split":"development","query_id":"q-382097c0","document_id":"d-8cc1baba","grade":3,"evidence":"Cycle page can be reprinted at vehicle gate when phone dies."}
+{"split":"development","query_id":"q-382097c0","document_id":"d-e9413d94","grade":2,"evidence":"Bike reservation is separate and scanned at vehicle ramp."}
+{"split":"development","query_id":"q-3af16abc","document_id":"d-daa1b53b","grade":3,"evidence":"Green triangle means no peas; shapes disambiguate faded ink."}
+{"split":"development","query_id":"q-3ddd6340","document_id":"d-03fb8ff4","grade":3,"evidence":"Match screw diameter, then check thread pitch with comb."}
+{"split":"development","query_id":"q-4040ad15","document_id":"d-2ee49682","grade":3,"evidence":"VOX_FOLD equal mix, headroom and test-render details."}
+{"split":"development","query_id":"q-49145456","document_id":"d-8255000b","grade":2,"evidence":"EX-392 printout splits 20 card payment and 8 voucher."}
+{"split":"development","query_id":"q-49145456","document_id":"d-88d85662","grade":3,"evidence":"EX-392 reimburses rail fare less checkout voucher."}
+{"split":"development","query_id":"q-4cb2424b","document_id":"d-650d3475","grade":3,"evidence":"Inn holds room until ten if last boat cancelled and called."}
+{"split":"development","query_id":"q-55db7359","document_id":"d-e1701a1a","grade":3,"evidence":"New insurance requires owner present during repair."}
+{"split":"development","query_id":"q-5f498d59","document_id":"d-2fa8eb6f","grade":2,"evidence":"Call sheet marks lullaby below interval for juniors chaperone."}
+{"split":"development","query_id":"q-5f498d59","document_id":"d-d9519775","grade":3,"evidence":"Hall copy places lullaby after interval for junior singers."}
+{"split":"development","query_id":"q-6523d0de","document_id":"d-e16f6ec0","grade":3,"evidence":"Post-flood route follows yellow stakes to upstream plank crossing."}
+{"split":"development","query_id":"q-69af3b2b","document_id":"d-50218fab","grade":3,"evidence":"CS-83 permit and stub left beneath windscreen for overnight pitch."}
+{"split":"development","query_id":"q-6ac95080","document_id":"d-6c02990e","grade":2,"evidence":"Parapet sheltered basil cuttings from wind."}
+{"split":"development","query_id":"q-6ac95080","document_id":"d-c0a23f86","grade":3,"evidence":"Basil survived behind brickwork before shade cloth arrived in July."}
+{"split":"development","query_id":"q-7352d4bf","document_id":"d-8a775dd9","grade":2,"evidence":"WL-208 receipt identifies washer repair parts; no amount stated."}
+{"split":"development","query_id":"q-7c08e7f5","document_id":"d-68cf5d93","grade":3,"evidence":"FK8M2 confirmation assigns quiet outward cabin and separate bike code."}
+{"split":"development","query_id":"q-7c08e7f5","document_id":"d-861b6152","grade":2,"evidence":"Seat slip is required because turnstile receipt lacks cabin."}
+{"split":"development","query_id":"q-7d539bd3","document_id":"d-9035a1fa","grade":1,"evidence":"Old daily-jug rota is explicitly crossed out."}
+{"split":"development","query_id":"q-7d539bd3","document_id":"d-ee386211","grade":3,"evidence":"Amendment substitutes lifting trough and checking weight after rain."}
+{"split":"development","query_id":"q-8c380fe4","document_id":"d-dd1621c5","grade":3,"evidence":"Six-millisecond crossfade removes click at interview splice."}
+{"split":"development","query_id":"q-8d6ab338","document_id":"d-7c3aa6cc","grade":3,"evidence":"Clean room tone is looped behind edit to cover abrupt fan switch-off."}
+{"split":"development","query_id":"q-8d6ab338","document_id":"d-dd1621c5","grade":1,"evidence":"Mentions splice fade but chiefly addresses click/consonant."}
+{"split":"development","query_id":"q-918535fa","document_id":"d-50218fab","grade":2,"evidence":"Permit stub belongs under windscreen."}
+{"split":"development","query_id":"q-918535fa","document_id":"d-964de0cb","grade":3,"evidence":"CS-83 receipt party count and legible windshield stub instruction."}
+{"split":"development","query_id":"q-92744f83","document_id":"d-8a775dd9","grade":3,"evidence":"Unopened spare clamp return deadline Tuesday."}
+{"split":"development","query_id":"q-949bc93e","document_id":"d-0d0db9bc","grade":3,"evidence":"Refund cancellation deadline six previous evening."}
+{"split":"development","query_id":"q-949bc93e","document_id":"d-3da77b8e","grade":1,"evidence":"Cancellation freed pitch but deposit remained with campsite."}
+{"split":"development","query_id":"q-94b519a2","document_id":"d-d0ef0161","grade":3,"evidence":"Narrow guard prevents sewing through map and hiding numbers."}
+{"split":"development","query_id":"q-968d74ab","document_id":"d-d3e61354","grade":3,"evidence":"Yellow Thread is lemon thyme; bring jar for roots."}
+{"split":"development","query_id":"q-96d1826d","document_id":"d-151d29de","grade":3,"evidence":"Revised system clips coloured tickets to tray handles."}
+{"split":"development","query_id":"q-96d1826d","document_id":"d-ea29886b","grade":2,"evidence":"Explains lid markings were abandoned because they smeared."}
+{"split":"development","query_id":"q-9bac1d56","document_id":"d-b51cc26a","grade":3,"evidence":"Tissue on each side of pump narrows down leak location."}
+{"split":"development","query_id":"q-9bac1d56","document_id":"d-d354a58c","grade":2,"evidence":"Tissue test distinguishes supply tap from drain elbow."}
+{"split":"development","query_id":"q-a04f0d23","document_id":"d-385ddcd1","grade":3,"evidence":"Pebbles elevate drainage holes above water."}
+{"split":"development","query_id":"q-a0a4bc3a","document_id":"d-6d8e4a22","grade":3,"evidence":"Press/lift iron rather than sliding keeps bias point flat."}
+{"split":"development","query_id":"q-ab62b38a","document_id":"d-c4f9a496","grade":3,"evidence":"Sustain final chord until conductor hand cues violin pickup."}
+{"split":"development","query_id":"q-b12a3c65","document_id":"d-e5fb764f","grade":3,"evidence":"Atlas sheets folded with grain along spine; cross-grain cracks."}
+{"split":"development","query_id":"q-b50817f0","document_id":"d-bf3dd082","grade":3,"evidence":"Witness cones differed front/back at peak firing."}
+{"split":"development","query_id":"q-b50817f0","document_id":"d-e5e6aed5","grade":1,"evidence":"Later firing leveled after cups moved; indirect evidence of prior unevenness."}
+{"split":"development","query_id":"q-b50817f0","document_id":"d-ff78a40b","grade":2,"evidence":"Cones positioned across kiln to reveal cold spot."}
+{"split":"development","query_id":"q-b7759dfb","document_id":"d-94f521e7","grade":3,"evidence":"Turning side monitor toward risers restored piano audibility."}
+{"split":"development","query_id":"q-bac6e7e5","document_id":"d-44edb4e1","grade":2,"evidence":"Hand pump at lower picnic area; meadow tap unconnected."}
+{"split":"development","query_id":"q-bac6e7e5","document_id":"d-50c12049","grade":3,"evidence":"Fill flasks before climbing; jug kept by picnic tables."}
+{"split":"development","query_id":"q-c045275d","document_id":"d-33727366","grade":3,"evidence":"Quarter-turn of right block leaves cream strip between red triangles."}
+{"split":"development","query_id":"q-c045275d","document_id":"d-f8bd34a6","grade":2,"evidence":"Rotated layout creates pale channel through red pair."}
+{"split":"development","query_id":"q-c1a362ac","document_id":"d-5477a50d","grade":3,"evidence":"Outer pencil line is seam allowance disappearing between blocks."}
+{"split":"development","query_id":"q-c1cd31c7","document_id":"d-365789f7","grade":3,"evidence":"Positive reversal causes monthly sheet to double fare."}
+{"split":"development","query_id":"q-c754a18a","document_id":"d-44f5b233","grade":2,"evidence":"Photo shows soap scum starting at split elbow."}
+{"split":"development","query_id":"q-c754a18a","document_id":"d-d354a58c","grade":3,"evidence":"Wet tissue under grey drain elbow identifies leak."}
+{"split":"development","query_id":"q-c9bca54e","document_id":"d-c5123006","grade":3,"evidence":"Harbour foldout insert adds ninth leaf between soundings and index."}
+{"split":"development","query_id":"q-ca29b751","document_id":"d-d5a77635","grade":1,"evidence":"Phone photo judges visual balance, not contrast method."}
+{"split":"development","query_id":"q-ca29b751","document_id":"d-e71cf76a","grade":3,"evidence":"Black-and-white photo compares value contrast across quilt scraps."}
+{"split":"development","query_id":"q-ceed177d","document_id":"d-a5c82d15","grade":3,"evidence":"Bending strip both ways reveals lower-resistance fold direction."}
+{"split":"development","query_id":"q-dd423738","document_id":"d-2ee49682","grade":1,"evidence":"VOX_FOLD mix setting, but no missing mono-copy diagnosis."}
+{"split":"development","query_id":"q-dd423738","document_id":"d-ae2d7d37","grade":3,"evidence":"Mono sum preserves caller present only on right channel."}
+{"split":"development","query_id":"q-ddaf0aa9","document_id":"d-4d95758a","grade":2,"evidence":"Revised water quantity adjusted to marked flow time."}
+{"split":"development","query_id":"q-ddaf0aa9","document_id":"d-afe05de0","grade":3,"evidence":"Flow cup timing assesses casting consistency."}
+{"split":"development","query_id":"q-de7d65f9","document_id":"d-8cc1baba","grade":2,"evidence":"Cycle page may be reprinted at vehicle gate."}
+{"split":"development","query_id":"q-de7d65f9","document_id":"d-e9413d94","grade":3,"evidence":"Separate bike reservation scanned at vehicle ramp."}
+{"split":"development","query_id":"q-df26f58b","document_id":"d-9394f2fa","grade":2,"evidence":"Accessible concert poster entrance is on Mill Lane."}
+{"split":"development","query_id":"q-df26f58b","document_id":"d-b9aa123e","grade":3,"evidence":"Move chairs to keep wheelchair ramp landing clear."}
+{"split":"development","query_id":"q-df6c60e7","document_id":"d-8255000b","grade":2,"evidence":"Ticket 28 split as 20 card plus 8 voucher."}
+{"split":"development","query_id":"q-df6c60e7","document_id":"d-88d85662","grade":3,"evidence":"Reimbursement is reduced by checkout voucher."}
+{"split":"development","query_id":"q-e375a1ad","document_id":"d-4cdd1308","grade":3,"evidence":"Foot boarding moved to old fish shed during pier works."}
+{"split":"development","query_id":"q-ea77db06","document_id":"d-bf3dd082","grade":2,"evidence":"K6-14 log documents differential witness-cone bending."}
+{"split":"development","query_id":"q-ea77db06","document_id":"d-ff78a40b","grade":3,"evidence":"Door/middle/back cones detect kiln cold spot."}
+{"split":"development","query_id":"q-ec364028","document_id":"d-ba1d0d03","grade":3,"evidence":"Hand-weighing watered box distinguishes damp from dry root ball."}
+{"split":"development","query_id":"q-f8ab00e7","document_id":"d-e922aee4","grade":3,"evidence":"GN-27 tear runs parallel to long edge."}
+{"split":"development","query_id":"q-fb94c252","document_id":"d-346d5700","grade":3,"evidence":"December replaces cue sheet with chapter times in upload form."}
+{"split":"development","query_id":"q-fb94c252","document_id":"d-d637ef99","grade":2,"evidence":"December receipt shows chapter markers typed into portal."}
