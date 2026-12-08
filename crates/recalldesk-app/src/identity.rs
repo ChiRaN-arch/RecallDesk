@@ -815,6 +815,7 @@ fn encode_heading_context(context: &HeadingContext) -> Result<Vec<u8>, IdentityE
 }
 
 fn encode_source_location(location: &SourceLocation) -> Result<Vec<u8>, IdentityError> {
+    validate_source_location_size(location)?;
     let mut e = CanonicalEncoder::new(b"source-location", 1)?;
     match location {
         SourceLocation::PresentationText {
@@ -954,6 +955,33 @@ fn encode_source_location(location: &SourceLocation) -> Result<Vec<u8>, Identity
         ));
     }
     Ok(e.finish())
+}
+
+fn validate_source_location_size(location: &SourceLocation) -> Result<(), IdentityError> {
+    let variable_bytes = match location {
+        SourceLocation::PresentationText { ancestors, .. }
+        | SourceLocation::PresentationTableCell { ancestors, .. } => ancestors
+            .len()
+            .checked_mul(18)
+            .ok_or(IdentityError::ResourceLimit("source location bytes"))?,
+        SourceLocation::TableParagraph { ancestors, .. }
+        | SourceLocation::DocumentPart {
+            location: DocumentPartLocation::TableParagraph { ancestors, .. },
+            ..
+        } => ancestors
+            .len()
+            .checked_mul(96)
+            .ok_or(IdentityError::ResourceLimit("source location bytes"))?,
+        SourceLocation::Section { name, .. } | SourceLocation::Sheet { name, .. } => name.len(),
+        _ => 0,
+    };
+    let estimate = 512usize
+        .checked_add(variable_bytes)
+        .ok_or(IdentityError::ResourceLimit("source location bytes"))?;
+    if estimate > MAX_SOURCE_LOCATION_BYTES {
+        return Err(IdentityError::ResourceLimit("source location bytes"));
+    }
+    Ok(())
 }
 
 fn encode_document_part_location(
@@ -1406,6 +1434,7 @@ mod tests {
     use recalldesk_inference::{
         ResourceLedger, ResourceLedgerLimits, chunking::CHUNKER_REVISION, minilm,
     };
+    use std::sync::Barrier;
 
     fn observation(file_id: i64, source_sha: u8) -> ValidatedSourceObservation {
         ValidatedSourceObservation::new(
@@ -1888,6 +1917,22 @@ mod tests {
                 DocumentRevisionOutcome::Provisional { status, .. } if status == expected
             ));
         }
+        let resource_error = PlanningError::ResourceLimit("tokenization bytes");
+        let resource_limited = document_revision_identity(
+            &source,
+            &complete_extraction,
+            "synthetic-parser/1",
+            PlanningCompletion::from_error(&resource_error),
+            &Cancellation::default(),
+        )
+        .unwrap();
+        assert!(matches!(
+            resource_limited,
+            DocumentRevisionOutcome::Provisional {
+                status: RevisionStatus::ResourceLimited,
+                ..
+            }
+        ));
         let cancelled = Cancellation::default();
         cancelled.cancel();
         assert_eq!(
@@ -1920,6 +1965,175 @@ mod tests {
             ),
             Err(IdentityError::ResourceLimit("document text bytes"))
         );
+    }
+
+    #[test]
+    fn identity_segment_metadata_and_retained_chunk_caps_are_enforced() {
+        let too_many_segments = extraction(
+            (0..=MAX_EXTRACTION_SEGMENTS)
+                .map(|index| {
+                    segment(
+                        SourceLocation::Paragraph {
+                            index: index as u32,
+                        },
+                        "",
+                    )
+                })
+                .collect(),
+        );
+        assert_eq!(
+            document_revision_identity(
+                &observation(9, 4),
+                &too_many_segments,
+                "synthetic-parser/1",
+                PlanningCompletion::Complete,
+                &Cancellation::default(),
+            ),
+            Err(IdentityError::ResourceLimit("extraction segment count"))
+        );
+
+        let message = "w".repeat(1_900_000);
+        let mut too_much_metadata = extraction(Vec::new());
+        too_much_metadata.warnings = (0..9)
+            .map(|_| ExtractionWarning {
+                kind: ExtractionWarningKind::Truncated,
+                message: message.clone(),
+            })
+            .collect();
+        assert_eq!(
+            document_revision_identity(
+                &observation(9, 4),
+                &too_much_metadata,
+                "synthetic-parser/1",
+                PlanningCompletion::Complete,
+                &Cancellation::default(),
+            ),
+            Err(IdentityError::ResourceLimit("identity metadata bytes"))
+        );
+
+        let oversized_location = SourceLocation::PresentationText {
+            slide_id: recalldesk_extractor::PresentationSlideId(1),
+            shape_id: 1,
+            ancestors: vec![1; 1_000],
+            paragraph: 1,
+            title_kind: PresentationTitleKind::None,
+            role: recalldesk_extractor::PresentationContentRole::SlideText,
+        };
+        assert_eq!(
+            encode_source_location(&oversized_location),
+            Err(IdentityError::ResourceLimit("source location bytes"))
+        );
+
+        let source = observation(9, 4);
+        let revision = complete_revision(&source, &document("body"));
+        let DocumentRevisionOutcome::Complete(revision) = revision else {
+            panic!("expected complete revision");
+        };
+        let mut oversized_chunk = chunk("body");
+        oversized_chunk.heading_context = (0..300)
+            .map(|_| HeadingContext {
+                level: 1,
+                text: "h".repeat(1_024),
+                location: SourceLocation::Heading { index: 1, level: 1 },
+                content_tokens: 0,
+            })
+            .collect();
+        assert_eq!(
+            chunk_identity(
+                &DocumentRevisionOutcome::Complete(revision),
+                &ChunkingFingerprint([42; 32]),
+                0,
+                &oversized_chunk,
+            ),
+            Err(IdentityError::ResourceLimit("retained chunk bytes"))
+        );
+    }
+
+    #[test]
+    fn cancellation_after_a_provisional_chunk_prevents_final_identity() {
+        let (tokenizer, _ledger) = {
+            let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
+            let tokenizer =
+                recalldesk_inference::tokenizer::synthetic_test_tokenizer(&ledger).unwrap();
+            (tokenizer, ledger)
+        };
+        let extraction = extraction(vec![segment(
+            SourceLocation::Paragraph { index: 1 },
+            "hello",
+        )]);
+        let cancellation = Cancellation::default();
+        let cancel_from_sink = cancellation.clone();
+        let mut emitted = Vec::new();
+        let planning_error = crate::chunking::plan_document(
+            &tokenizer,
+            &extraction,
+            DocumentChunkConfig::default(),
+            &cancellation,
+            |planned| {
+                emitted.push(planned);
+                cancel_from_sink.cancel();
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(planning_error, PlanningError::Cancelled);
+        assert_eq!(emitted.len(), 1);
+
+        let completion = PlanningCompletion::from_error(&planning_error);
+        let revision = document_revision_identity(
+            &observation(9, 4),
+            &extraction,
+            "synthetic-parser/1",
+            completion,
+            &Cancellation::default(),
+        )
+        .unwrap();
+        assert!(matches!(
+            revision,
+            DocumentRevisionOutcome::Provisional {
+                status: RevisionStatus::Cancelled,
+                ..
+            }
+        ));
+        let fingerprint = fingerprint(
+            &minilm::pinned_manifest(),
+            DocumentChunkConfig::default(),
+            &InputConstructionIdentity::current(),
+        );
+        assert!(matches!(
+            chunk_identity(&revision, &fingerprint, 0, &emitted[0]).unwrap(),
+            ChunkIdentityOutcome::Provisional {
+                status: RevisionStatus::Cancelled,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn cancellation_interrupts_large_identity_normalization() {
+        let extraction = extraction(vec![segment(
+            SourceLocation::Paragraph { index: 1 },
+            &"x".repeat(MAX_INPUT_BYTES),
+        )]);
+        let cancellation = Cancellation::default();
+        let cancel_from_thread = cancellation.clone();
+        let barrier = std::sync::Arc::new(Barrier::new(2));
+        let thread_barrier = barrier.clone();
+        let canceller = std::thread::spawn(move || {
+            thread_barrier.wait();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            cancel_from_thread.cancel();
+        });
+        barrier.wait();
+        let result = document_revision_identity(
+            &observation(9, 4),
+            &extraction,
+            "synthetic-parser/1",
+            PlanningCompletion::Complete,
+            &cancellation,
+        );
+        canceller.join().unwrap();
+        assert_eq!(result, Err(IdentityError::Cancelled));
     }
 
     #[test]

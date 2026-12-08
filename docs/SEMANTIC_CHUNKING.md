@@ -1,8 +1,9 @@
 # Semantic chunking architecture (M6.C.1)
 
 **Status: architecture plus M6.C.2 tokenizer/single-container foundation,
-M6.C.3 structure-aware planner, and M6.C.4 identity/invalidation contracts.**
-M6.B is complete within prototype scope.
+M6.C.3 structure-aware planner, M6.C.4 identity/invalidation contracts, and
+M6.C.5 resource-limit/cancellation validation.** M6.B is complete within
+prototype scope.
 The selected identity is the pinned quantized
 `sentence-transformers/all-MiniLM-L6-v2` artifact, with a strict 128-token
 input ceiling including `[CLS]` and `[SEP]`, and normalized 384-dimensional
@@ -279,6 +280,40 @@ execution, production enablement, or embedding reuse. Structural newlines are
 planner separators, not extractor text or source locations. No format
 completeness beyond the existing extraction contracts is claimed.
 
+### M6.C.5 resource-limit and cancellation validation
+
+The existing operation limits are tested cumulatively across segments,
+compatible groups and repeated budget charges: 1 MiB raw and normalized text,
+4,096 extraction segments, 16 MiB planner/identity metadata estimates, 8 KiB
+chunk text, 1,024 chunks, 32,768 tokenizer attempts, 64 MiB tokenizer work
+bytes, 16 MiB estimated workspace, and 256 KiB retained records. Overlap
+remains limited to 32 content tokens; tests check rejection above the limit,
+forward progress and the maximum legal chunk/record boundary.
+
+These are logical or estimated allocation budgets, not measured process RSS.
+Workspace tests establish that the estimate for a legal 1 MiB input fits its
+cap and that arithmetic overflow fails closed. Source locations are rejected
+before scope copying if their estimated size cannot fit the retained-record
+budget. Identity encoding preflights its 16 KiB canonical source-location
+limit and enforces a 16 MiB cumulative metadata ceiling.
+
+Cancellation is checked before work, between extraction segments and chunk
+attempts, for each scalar during line/NFC normalization and identity
+normalization, every 64 scalars while constructing tokenizer-normalized
+streams, and every 256 source scalars while appending planner atoms. Tokenizer
+WordPiece work is bounded by its 8 KiB input and 100-scalar word limit.
+Cancellation after a sink accepts a chunk is checked before success is
+reported; already emitted chunks remain provisional if the overall operation
+then fails. Sink errors propagate, and no final identity is returned after
+cancellation or resource failure.
+
+Synthetic validation covers repeated tiny segments, nested source-location
+metadata, heading-context elision, oversized/unbroken and pathological Unicode,
+counter overflow, cumulative budgets and cancellation during tokenization,
+planning and identity generation. Workspace and retained-record estimates
+remain estimates rather than process-memory guarantees; no production data or
+inference is involved.
+
 - Same fixture and configuration produce byte-identical ordered chunk
   metadata, text, token IDs, spans and identities across repeated runs.
 - Every encoded input is 2–128 tokens including special tokens; an input over
@@ -311,10 +346,11 @@ completeness beyond the existing extraction contracts is claimed.
 3. **M6.C.4 identity and invalidation:** complete as pure contracts; no
    database schema, vector persistence, inference execution or production
    activation.
-4. **Follow-on cancellation/resource integration and readiness review:**
-   stream bounded batches through existing admission/worker boundaries, reject
-   stale generations, and discard unpublished work on failure before any
-   separately authorized M6.D persistence task.
+4. **M6.C.5 resource-limit and cancellation validation:** complete; validate
+   existing per-operation caps and cooperative cancellation without changing
+   persistence or inference boundaries.
+5. **M6.C.6 readiness review:** review stale-generation guards and failure
+   publication rules before any separately authorized M6.D persistence task.
 
 Module ownership: `recalldesk-extractor` owns extraction fidelity and source
 coordinates; `recalldesk-inference` owns tokenization, token validation and

@@ -147,6 +147,9 @@ pub fn stream_text_chunks_with_budget(
     if input.len() > MAX_INPUT_BYTES {
         return Err(Error::InvalidRequest("chunk input bytes"));
     }
+    if estimate_workspace_bytes(input.len())? > MAX_PLANNER_MEMORY_BYTES {
+        return Err(Error::ResourceExhausted);
+    }
     let mut line_normalized = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -183,18 +186,9 @@ pub fn stream_text_chunks_with_budget(
     let exact_source = normalized == input;
     let source_scalars = input.chars().count();
     let input = normalized.as_str();
-    let positions_bytes = input
-        .len()
-        .checked_add(1)
-        .and_then(|n| n.checked_mul(std::mem::size_of::<usize>()))
-        .ok_or(Error::ResourceExhausted)?;
     // Conservative logical budget for the scalar index, source/LF/NFC strings,
     // tokenizer scratch and one retained record. It is not a process RSS cap.
-    let workspace_estimate = positions_bytes
-        .checked_add(input.len().checked_mul(3).ok_or(Error::ResourceExhausted)?)
-        .and_then(|n| n.checked_add(MAX_COUNT_INPUT_BYTES * 256))
-        .and_then(|n| n.checked_add(MAX_RETAINED_BATCH_BYTES))
-        .ok_or(Error::ResourceExhausted)?;
+    let workspace_estimate = estimate_workspace_bytes(input.len())?;
     if workspace_estimate > MAX_PLANNER_MEMORY_BYTES {
         return Err(Error::ResourceExhausted);
     }
@@ -297,11 +291,8 @@ pub fn stream_text_chunks_with_budget(
             return Err(Error::InvalidRequest("active pad token"));
         }
         // A single streamed record and its offsets fit below the batch budget.
-        let retained = text
-            .len()
-            .checked_add(ids.len() * std::mem::size_of::<u32>())
-            .and_then(|n| n.checked_add(counted.offsets.len() * std::mem::size_of::<TokenOffset>()))
-            .ok_or(Error::ResourceExhausted)?;
+        let retained =
+            estimate_retained_record_bytes(text.len(), ids.len(), counted.offsets.len())?;
         if retained > MAX_RETAINED_BATCH_BYTES {
             return Err(Error::ResourceExhausted);
         }
@@ -331,11 +322,42 @@ pub fn stream_text_chunks_with_budget(
             token_offsets: counted.offsets,
         })?;
         budget.record_output_chunk()?;
+        cancellation.check()?;
         chunks += 1;
         last_end = end;
         start = next;
     }
     Ok(chunks)
+}
+
+fn estimate_workspace_bytes(input_bytes: usize) -> Result<usize, Error> {
+    let positions_bytes = input_bytes
+        .checked_add(1)
+        .and_then(|n| n.checked_mul(std::mem::size_of::<usize>()))
+        .ok_or(Error::ResourceExhausted)?;
+    positions_bytes
+        .checked_add(input_bytes.checked_mul(3).ok_or(Error::ResourceExhausted)?)
+        .and_then(|n| n.checked_add(MAX_COUNT_INPUT_BYTES * 256))
+        .and_then(|n| n.checked_add(MAX_RETAINED_BATCH_BYTES))
+        .ok_or(Error::ResourceExhausted)
+}
+
+fn estimate_retained_record_bytes(
+    text_bytes: usize,
+    token_count: usize,
+    offset_count: usize,
+) -> Result<usize, Error> {
+    let token_bytes = token_count
+        .checked_mul(std::mem::size_of::<u32>())
+        .ok_or(Error::ResourceExhausted)?;
+    let offset_bytes = offset_count
+        .checked_mul(std::mem::size_of::<TokenOffset>())
+        .ok_or(Error::ResourceExhausted)?;
+    std::mem::size_of::<TextChunk>()
+        .checked_add(text_bytes)
+        .and_then(|n| n.checked_add(token_bytes))
+        .and_then(|n| n.checked_add(offset_bytes))
+        .ok_or(Error::ResourceExhausted)
 }
 
 fn is_sentence_boundary(input: &str, scalar_bytes: &[usize], end: usize) -> bool {
@@ -414,4 +436,108 @@ fn overlap_start(
         }
     }
     Ok(end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cumulative_budget_limits_do_not_reset_between_charges() {
+        let mut normalized = ChunkingBudget::default();
+        normalized
+            .charge_normalized_input(MAX_INPUT_BYTES - 1)
+            .unwrap();
+        normalized.charge_normalized_input(1).unwrap();
+        assert_eq!(
+            normalized.charge_normalized_input(1),
+            Err(Error::ResourceExhausted)
+        );
+
+        let mut tokenizations = ChunkingBudget::default();
+        for _ in 0..MAX_TOKENIZATION_ATTEMPTS {
+            tokenizations.charge_tokenization(0).unwrap();
+        }
+        assert_eq!(
+            tokenizations.charge_tokenization(0),
+            Err(Error::ResourceExhausted)
+        );
+
+        let mut work_bytes = ChunkingBudget::default();
+        work_bytes
+            .charge_tokenization(MAX_TOKENIZATION_WORK_BYTES)
+            .unwrap();
+        assert_eq!(
+            work_bytes.charge_tokenization(1),
+            Err(Error::ResourceExhausted)
+        );
+
+        let mut chunks = ChunkingBudget::default();
+        for _ in 0..MAX_OUTPUT_CHUNKS {
+            chunks.record_output_chunk().unwrap();
+        }
+        assert_eq!(chunks.record_output_chunk(), Err(Error::ResourceExhausted));
+    }
+
+    #[test]
+    fn budget_counter_overflow_fails_closed() {
+        let mut attempts = ChunkingBudget {
+            attempts: usize::MAX,
+            ..ChunkingBudget::default()
+        };
+        assert_eq!(
+            attempts.charge_tokenization(0),
+            Err(Error::ResourceExhausted)
+        );
+
+        let mut work = ChunkingBudget {
+            bytes: usize::MAX,
+            ..ChunkingBudget::default()
+        };
+        assert_eq!(work.charge_tokenization(1), Err(Error::ResourceExhausted));
+
+        let mut normalized = ChunkingBudget {
+            normalized_input_bytes: usize::MAX,
+            ..ChunkingBudget::default()
+        };
+        assert_eq!(
+            normalized.charge_normalized_input(1),
+            Err(Error::ResourceExhausted)
+        );
+
+        let mut output = ChunkingBudget {
+            output_chunks: usize::MAX,
+            ..ChunkingBudget::default()
+        };
+        assert_eq!(output.record_output_chunk(), Err(Error::ResourceExhausted));
+    }
+
+    #[test]
+    fn legal_input_workspace_estimate_stays_within_the_admission_cap() {
+        assert!(estimate_workspace_bytes(MAX_INPUT_BYTES).unwrap() <= MAX_PLANNER_MEMORY_BYTES);
+        assert!(estimate_workspace_bytes(MAX_INPUT_BYTES * 2).unwrap() > MAX_PLANNER_MEMORY_BYTES);
+        assert_eq!(
+            estimate_workspace_bytes(usize::MAX),
+            Err(Error::ResourceExhausted)
+        );
+    }
+
+    #[test]
+    fn maximum_legal_chunk_record_is_below_its_estimated_retention_cap() {
+        let maximum = estimate_retained_record_bytes(
+            MAX_CHUNK_TEXT_BYTES,
+            MINILM_MAX_TOKENS,
+            MINILM_CONTENT_TOKENS,
+        )
+        .unwrap();
+        assert!(maximum <= MAX_RETAINED_BATCH_BYTES);
+        assert!(
+            estimate_retained_record_bytes(MAX_RETAINED_BATCH_BYTES + 1, 0, 0).unwrap()
+                > MAX_RETAINED_BATCH_BYTES
+        );
+        assert_eq!(
+            estimate_retained_record_bytes(1, usize::MAX, 1),
+            Err(Error::ResourceExhausted)
+        );
+    }
 }

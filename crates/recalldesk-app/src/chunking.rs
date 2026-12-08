@@ -153,6 +153,7 @@ impl<'a> ChunkGroup<'a> {
         heading_context: Vec<HeadingContext>,
         context_tokens: usize,
         context_elided: bool,
+        cancellation: &Cancellation,
     ) -> Result<Self, PlanningError> {
         let mut group = Self {
             scope,
@@ -163,7 +164,7 @@ impl<'a> ChunkGroup<'a> {
             context_tokens,
             context_elided,
         };
-        group.push(segment, segment_index)?;
+        group.push(segment, segment_index, cancellation)?;
         Ok(group)
     }
 
@@ -182,7 +183,10 @@ impl<'a> ChunkGroup<'a> {
         &mut self,
         segment: &'a TextSegment,
         segment_index: usize,
+        cancellation: &Cancellation,
     ) -> Result<(), PlanningError> {
+        cancellation.check().map_err(map_inference_error)?;
+        let segment_scalars = count_scalars(&segment.text, cancellation)?;
         let separator = (!self.atoms.is_empty()).then_some(self.scalar_count);
         let additional_bytes = segment
             .text
@@ -214,7 +218,7 @@ impl<'a> ChunkGroup<'a> {
         self.text.push_str(&segment.text);
         self.scalar_count = self
             .scalar_count
-            .checked_add(segment.text.chars().count())
+            .checked_add(segment_scalars)
             .ok_or(PlanningError::ResourceLimit("container scalar count"))?;
         self.atoms.push(GroupAtom {
             segment_index,
@@ -222,6 +226,7 @@ impl<'a> ChunkGroup<'a> {
             scalar_range: start..self.scalar_count,
             preceding_separator: separator,
         });
+        cancellation.check().map_err(map_inference_error)?;
         Ok(())
     }
 }
@@ -270,6 +275,19 @@ pub fn plan_document(
 
     for (segment_index, segment) in extraction.segments.iter().enumerate() {
         cancellation.check().map_err(map_inference_error)?;
+        let location_bytes = source_location_size(&segment.location)?;
+        // Locations are cloned into scopes and retained spans, so bound them first.
+        if location_bytes > MAX_RETAINED_BATCH_BYTES {
+            return Err(PlanningError::ResourceLimit(
+                "retained source location bytes",
+            ));
+        }
+        planner_metadata_bytes = planner_metadata_bytes
+            .checked_add(location_bytes)
+            .ok_or(PlanningError::ResourceLimit("planner metadata bytes"))?;
+        if planner_metadata_bytes > MAX_PLANNER_MEMORY_BYTES {
+            return Err(PlanningError::ResourceLimit("planner metadata bytes"));
+        }
         let scope = context_scope_for(&segment.location).ok_or_else(|| {
             PlanningError::UnsupportedSourceLocation {
                 segment_index,
@@ -295,12 +313,6 @@ pub fn plan_document(
             .ok_or(PlanningError::ResourceLimit("document text bytes"))?;
         if input_text_bytes > MAX_INPUT_BYTES {
             return Err(PlanningError::ResourceLimit("document text bytes"));
-        }
-        planner_metadata_bytes = planner_metadata_bytes
-            .checked_add(source_location_size(&segment.location)?)
-            .ok_or(PlanningError::ResourceLimit("planner metadata bytes"))?;
-        if planner_metadata_bytes > MAX_PLANNER_MEMORY_BYTES {
-            return Err(PlanningError::ResourceLimit("planner metadata bytes"));
         }
 
         let (heading_context, context_tokens, context_elided) = retained_context(&heading_stack)?;
@@ -334,6 +346,7 @@ pub fn plan_document(
                 heading_context,
                 context_tokens,
                 context_elided,
+                cancellation,
             )?;
             let mut heading_group = Some(heading_group);
             flush_group(
@@ -382,9 +395,10 @@ pub fn plan_document(
                     heading_context,
                     context_tokens,
                     context_elided,
+                    cancellation,
                 )?);
             } else if let Some(group) = &mut group {
-                group.push(segment, segment_index)?;
+                group.push(segment, segment_index, cancellation)?;
             }
         }
     }
@@ -417,6 +431,25 @@ fn map_inference_error(error: InferenceError) -> PlanningError {
         InferenceError::ResourceExhausted => PlanningError::ResourceLimit("chunking work"),
         other => PlanningError::Tokenizer(other),
     }
+}
+
+fn count_scalars(text: &str, cancellation: &Cancellation) -> Result<usize, PlanningError> {
+    let mut count = 0usize;
+    let mut work_since_check = 0usize;
+    for _ in text.chars() {
+        if work_since_check == 0 {
+            cancellation.check().map_err(map_inference_error)?;
+        }
+        work_since_check += 1;
+        if work_since_check == 256 {
+            work_since_check = 0;
+        }
+        count = count
+            .checked_add(1)
+            .ok_or(PlanningError::ResourceLimit("container scalar count"))?;
+    }
+    cancellation.check().map_err(map_inference_error)?;
+    Ok(count)
 }
 
 fn validate_final_chunk(
@@ -581,7 +614,7 @@ fn make_document_chunk(
                     &mut spans,
                     SourceSpan {
                         location: atom.segment.location.clone(),
-                        scalar_range: 0..atom.segment.text.chars().count(),
+                        scalar_range: 0..(atom.scalar_range.end - atom.scalar_range.start),
                     },
                     &mut span_bytes,
                 )?;
@@ -1305,6 +1338,52 @@ mod tests {
         assert_eq!(streamed, 1);
 
         let (tokenizer, _ledger) = test_tokenizer();
+        let cancellation = Cancellation::default();
+        let cancel_between_pages = cancellation.clone();
+        let mut streamed = 0usize;
+        let between_segments = plan_document(
+            &tokenizer,
+            &extraction(vec![
+                segment(
+                    SegmentKind::Page,
+                    SourceLocation::Page { number: 1 },
+                    "hello",
+                ),
+                segment(
+                    SegmentKind::Page,
+                    SourceLocation::Page { number: 2 },
+                    "world",
+                ),
+            ]),
+            DocumentChunkConfig::default(),
+            &cancellation,
+            |_| {
+                streamed += 1;
+                cancel_between_pages.cancel();
+                Ok(())
+            },
+        );
+        assert_eq!(between_segments, Err(PlanningError::Cancelled));
+        assert_eq!(streamed, 1);
+
+        let (tokenizer, _ledger) = test_tokenizer();
+        let sink_failed = plan_document(
+            &tokenizer,
+            &extraction(vec![segment(
+                SegmentKind::Paragraph,
+                SourceLocation::Paragraph { index: 1 },
+                "hello",
+            )]),
+            DocumentChunkConfig::default(),
+            &Cancellation::default(),
+            |_| Err(PlanningError::InvalidExtraction("sink rejected output")),
+        );
+        assert_eq!(
+            sink_failed,
+            Err(PlanningError::InvalidExtraction("sink rejected output"))
+        );
+
+        let (tokenizer, _ledger) = test_tokenizer();
         let rejected = plan_document(
             &tokenizer,
             &extraction(vec![segment(
@@ -1369,6 +1448,39 @@ mod tests {
     }
 
     #[test]
+    fn heading_context_accumulates_and_elides_oldest_levels() {
+        let first = format!("# {}", "hello ".repeat(70));
+        let second = format!("## {}", "world ".repeat(70));
+        let mut extraction = extraction(vec![
+            segment(
+                SegmentKind::Line,
+                SourceLocation::LineRange { start: 1, end: 1 },
+                &first,
+            ),
+            segment(
+                SegmentKind::Line,
+                SourceLocation::LineRange { start: 2, end: 2 },
+                &second,
+            ),
+            segment(
+                SegmentKind::Line,
+                SourceLocation::LineRange { start: 3, end: 3 },
+                "body",
+            ),
+        ]);
+        extraction.text_metadata = Some(TextMetadata {
+            encoding: DetectedEncoding::Utf8,
+            language: SourceLanguage::Markdown,
+        });
+        let (chunks, _) = plan(&extraction);
+        let body = chunks.last().unwrap();
+        assert!(body.heading_context_elided);
+        assert_eq!(body.heading_context.len(), 1);
+        assert_eq!(body.heading_context[0].text, second);
+        assert!(body.token_ids.len() + body.heading_context[0].content_tokens <= 128);
+    }
+
+    #[test]
     fn unsupported_states_and_document_caps_fail_closed() {
         let (tokenizer, _ledger) = test_tokenizer();
         let mut encrypted = extraction(Vec::new());
@@ -1404,6 +1516,103 @@ mod tests {
     }
 
     #[test]
+    fn segment_and_metadata_limits_are_cumulative() {
+        let (tokenizer, _ledger) = test_tokenizer();
+        let tiny_segments = (0..MAX_EXTRACTION_SEGMENTS)
+            .map(|index| {
+                segment(
+                    SegmentKind::Paragraph,
+                    SourceLocation::Paragraph {
+                        index: index as u32,
+                    },
+                    "",
+                )
+            })
+            .collect();
+        let summary = plan_document(
+            &tokenizer,
+            &extraction(tiny_segments),
+            DocumentChunkConfig::default(),
+            &Cancellation::default(),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(summary.empty_segments, MAX_EXTRACTION_SEGMENTS);
+        assert_eq!(summary.emitted_chunks, 0);
+
+        let too_many = (0..=MAX_EXTRACTION_SEGMENTS)
+            .map(|index| {
+                segment(
+                    SegmentKind::Paragraph,
+                    SourceLocation::Paragraph {
+                        index: index as u32,
+                    },
+                    "",
+                )
+            })
+            .collect();
+        assert_eq!(
+            plan_document(
+                &tokenizer,
+                &extraction(too_many),
+                DocumentChunkConfig::default(),
+                &Cancellation::default(),
+                |_| Ok(())
+            ),
+            Err(PlanningError::ResourceLimit("extraction segment count"))
+        );
+
+        let large_name = "n".repeat(250_000);
+        let locations = (0..68)
+            .map(|index| {
+                segment(
+                    SegmentKind::Section,
+                    SourceLocation::Section {
+                        name: large_name.clone(),
+                        index,
+                    },
+                    "",
+                )
+            })
+            .collect();
+        assert_eq!(
+            plan_document(
+                &tokenizer,
+                &extraction(locations),
+                DocumentChunkConfig::default(),
+                &Cancellation::default(),
+                |_| Ok(())
+            ),
+            Err(PlanningError::ResourceLimit("planner metadata bytes"))
+        );
+    }
+
+    #[test]
+    fn oversized_nested_source_location_is_rejected_before_scope_copy() {
+        let (tokenizer, _ledger) = test_tokenizer();
+        let location = SourceLocation::TableParagraph {
+            table: 1,
+            row: 1,
+            cell: 1,
+            paragraph: 1,
+            heading_level: None,
+            ancestors: vec![(1, 1, 1); MAX_RETAINED_BATCH_BYTES / 12 + 1],
+        };
+        assert_eq!(
+            plan_document(
+                &tokenizer,
+                &extraction(vec![segment(SegmentKind::Paragraph, location, "hello")]),
+                DocumentChunkConfig::default(),
+                &Cancellation::default(),
+                |_| Ok(())
+            ),
+            Err(PlanningError::ResourceLimit(
+                "retained source location bytes"
+            ))
+        );
+    }
+
+    #[test]
     fn output_chunk_cap_is_cumulative_across_segments() {
         let (tokenizer, _ledger) = test_tokenizer();
         let extraction = extraction(
@@ -1419,14 +1628,19 @@ mod tests {
                 })
                 .collect(),
         );
+        let mut emitted = 0usize;
         let result = plan_document(
             &tokenizer,
             &extraction,
             DocumentChunkConfig::default(),
             &Cancellation::default(),
-            |_| Ok(()),
+            |_| {
+                emitted += 1;
+                Ok(())
+            },
         );
         assert_eq!(result, Err(PlanningError::ResourceLimit("output chunks")));
+        assert_eq!(emitted, MAX_OUTPUT_CHUNKS);
     }
 
     #[test]

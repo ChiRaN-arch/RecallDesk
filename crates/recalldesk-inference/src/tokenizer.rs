@@ -128,7 +128,7 @@ impl MiniLmTokenizer {
                 None => (remaining, None, None),
             };
             let ordinary_first_offset = offsets.len();
-            for word in tracked_basic_tokens(ordinary, base_scalars, base_bytes) {
+            for word in tracked_basic_tokens(ordinary, base_scalars, base_bytes, cancellation)? {
                 cancellation.check()?;
                 tracked_wordpiece(&word, &self.vocab, &mut offsets, &mut normalized_scalar);
                 if offsets.len() > MINILM_CONTENT_TOKENS {
@@ -348,9 +348,18 @@ fn tracked_basic_tokens(
     input: &str,
     scalar_base: usize,
     byte_base: usize,
-) -> Vec<Vec<TrackedChar>> {
+    cancellation: &Cancellation,
+) -> Result<Vec<Vec<TrackedChar>>, Error> {
     let mut normalized = Vec::new();
+    let mut work_since_check = 0usize;
     for (scalar, (byte, ch)) in input.char_indices().enumerate() {
+        if work_since_check == 0 {
+            cancellation.check()?;
+        }
+        work_since_check += 1;
+        if work_since_check == 64 {
+            work_since_check = 0;
+        }
         if is_control(ch) {
             continue;
         }
@@ -383,7 +392,15 @@ fn tracked_basic_tokens(
     }
     let mut tokens = Vec::new();
     let mut current = Vec::new();
+    work_since_check = 0;
     for item in normalized {
+        if work_since_check == 0 {
+            cancellation.check()?;
+        }
+        work_since_check += 1;
+        if work_since_check == 64 {
+            work_since_check = 0;
+        }
         if item.ch.is_whitespace() {
             if !current.is_empty() {
                 tokens.push(std::mem::take(&mut current));
@@ -400,7 +417,7 @@ fn tracked_basic_tokens(
     if !current.is_empty() {
         tokens.push(current);
     }
-    tokens
+    Ok(tokens)
 }
 
 fn tracked_wordpiece(
@@ -625,7 +642,9 @@ mod tests {
     use super::*;
     use crate::ResourceLedgerLimits;
     use crate::chunking::{
-        ChunkConfig, MAX_INPUT_BYTES as MAX_CHUNK_INPUT_BYTES, stream_text_chunks,
+        ChunkConfig, ChunkingBudget, MAX_CHUNK_TEXT_BYTES,
+        MAX_INPUT_BYTES as MAX_CHUNK_INPUT_BYTES, stream_text_chunks,
+        stream_text_chunks_with_budget,
     };
 
     fn vocab() -> HashMap<String, u32> {
@@ -781,6 +800,21 @@ mod tests {
             assert!(pair[1].normalized_scalar_range.end > pair[0].normalized_scalar_range.end);
             assert!(pair[1].token_ids.len() <= 128);
         }
+        let boundary_input = format!("a{} b", " ".repeat(MAX_CHUNK_TEXT_BYTES - 1));
+        let boundary_chunks = collect(&boundary_input, 0);
+        assert_eq!(boundary_chunks[0].text.len(), MAX_CHUNK_TEXT_BYTES);
+        assert!(
+            boundary_chunks
+                .iter()
+                .all(|chunk| chunk.text.len() <= MAX_CHUNK_TEXT_BYTES)
+        );
+        assert_eq!(
+            boundary_chunks
+                .iter()
+                .map(|chunk| chunk.text.as_str())
+                .collect::<String>(),
+            boundary_input
+        );
         assert!(
             stream_text_chunks(
                 &tokenizer,
@@ -817,6 +851,7 @@ mod tests {
             "[MASK]".repeat(300),
         ] {
             let mut end = 0;
+            let mut emitted_chunks = Vec::new();
             let count = stream_text_chunks(
                 &tokenizer,
                 &input,
@@ -829,11 +864,17 @@ mod tests {
                         tokenizer.encode(&chunk.text, &cancel).unwrap(),
                         chunk.token_ids
                     );
+                    emitted_chunks.push(chunk.clone());
                     Ok(())
                 },
             )
             .unwrap();
             assert!(count > 0);
+            assert!(
+                emitted_chunks
+                    .iter()
+                    .all(|chunk| chunk.text.len() <= MAX_CHUNK_TEXT_BYTES)
+            );
             assert_eq!(end, input.nfc().collect::<String>().len());
         }
         let mut normalized_chunks = Vec::new();
@@ -878,9 +919,52 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_during_bounded_tokenizer_count_is_observed() {
+        let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
+        let tokenizer = test_tokenizer(&ledger);
+        let input = format!("{} ", "z".repeat(100)).repeat(80);
+        let cancellation = Cancellation::default();
+        let cancel_from_thread = cancellation.clone();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let thread_barrier = barrier.clone();
+        let canceller = std::thread::spawn(move || {
+            thread_barrier.wait();
+            std::thread::sleep(std::time::Duration::from_micros(100));
+            cancel_from_thread.cancel();
+        });
+        barrier.wait();
+        let result = tokenizer.count_with_offsets(&input, &cancellation);
+        canceller.join().unwrap();
+        assert_eq!(result, Err(Error::Cancelled));
+    }
+
+    #[test]
     fn chunking_stops_after_sink_cancellation_and_output_cap() {
         let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
         let tokenizer = test_tokenizer(&ledger);
+        let last_chunk_cancel = Cancellation::default();
+        let cancel_after_emit = last_chunk_cancel.clone();
+        let mut budget = ChunkingBudget::default();
+        let mut last_chunk_emitted = 0;
+        assert_eq!(
+            stream_text_chunks_with_budget(
+                &tokenizer,
+                "hello",
+                ChunkConfig::default(),
+                &last_chunk_cancel,
+                &mut budget,
+                MINILM_CONTENT_TOKENS,
+                |_| {
+                    last_chunk_emitted += 1;
+                    cancel_after_emit.cancel();
+                    Ok(())
+                }
+            ),
+            Err(Error::Cancelled)
+        );
+        assert_eq!(last_chunk_emitted, 1);
+        assert_eq!(budget.output_chunks(), 1);
+
         let cancel = Cancellation::default();
         let mut received = 0;
         assert!(matches!(
