@@ -16,6 +16,11 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::HMODULE,
+    Security::Cryptography::{
+        BCRYPT_ALG_HANDLE, BCRYPT_HASH_HANDLE, BCRYPT_OBJECT_LENGTH, BCRYPT_SHA256_ALGORITHM,
+        BCryptCloseAlgorithmProvider, BCryptCreateHash, BCryptDestroyHash, BCryptFinishHash,
+        BCryptGetProperty, BCryptHashData, BCryptOpenAlgorithmProvider,
+    },
     Security::WinTrust::{
         WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_FILE_INFO,
         WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_UI_NONE,
@@ -82,14 +87,21 @@ pub(crate) fn pinned_runtime_path() -> Result<PathBuf, Error> {
 /// Recheck module origins after session execution; the parent keeps the pinned
 /// package handles locked until the worker is confirmed stopped.
 pub(crate) fn audit_after_execution() -> Result<(), Error> {
-    audit_after_execution_inner(None)
+    audit_after_execution_inner(None, false)
+}
+
+/// The reusable test worker still hashes both DLLs on every request. CNG only
+/// changes the SHA-256 implementation; it does not reuse a prior trust result.
+#[cfg(feature = "test-hooks")]
+pub(crate) fn audit_after_reusable_execution() -> Result<(), Error> {
+    audit_after_execution_inner(None, true)
 }
 
 #[cfg(feature = "test-hooks")]
 pub(crate) fn audit_after_execution_profiled() -> Result<Vec<crate::phase_timing::Record>, Error> {
     let mut timings = AuditTimings::default();
     let timer = crate::phase_timing::Timer::start();
-    audit_after_execution_inner(Some(&mut timings))?;
+    audit_after_execution_inner(Some(&mut timings), true)?;
     let mut records = timings.records();
     records.push(timer.finish(crate::phase_timing::Phase::ModuleAudit));
     Ok(records)
@@ -119,18 +131,23 @@ impl AuditTimings {
     }
 }
 
-fn audit_after_execution_inner(mut timings: Option<&mut AuditTimings>) -> Result<(), Error> {
+fn audit_after_execution_inner(
+    mut timings: Option<&mut AuditTimings>,
+    cng_hash: bool,
+) -> Result<(), Error> {
     let package = source_directory()?;
     verify_inventory(&package)?;
     let (core, core_id) = verify_file_with_audit(
         &package.join(CORE.0),
         (CORE.1, CORE.2),
         timings.as_deref_mut(),
+        cng_hash,
     )?;
     let (helper, helper_id) = verify_file_with_audit(
         &package.join(HELPER.0),
         (HELPER.1, HELPER.2),
         timings.as_deref_mut(),
+        cng_hash,
     )?;
     let result = audit_modules(
         &package,
@@ -464,8 +481,9 @@ fn verify_file_with_audit(
     path: &Path,
     expected: (u64, &str),
     timings: Option<&mut AuditTimings>,
+    cng_hash: bool,
 ) -> Result<(File, Identity), Error> {
-    verify_file_inner(path, expected, None, timings)
+    verify_file_inner(path, expected, None, timings, cng_hash)
 }
 
 fn verify_file_with_cancel(
@@ -473,7 +491,7 @@ fn verify_file_with_cancel(
     expected: (u64, &str),
     cancellation: Option<&Cancellation>,
 ) -> Result<(File, Identity), Error> {
-    verify_file_inner(path, expected, cancellation, None)
+    verify_file_inner(path, expected, cancellation, None, false)
 }
 
 fn verify_file_inner(
@@ -481,6 +499,7 @@ fn verify_file_inner(
     expected: (u64, &str),
     cancellation: Option<&Cancellation>,
     mut timings: Option<&mut AuditTimings>,
+    cng_hash: bool,
 ) -> Result<(File, Identity), Error> {
     let identity_started = timings.as_ref().map(|_| std::time::Instant::now());
     let mut file = open_locked(path)?;
@@ -496,20 +515,24 @@ fn verify_file_inner(
     if before.size != expected.0 {
         return Err(rejected());
     }
-    let mut hash = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
     let hash_started = timings.as_ref().map(|_| std::time::Instant::now());
-    loop {
-        if let Some(cancellation) = cancellation {
-            cancellation.check()?;
+    let digest = if cng_hash {
+        hash_file_cng(&mut file)?
+    } else {
+        let mut hash = Sha256::new();
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            if let Some(cancellation) = cancellation {
+                cancellation.check()?;
+            }
+            let count = file.read(&mut buffer).map_err(|_| rejected())?;
+            if count == 0 {
+                break;
+            }
+            hash.update(&buffer[..count]);
         }
-        let count = file.read(&mut buffer).map_err(|_| rejected())?;
-        if count == 0 {
-            break;
-        }
-        hash.update(&buffer[..count]);
-    }
-    let digest = hash.finalize();
+        hash.finalize().into()
+    };
     if let (Some(t), Some(hash_started)) = (timings.as_deref_mut(), hash_started) {
         t.hash = t
             .hash
@@ -546,6 +569,86 @@ fn verify_file_inner(
         return Err(rejected());
     }
     Ok((file, before))
+}
+
+// Windows CNG is already a platform dependency. Streaming keeps the same
+// bounded read and exact-byte comparison as the original per-request SHA-256.
+fn hash_file_cng(file: &mut File) -> Result<[u8; 32], Error> {
+    struct Algorithm(BCRYPT_ALG_HANDLE);
+    impl Drop for Algorithm {
+        fn drop(&mut self) {
+            unsafe { BCryptCloseAlgorithmProvider(self.0, 0) };
+        }
+    }
+    struct Hash(BCRYPT_HASH_HANDLE);
+    impl Drop for Hash {
+        fn drop(&mut self) {
+            unsafe { BCryptDestroyHash(self.0) };
+        }
+    }
+    let mut algorithm = ptr::null_mut();
+    let opened = unsafe {
+        BCryptOpenAlgorithmProvider(&mut algorithm, BCRYPT_SHA256_ALGORITHM, ptr::null(), 0)
+    };
+    if algorithm.is_null() {
+        return Err(rejected());
+    }
+    let algorithm = Algorithm(algorithm);
+    if opened != 0 {
+        return Err(rejected());
+    }
+    let mut object_len = 0u32;
+    let mut returned = 0u32;
+    if unsafe {
+        BCryptGetProperty(
+            algorithm.0,
+            BCRYPT_OBJECT_LENGTH,
+            (&mut object_len as *mut u32).cast(),
+            4,
+            &mut returned,
+            0,
+        )
+    } != 0
+        || returned != 4
+        || !(1..=4096).contains(&object_len)
+    {
+        return Err(rejected());
+    }
+    let mut object = vec![0u8; object_len as usize];
+    let mut hash = ptr::null_mut();
+    let created = unsafe {
+        BCryptCreateHash(
+            algorithm.0,
+            &mut hash,
+            object.as_mut_ptr(),
+            object_len,
+            ptr::null(),
+            0,
+            0,
+        )
+    };
+    if hash.is_null() {
+        return Err(rejected());
+    }
+    let hash = Hash(hash);
+    if created != 0 {
+        return Err(rejected());
+    }
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer).map_err(|_| rejected())?;
+        if count == 0 {
+            break;
+        }
+        if unsafe { BCryptHashData(hash.0, buffer.as_ptr(), count as u32, 0) } != 0 {
+            return Err(rejected());
+        }
+    }
+    let mut digest = [0u8; 32];
+    if unsafe { BCryptFinishHash(hash.0, digest.as_mut_ptr(), digest.len() as u32, 0) } != 0 {
+        return Err(rejected());
+    }
+    Ok(digest)
 }
 
 fn machine_amd64(file: &File) -> Result<(), Error> {
@@ -897,6 +1000,64 @@ pub(crate) fn initialize() -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reusable_cng_hash_matches_sha2_across_read_boundaries() {
+        let path =
+            std::env::temp_dir().join(format!("recalldesk-cng-boundaries-{}", std::process::id()));
+        for len in [0, 1, 65535, 65536, 65537, 2_000_003] {
+            let bytes: Vec<u8> = (0..len).map(|index| (index % 251) as u8).collect();
+            std::fs::write(&path, &bytes).unwrap();
+            let mut file = File::open(&path).unwrap();
+            let expected: [u8; 32] = Sha256::digest(&bytes).into();
+            assert_eq!(hash_file_cng(&mut file).unwrap(), expected);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn reusable_fast_audit_rejects_same_size_tampering_and_identity_change() {
+        let path =
+            std::env::temp_dir().join(format!("recalldesk-cng-adversarial-{}", std::process::id()));
+        let alternate = path.with_extension("link");
+        let original = vec![0x51; 131_073];
+        std::fs::write(&path, &original).unwrap();
+        let expected = hex(&Sha256::digest(&original));
+        let (locked, _) =
+            verify_file_with_audit(&path, (original.len() as u64, &expected), None, true).unwrap();
+        assert!(std::fs::write(&path, vec![0x52; original.len()]).is_err());
+        drop(locked);
+        std::fs::write(&path, vec![0x52; original.len()]).unwrap();
+        assert!(
+            verify_file_with_audit(&path, (original.len() as u64, &expected), None, true,).is_err()
+        );
+        std::fs::write(&path, &original).unwrap();
+        std::fs::hard_link(&path, &alternate).unwrap();
+        assert!(
+            verify_file_with_audit(&path, (original.len() as u64, &expected), None, true,).is_err()
+        );
+        std::fs::remove_file(alternate).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn reusable_module_audit_rejects_an_unexpected_loaded_dll() {
+        let package = source_directory().unwrap();
+        let system = system32().unwrap();
+        let worker = std::env::current_exe().unwrap();
+        audit_modules(&package, &system, &worker, None, None).unwrap();
+        let fixture = std::env::temp_dir().join(format!(
+            "recalldesk-unexpected-module-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&fixture).unwrap();
+        let foreign = fixture.join("rd-unexpected.dll");
+        std::fs::copy(system.join("version.dll"), &foreign).unwrap();
+        let library = load(&foreign).unwrap();
+        assert!(audit_modules(&package, &system, &worker, None, None).is_err());
+        drop(library);
+        std::fs::remove_file(foreign).unwrap();
+        std::fs::remove_dir(fixture).unwrap();
+    }
     #[test]
     fn unsafe_paths_and_missing_artifacts_fail_closed() {
         assert!(!clean_path(Path::new("onnxruntime.dll")));

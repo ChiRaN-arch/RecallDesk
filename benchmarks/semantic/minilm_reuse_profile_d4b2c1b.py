@@ -16,7 +16,10 @@ import minilm_perf_d33 as d3
 
 
 WORKSPACE = d3.WORKSPACE
-RESULTS = bench.ROOT / "results" / "minilm-reuse-profile-m6b3d4b2c1b"
+RESULTS = Path(os.environ.get(
+    "RECALLDESK_REUSE_PROFILE_RESULTS",
+    bench.ROOT / "results" / "minilm-reuse-profile-m6b3d4b2c1b",
+))
 MODEL = d3.MODEL
 WORKER = WORKSPACE / "target/debug/recalldesk-inference-worker.exe"
 MODEL_MANIFEST = WORKSPACE / "docs/minilm-manifest.json"
@@ -183,8 +186,8 @@ def validate_rows(rows):
     for row in instrumented:
         require(
             sum(row["worker_ns"][phase] for phase in (1, 7, 8, 9, 10, 26))
-            <= row["parent_ns"][24],
-            "non-overlapping worker spans exceed parent IPC-read wall time",
+            <= row["parent_ns"][23] + row["parent_ns"][24],
+            "non-overlapping worker spans exceed parent IPC exchange wall time",
         )
         require(
             sum(row["parent_ns"].values()) <= row["end_to_end_ns"],

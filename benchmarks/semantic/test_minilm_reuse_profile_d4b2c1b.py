@@ -78,6 +78,12 @@ class ReusableSessionProfileTests(unittest.TestCase):
         self.assertEqual(attribution["module_audit_subphases_nested_ms"], 0.00004)
         self.assertEqual(attribution["unattributed_end_to_end_ms"], 0.0096)
         self.assertEqual(summary["module_audit_phase_stats"]["module_audit"]["count"], 15)
+        instrumented = next(row for row in rows if row["mode"] == "instrumented")
+        instrumented["worker_ns"][26] = 60  # Worker may begin during the parent pipe write.
+        profile.validate_rows(rows)
+        instrumented["worker_ns"][26] = 200
+        with self.assertRaises(profile.bench.BenchmarkError):
+            profile.validate_rows(rows)
 
     def test_nearest_rank_latency_statistics(self):
         self.assertEqual(profile.stats([5, 1, 4, 2, 3])["p95_ms_nearest_rank"], 5)

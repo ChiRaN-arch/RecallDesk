@@ -1349,7 +1349,7 @@ pub fn run_worker() -> Result<(), Error> {
         std::fs::read(root.join("model.onnx")).map_err(|_| Error::ArtifactRejected)?;
     minilm::verify_staged_model(&model_bytes)?;
     let mut session = minilm_tensor::ReusableMiniLmSession::create(&model_bytes)?;
-    native_loader::audit_after_execution()?;
+    native_loader::audit_after_reusable_execution()?;
     let marker = (u64::from(std::process::id()) << 32) | 1;
     let mut ready = Vec::with_capacity(12);
     ready.extend_from_slice(b"RDY2");
@@ -1429,7 +1429,7 @@ pub fn run_worker() -> Result<(), Error> {
                 if profiled {
                     timing_records.extend(native_loader::audit_after_execution_profiled()?);
                 } else {
-                    native_loader::audit_after_execution()?;
+                    native_loader::audit_after_reusable_execution()?;
                 }
                 let response = protocol::Response::Result {
                     request_id,
