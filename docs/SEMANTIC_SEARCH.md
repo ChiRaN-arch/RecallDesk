@@ -1,14 +1,14 @@
 # Semantic search architecture (M6.A)
 
-**Status: M6.B.2.B.4.C independent synthetic ONNX inference acceptance is
-implemented for the debug-only path; real model execution and semantic search remain
-inactive.**
-This document proposes the M6 architecture and verification contracts. The
-independent `recalldesk-inference` crate contains bounded model and inference
-contracts plus a deterministic synthetic backend. It adds no model artifact,
-database migration, personal indexing, production activation, or external
-dependency. Model and performance choices below are recommendations to test,
-not results measured by RecallDesk.
+**Status: M6.B.3.E selects the pinned quantized MiniLM artifact for an initial
+English semantic-search prototype only. Production inference, persistence and
+model bundling remain inactive and unapproved.**
+This document records the M6 architecture, verification contracts and
+milestone evidence. The independent `recalldesk-inference` crate retains
+bounded contracts and the deterministic synthetic backend; the acquired model
+is used only through the contained debug/test-hook path. No production model
+artifact, database migration, personal indexing, production activation, or
+additional external dependency is authorized by this prototype selection.
 
 ## M6.B.1 runtime foundation
 
@@ -398,7 +398,7 @@ See [the roadmap](ROADMAP.md), [full-text search design](FULL_TEXT_SEARCH.md),
 
 | Area                          | M6 recommendation                                                                                                                                                                                     | Reason and boundary                                                                                                                                                                                                                                                                                                      |
 | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| English model candidate       | Benchmark `BAAI/bge-small-en-v1.5` first; compare `intfloat/e5-small-v2` and `sentence-transformers/all-MiniLM-L6-v2` on RecallDesk's synthetic retrieval set before choosing a shipped default.      | BGE-small is a compact retrieval-oriented candidate with 384-dimensional vectors. MiniLM has the smallest verified weight file and an existing quantized ONNX variant. E5 is retrieval-trained but requires explicit `query:` / `passage:` prefixes. No upstream leaderboard is a substitute for local acceptance tests. |
+| English model candidate       | Historical M6.A research recommendation: benchmark `BAAI/bge-small-en-v1.5` first, then compare `intfloat/e5-small-v2` and MiniLM before selecting a shipped default. M6.B.3.E supersedes that order only for the initial prototype. | BGE-small is a compact retrieval-oriented candidate with 384-dimensional vectors. MiniLM has the smallest verified weight file and an existing quantized ONNX variant. E5 is retrieval-trained but requires explicit `query:` / `passage:` prefixes. No upstream leaderboard is a substitute for local acceptance tests; no production default is selected. |
 | Multilingual candidate        | Keep `intfloat/multilingual-e5-small` as the first multilingual benchmark candidate; compare with multilingual MiniLM. Treat `BAAI/bge-m3` as a quality/feature reference, not a small-model default. | Multilingual E5 documents 100 languages and the same 384 dimensions as English E5-small. BGE-M3 documents 100+ languages, 1024 dimensions, and up to 8192 tokens, but that broader capability is not justified for the CPU-first baseline without measured demand.                                                       |
 | Inference                     | Evaluate ONNX Runtime CPU first, in a dedicated native worker. Keep Candle and tract as alternatives if ONNX export/operator coverage, packaging, or license review fails.                            | ONNX Runtime documents cross-platform execution, graph optimization, and optional hardware-specific execution providers. Its upstream documentation warns that valid ONNX models can still consume excessive compute or memory.                                                                                          |
 | Vector retrieval              | Start with exact cosine/dot-product scanning of normalized vectors, after authorization filtering, with deterministic tie-breaking.                                                                   | At the proposed 20,000-vector ceiling and 384 dimensions, float32 vectors require about 29.3 MiB before database/index overhead. Exact search avoids approximate-recall, filter-ordering, and index-consistency risks at this scale.                                                                                     |
@@ -2129,9 +2129,181 @@ production authorization, or an OS-cold measurement. Writable debug roots,
 worker image-mapping/startup trust races, protected-install authenticity,
 runtime dependency ACL/isolation and redistribution gates remain as described
 in the [architecture decision](DECISIONS.md#m6b3d4c-reusable-inference-architecture-decision).
-The evidence is ready for M6.E final model selection with the exact-identifier
-lexical result and the unmeasured gates treated as explicit limitations; it
-does not itself authorize production enablement.
+The results support the M6.B.3.E prototype model decision documented below.
+The exact-identifier lexical result and unmeasured gates remain explicit
+limitations; neither D.5 acceptance nor model selection authorizes production
+enablement.
+
+### M6.B.3.E initial embedding model selection
+
+**Decision:** Select the existing pinned quantized
+`sentence-transformers/all-MiniLM-L6-v2` as the initial **English semantic
+search prototype** model. M6.B closes within prototype scope; M6.C may implement
+its typed chunking/inference integration against this immutable identity. This
+is not production model approval, production enablement, or a claim of
+universal multilingual or personal-document quality. Production v1 remains
+unchanged.
+
+#### Pinned model and embedding contract
+
+| Property | Selected value |
+| --- | --- |
+| Repository / immutable model revision | `sentence-transformers/all-MiniLM-L6-v2` / `1110a243fdf4706b3f48f1d95db1a4f5529b4d41` |
+| ONNX graph | `onnx/model_quint8_avx2.onnx` |
+| Graph SHA-256 / exact size | `b941bf19f1f1283680f449fa6a7336bb5600bdcd5f84d10ddc5cd72218a0fd21` / 23,046,789 bytes |
+| Complete pinned ten-file package | 23,766,939 bytes (22.6659 MiB) |
+| Model/tokenizer manifest SHA-256 | `812d371a280b8461ef7aec7a57e8da7f93179ab1e77f82abb4492145fa25aa7c` |
+| Tokenizer assets | WordPiece `tokenizer.json` and matching `vocab.txt` from the same immutable revision; tokenizer JSON SHA-256 `be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037` |
+| Input limit | Reject above 128 active tokens **including special tokens**; no silent truncation. Pad to fixed 128 and construct the attention mask explicitly. |
+| ONNX tensors | Int64 `input_ids`, `attention_mask`, and zero `token_type_ids`, each `[1,128]`; graph hidden state `[1,128,384]`. |
+| Pooling and output | Attention-mask mean pooling over active positions (including active special tokens), then application-layer L2 normalization. Return a finite, nonzero, approximately unit-norm 384-dimensional vector. |
+| Text/query policy | Frozen V2.1 NFC/LF-normalized body/query text, unchanged UTF-8 at inference, no model-specific prefixes. |
+
+The manifest is [pinned here](minilm-manifest.json). Its `max_input_tokens`
+contract is 128 even though the model configuration permits more positions;
+the prototype must enforce the stricter artifact contract. The independent
+parity audit used Hugging Face `tokenizers` 0.22.2 as a reference tool, not an
+application dependency. This evidence does not establish universal tokenizer
+parity: all 840 frozen inputs matched IDs, masks and type IDs, while three of
+six out-of-baseline probes differed (`[MASK]`, `«hello»`, and `a` + U+200B +
+`b`). Those edge cases remain unfixed and no broader language claim follows.
+
+#### Runtime, licensing, and selection rationale
+
+The selected graph requires x86-64 **AVX2** and ONNX Runtime 1.31.0's CPU
+Execution Provider on the Windows x64 prototype. The pinned Rust binding is
+`ort`/`ort-sys` 2.0.0-rc.15 with API 31, `std`, and dynamic loading. No GPU
+provider or non-AVX2 fallback artifact is selected; feature detection must
+fail closed before loading on unsupported CPUs. The runtime manifest pins
+`onnxruntime.dll` (17,253,176 bytes,
+`0c42dc4e278f0968fdf9ebf1b1e54a74c657a9942e70803e453c91993451cf4c`) and
+`onnxruntime_providers_shared.dll` (21,816 bytes,
+`e45d471ea2a842b268c51291b96d53568b0dae10807f43d1fb7dc0eb84e83723`);
+the [runtime manifest](onnxruntime-1.31.0-win-x64-cpu.json) is SHA-256
+`01ce513a307cca50a9637b5c442b8abf8d004cf85353bc4ca869cda08f538213`.
+The 256 MiB worker Job Object limit, serial contained worker, request/recycle
+guards and per-request full CNG module audit remain the
+[D.4.C prototype architecture](DECISIONS.md#m6b3d4c-reusable-inference-architecture-decision).
+No audit-result caching is introduced.
+
+The model manifest identifies Apache-2.0 and pins a 10,280-byte license text
+hash (`074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff`)
+from license-list revision `8a04f0303d95c4f932210b118588c662665bd383`,
+separate from the model revision. The pinned repository inventory had no model
+NOTICE; its manifest requires the upstream README attribution when
+redistributing. This is evidence of the declared license and pinned license
+text, not a complete redistribution or training-data-rights opinion. The
+license text is not present in the current local acquisition directory, so
+this E review verified the manifest and its recorded hash rather than
+re-hashing a local license file.
+
+ONNX Runtime's acquired package records its MIT license and a 70-section
+ThirdPartyNotices file. Applicability of all package-wide optional-component
+notices to the selected Windows DLLs is unresolved; the NuGet signature member
+was not cryptographically verified, and the imported VC++ runtime is not in
+the NuGet package. Protected dependency provisioning, complete notice
+preservation and a component-specific redistribution review are still required
+before packaging. The runtime/model manifests and corresponding pinned
+artifacts are not themselves release authorization.
+
+MiniLM is retained because this is the existing immutable, verified candidate
+with complete reusable-worker, parity, retrieval and multi-run performance
+evidence. Its exact package is well within the existing size budget, its
+reference embeddings passed, and the frozen V2.1 synthetic semantic-only
+candidate passed its official gates. E5 and BGE remain research alternatives,
+not rejected models: they lack an equally acquired/pinned package and
+comparable frozen acceptance and inference evidence in this milestone.
+Deferring them avoids new acquisition and incomparable claims; it does not
+assert MiniLM is universally better.
+
+#### Retrieval and inference evidence
+
+The immutable V2.1 evidence uses 60 frozen queries over 156 acceptance
+passages. The official selected semantic-only system **passed** with overall
+nDCG@10 **0.8308635**, paraphrase nDCG@10 **0.7382865**, Recall@10
+**0.9305556**, and MRR@10 **0.8609722**. Exact-identifier Recall@10 was
+**1.0000000** and nDCG@10 **0.7886814**. This synthetic acceptance result is
+not evidence of personal-document relevance.
+The benchmark record also discloses that acceptance provenance was exposed
+during earlier exploration/adjudication; preserve the frozen result as
+prototype evidence, not as a blind generalization test.
+
+The separately named supplemental improved OR-FTS lexical comparator achieved
+exact-identifier nDCG@10 **1.0000000**, a **0.2113186** advantage over
+semantic-only, exceeding its **0.02** limit: the supplemental exact-identifier
+gate **FAILS**. The official frozen V2.1 verdict remains unchanged because its
+specified comparator was literal-AND FTS5/BM25. Preserve this failure as an
+explicit product limitation; do not tune the model, acceptance data or
+thresholds against it. Hybrid retrieval was not selected or measured.
+
+The canonical [D.5 final-verified bundle](../benchmarks/semantic/results/minilm-reuse-acceptance-m6b3d5-final-verified/)
+records four fingerprint-compatible runs and 120 warm observations per
+8/64/128-token profile per mode. Its fingerprint, summary, and raw measurement
+SHA-256 values are respectively
+`fedb7d8e969955f9da99aad3f7258fa6a4c91c0d8c97c898726a92a2e5c43596`,
+`206da92c77a57afb7e2d22c4cc632e62b4f050fc9e47a5ff2a20d20eb444d8ec`, and
+`761d93db2f7d035e44591ba7abd292d9c356f190a51670d5ab371dc2d4ae4d94`.
+The saved [checksums](../benchmarks/semantic/results/minilm-reuse-acceptance-m6b3d5-final-verified/checksums.json)
+and consolidated input fingerprints were verified for this decision.
+
+| Mode | Warm p50 ms (8/64/128) | Warm p95 ms (8/64/128) | Max ms (8/64/128) | Per-profile req/s (8/64/128) |
+| --- | --- | --- | --- | --- |
+| Ordinary | 91.948 / 92.421 / 93.558 | 128.096 / 128.348 / 131.982 | 174.696 / 182.363 / 185.553 | 10.433 / 10.292 / 10.212 |
+| Instrumented | 92.940 / 92.390 / 96.589 | 157.876 / 162.487 / 155.989 | 174.050 / 179.321 / 170.454 | 9.904 / 10.014 / 9.835 |
+
+Warm aggregate throughput was **10.312 req/s ordinary** and **9.917 req/s
+instrumented**. Amortized latency including warmups, all session startups and
+recycles, and cleanup was **181.234 ms/request (5.518 req/s)** and
+**180.382 ms/request (5.544 req/s)** respectively. Worst aggregate profile
+p95 **162.487 ms** and worst per-run profile p95 **180.188 ms** pass the
+250 ms warm budget. Maximum launch-to-ready was **2,981.890 ms** (**PASS_PROXY**,
+not OS-cold); exact package size **23,766,939 bytes** (**PASS**); sampled
+worker private bytes **71,667,712** (**PASS_SAMPLED**); and managed reservation
+high-water **580,934,470 bytes** (**PASS**, below 805,306,368 bytes). Resource
+reservations are not RSS or committed memory.
+
+Independent reference parity passed on 24 predeclared inputs (minimum cosine
+0.9999999999999916, maximum component error 4.5833e-8, no ranking-order
+changes); D.4.B.3 fresh-worker/reusable embeddings matched exactly. Neither
+result compares the quantized artifact with the same model's FP32 graph.
+Quantization-quality loss **remains NOT_MEASURED**. Exact vector-scan latency
+and end-to-end hybrid latency are also **NOT_MEASURED**.
+
+#### Versioning, M6.C/M6.D contracts, and release boundary
+
+Treat every embedding as belonging to an immutable compatibility identity:
+repository/revision, graph SHA-256 and quantization variant; tokenizer and
+vocabulary hashes plus tokenizer contract/implementation revision; input text
+normalization; pooling and normalization implementation revisions; output
+dimension; and chunker revision. Record this identity with each vector. Do not
+mix, relabel, compare, or silently reuse vectors across different model,
+tokenizer, pooling, normalization, or chunker identities. A change requires
+versioned re-embedding and atomic publication/invalidation; a failed or
+cancelled re-embedding must not publish a partial new vector set.
+
+M6.C must accept validated typed extraction segments, create deterministic
+tokenizer-aware chunks bounded to 128 tokens including special tokens, preserve
+bounded overlap and one-to-one source provenance, and propagate cancellation.
+It must not read document files in the frontend. The inference boundary
+receives bounded chunk text/token inputs and returns validated finite,
+normalized 384-dimensional vectors; it does not authorize paths or publish
+vectors.
+
+M6.D must use a new historical-safe SQLite migration and include source
+claim/observation plus the full model, tokenizer, chunker, pooling and
+normalization identity in vector cache keys. Publish updates atomically;
+invalidate vectors for changed, disabled or removed roots and stale
+generations. Demo/selected-folder data remains in-memory and isolated until
+private managed-storage provisioning and explicit production approval.
+
+Production remains blocked on writable debug roots and recovery metadata,
+worker image-mapping/pre-main DLL trust races, protected installation and
+release-artifact authenticity, narrow ONNX Runtime/VC++ dependency
+authorization, the database-owned source/root authorization boundary,
+complete filesystem/network isolation, and model/runtime redistribution
+review. Persistent production data additionally requires authorized private
+managed storage. No model acquisition, runtime change,
+production activation or Git mutation is part of this decision.
 
 ### Reproducible synthetic retrieval benchmark
 
@@ -2165,7 +2337,8 @@ leaderboard rank.
 
 ## Verified sources and unresolved claims
 
-Sources checked 2026-12-06:
+Model research sources checked 2026-12-06; D.5 evidence checksums reverified
+for M6.B.3.E on 2026-12-08:
 
 - Model cards and current repository metadata: [MiniLM](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2),
   [BGE-small](https://huggingface.co/BAAI/bge-small-en-v1.5),
@@ -2180,9 +2353,14 @@ Sources checked 2026-12-06:
   [HNSWlib README and license](https://github.com/nmslib/hnswlib), and
   [SQLite loadable-extension security/usage](https://www.sqlite.org/loadext.html).
 
-Still unverified and required before a shipped-model decision: measured RecallDesk
-relevance, CPU latency, cold-start and peak memory; multilingual model package
-size; actual quantized artifact size and quality loss; exact Windows dependency
-notices for a pinned ONNX Runtime binary; model/tokenizer/training
-data redistribution review at immutable revisions; GPU provider packaging; and
-the production AppContainer/package-authenticity and private-storage gates.
+The D.5 frozen synthetic retrieval, CPU inference, package-size, sampled-memory
+and startup-proxy evidence is now available for prototype selection; it does
+not establish personal-document relevance, OS-cold startup, instantaneous peak
+memory or multilingual quality. Still unmeasured are exact vector-scan and
+end-to-end hybrid latency and same-model FP32 quantization loss. Still required
+before shipping are model/tokenizer/training-data rights and attribution
+review, component-specific ONNX Runtime/VC++ redistribution and dependency
+provisioning, protected installation and package authenticity, worker
+image-mapping/startup race remediation, complete OS isolation, and private
+managed storage with explicit production approval. GPU packaging is not part
+of this CPU-only prototype selection.

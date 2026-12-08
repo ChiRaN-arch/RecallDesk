@@ -390,3 +390,8 @@ and [checksums](results/minilm-reuse-acceptance-m6b3d5-final-verified/checksums.
 See the [final acceptance report](../../docs/SEMANTIC_SEARCH.md#m6b3d5-final-inference-benchmark-acceptance)
 for frozen V2.1 retrieval and supplemental lexical verdicts, performance
 budgets, and remaining limitations.
+
+M6.B.3.E selects the existing pinned quantized MiniLM artifact for the initial
+English semantic-search prototype only. See the [model-selection decision](../../docs/SEMANTIC_SEARCH.md#m6b3e-initial-embedding-model-selection)
+for exact identity, tokenizer/runtime contracts, compatibility rules, license
+evidence, and production blockers.

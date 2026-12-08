@@ -4,7 +4,10 @@
 
 Use Tauri 2 with a React/TypeScript frontend and a stable Rust workspace. Keep native services in Rust and UI in the frontend. npm and Cargo lockfiles support reproducibility. No native discovery commands are exposed to the UI yet. The application uses a restrictive content security policy and limited Tauri permissions.
 
-SQLite is used by the independent metadata database; Tantivy and ONNX Runtime remain candidates pending evaluation, including licensing, resource use and packaging. No models are bundled.
+SQLite is used by the independent metadata database. ONNX Runtime and the
+pinned quantized MiniLM graph are approved only for the contained debug
+prototype described in [M6.B.3.E](SEMANTIC_SEARCH.md#m6b3e-initial-embedding-model-selection);
+production inference and model bundling remain unapproved.
 
 ## Discovery traversal
 
@@ -217,5 +220,45 @@ profile/mode are prototype benchmark acceptance, not retrieval-quality or
 production acceptance. Frozen V2.1 and supplemental lexical decisions, the
 complete performance tables, hashes and remaining NOT_MEASURED budgets are in
 the [D.5 acceptance report](SEMANTIC_SEARCH.md#m6b3d5-final-inference-benchmark-acceptance).
-The result is ready to inform M6.E final model selection; the production
-blockers above remain independent release gates.
+The D.5 result supplied prototype evidence for the M6.B.3.E model decision
+below; statistical prototype acceptance does not close any production release
+blocker.
+
+## M6.B.3.E initial embedding model selection
+
+**Decision:** Select the already acquired and pinned quantized
+`sentence-transformers/all-MiniLM-L6-v2` artifact as RecallDesk's initial
+**English semantic-search prototype** model. Use immutable repository revision
+`1110a243fdf4706b3f48f1d95db1a4f5529b4d41`, ONNX graph
+`onnx/model_quint8_avx2.onnx`, SHA-256
+`b941bf19f1f1283680f449fa6a7336bb5600bdcd5f84d10ddc5cd72218a0fd21`,
+23,046,789 bytes. Its complete ten-file pinned package is exactly 23,766,939
+bytes. The model/tokenizer identity is recorded in
+[the acquisition manifest](minilm-manifest.json).
+
+This closes M6.B **within its prototype scope** and unblocks M6.C integration
+against a stable model contract. It does not select a production model, approve
+redistribution, enable production inference/persistence, or establish
+multilingual or personal-document quality. Production v1 remains unchanged.
+The [full selection record and evidence](SEMANTIC_SEARCH.md#m6b3e-e-initial-embedding-model-selection)
+defines tokenizer behavior, runtime requirements, compatibility/versioning,
+M6.C/M6.D interfaces, and remaining gates.
+
+Selection is based on the pinned artifact's reproducibility, package-size and
+warm-inference budgets, independent embedding parity, and frozen V2.1
+synthetic retrieval acceptance. It is not a claim that MiniLM outperforms E5
+or BGE. Defer E5/BGE acquisition and comparison until a separately authorized,
+equally pinned and licensed candidate can be evaluated against frozen,
+comparable quality and resource gates. The supplemental improved lexical
+comparator's exact-identifier gate fails and remains an explicit quality
+limitation; it does not get folded into or used to retune the official V2.1
+verdict.
+
+Before any production release, complete model/runtime redistribution and
+attribution review, training-data provenance/rights review, protected
+installation and artifact authenticity, worker image-mapping/startup trust
+race remediation, narrow runtime dependency authorization and OS isolation,
+private managed storage and explicit enablement. The selected AVX2 graph has
+no non-AVX2 fallback; unsupported CPUs must fail closed. Same-model FP32
+quantization loss, exact vector-scan latency, end-to-end hybrid latency, and
+multilingual quality remain unmeasured.
