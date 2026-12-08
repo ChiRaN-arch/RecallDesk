@@ -1015,6 +1015,17 @@ mod tests {
     }
 
     #[test]
+    fn reusable_cng_hash_rejects_read_errors() {
+        let path =
+            std::env::temp_dir().join(format!("recalldesk-cng-read-error-{}", std::process::id()));
+        std::fs::write(&path, b"unreadable through this handle").unwrap();
+        let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        assert!(hash_file_cng(&mut file).is_err());
+        drop(file);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn reusable_fast_audit_rejects_same_size_tampering_and_identity_change() {
         let path =
             std::env::temp_dir().join(format!("recalldesk-cng-adversarial-{}", std::process::id()));

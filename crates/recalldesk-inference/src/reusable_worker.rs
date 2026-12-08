@@ -589,6 +589,8 @@ pub struct ReusableMiniLmWorker<'a> {
     scope_process_id: u32,
     started: Instant,
     session_marker: u64,
+    staging_elapsed: Duration,
+    cleanup_elapsed: Duration,
     simulate_delete_failure_once: bool,
     profiled: bool,
 }
@@ -669,7 +671,10 @@ impl<'a> ReusableMiniLmWorker<'a> {
         )
         .unwrap_or(u64::MAX)
         .wrapping_add(NEXT_STAGE.fetch_add(1, Ordering::Relaxed));
-        let stage = match package.stage_debug_package_reusable(stage_id) {
+        let staging_started = Instant::now();
+        let stage_result = package.stage_debug_package_reusable(stage_id);
+        let staging_elapsed = staging_started.elapsed();
+        let stage = match stage_result {
             Ok(stage) => stage,
             Err(Error::CleanupUnconfirmed) => {
                 std::mem::forget((lease, runtime, slot, root_lease));
@@ -778,6 +783,8 @@ impl<'a> ReusableMiniLmWorker<'a> {
             scope_process_id,
             started,
             session_marker: 0,
+            staging_elapsed,
+            cleanup_elapsed: Duration::ZERO,
             simulate_delete_failure_once: false,
             profiled,
         };
@@ -839,6 +846,14 @@ impl<'a> ReusableMiniLmWorker<'a> {
 
     pub fn staged_model_path(&self) -> PathBuf {
         self.stage.join("model.onnx")
+    }
+
+    pub fn staging_elapsed(&self) -> Duration {
+        self.staging_elapsed
+    }
+
+    pub fn cleanup_elapsed(&self) -> Duration {
+        self.cleanup_elapsed
     }
 
     pub fn appcontainer_sid(&self) -> &str {
@@ -1250,6 +1265,16 @@ impl<'a> ReusableMiniLmWorker<'a> {
     }
 
     pub fn close(&mut self) -> Result<(), Error> {
+        if self.session.state() == State::Closed {
+            return Ok(());
+        }
+        let started = Instant::now();
+        let result = self.close_inner();
+        self.cleanup_elapsed = started.elapsed();
+        result
+    }
+
+    fn close_inner(&mut self) -> Result<(), Error> {
         if self.session.state() == State::Closed {
             return Ok(());
         }
