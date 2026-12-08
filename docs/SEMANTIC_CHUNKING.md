@@ -1,7 +1,8 @@
 # Semantic chunking architecture (M6.C.1)
 
-**Status: architecture plus M6.C.2 tokenizer/single-container foundation and
-M6.C.3 structure-aware planner.** M6.B is complete within prototype scope.
+**Status: architecture plus M6.C.2 tokenizer/single-container foundation,
+M6.C.3 structure-aware planner, and M6.C.4 identity/invalidation contracts.**
+M6.B is complete within prototype scope.
 The selected identity is the pinned quantized
 `sentence-transformers/all-MiniLM-L6-v2` artifact, with a strict 128-token
 input ceiling including `[CLS]` and `[SEP]`, and normalized 384-dimensional
@@ -111,23 +112,32 @@ contract change is required.
 
 Chunk output is deterministic for identical validated input, normalization
 revision, chunker configuration, tokenizer identity and structure metadata.
-Define a document revision from the authorized source identity/observation,
-parser identity, extraction state, ordered segment locations and normalized
-segment content. Define chunk identity from that revision, chunker revision,
-tokenizer fingerprint and stable chunk ordinal/content-span map. Canonical
-serialization and digest choice must be explicit and versioned before M6.D
-persists vectors; no process-random hash or display path may participate.
+`recalldesk-app::identity` assigns schema-versioned SHA-256 identities using
+domain-separated canonical records with tagged, length-prefixed fields.
+Document revision inputs include discovery-owned root/file/observation IDs,
+the caller-validated source-byte digest and observation metadata, the explicit
+extraction revision, parser identity, extraction state/metadata, normalization
+revision, and ordered segment kinds, typed locations and normalized text.
+Chunk IDs include the document revision, tokenizer/chunker fingerprint,
+chunk ordinal, exact text and token IDs, ordered typed source spans, heading
+context/elision and structural separator count. Ordinals distinguish repeated
+or overlapping chunks even when conservative source ranges are identical.
+Display paths and process-random hashes are not identity inputs.
 
-The compatibility key for any future embedding/vector is the complete M6.B
-model identity (repository/revision, graph digest and quantization), tokenizer
-and vocabulary digests plus implementation revision, text-normalization
-revision, chunker configuration/revision, pooling and normalization revision,
-and output dimension 384. Any key change invalidates affected vectors and
-requires whole-revision re-embedding followed by atomic publication. A failed,
-cancelled, stale-generation or partial pass cannot publish a mixed or partial
-new revision. Document-content change, parser-version change, source
-observation change, or chunk configuration change invalidates old chunk IDs.
-These are M6.D storage contracts, not permission to persist in M6.C.
+The separate embedding-compatibility identity covers model repository/revision,
+manifest and ONNX graph digests, graph quantization, tokenizer asset digests
+and implementation revision, tokenizer prefixes, text normalization,
+chunker configuration/revision, heading and structural-separator input
+construction, pooling, output normalization, runtime compatibility and output
+dimension. A changed compatibility identity requires re-embedding; it does not
+by itself change chunk IDs when the tokenizer and chunking inputs are
+unchanged. A content, source-observation, parser, normalization, tokenizer or
+chunk-configuration change changes the applicable document/chunk identities.
+Pure invalidation decisions distinguish new, unchanged, modified, deleted,
+incompatible and provisional work. Partial/incomplete/failed/cancelled or
+resource-limited extraction/planning never yields final identities, so
+streamed chunks remain provisional until complete success. These are identity
+and invalidation contracts only, not permission to persist in M6.C.
 
 ### Budgets and cancellation
 
@@ -262,11 +272,12 @@ reported in the summary, while active `[PAD]` and other rejected content fail
 explicitly. Synthetic fixtures cover TXT, PDF, DOCX (including nested tables),
 XLSX, and PPTX.
 
-M6.C.3 intentionally does not define stable chunk/document identities,
-revision invalidation, persistence, production enablement, inference execution,
-or a persistent batch publisher. Structural newlines are planner separators,
-not extractor text or source locations. No format completeness beyond the
-existing extraction contracts is claimed.
+M6.C.4 implements deterministic document/chunk identities, embedding
+compatibility fingerprints, and pure invalidation decisions. It does not
+implement database persistence, atomic vector replacement, inference
+execution, production enablement, or embedding reuse. Structural newlines are
+planner separators, not extractor text or source locations. No format
+completeness beyond the existing extraction contracts is claimed.
 
 - Same fixture and configuration produce byte-identical ordered chunk
   metadata, text, token IDs, spans and identities across repeated runs.
@@ -293,18 +304,17 @@ existing extraction contracts is claimed.
 
 ## Ownership and sequence
 
-1. **M6.C.2 tokenizer parity gate:** extend the existing developer/reference
-   audit fixtures and define the versioned normalization/tokenizer behavior;
-   retain fail-closed behavior for unresolved cases.
-2. **M6.C.3 extraction adapter and typed planner:** app-owned pure chunk
-   contracts, stable canonical identity, deterministic segmentation,
-   source-span mapping and bounded overlap; synthetic format fixtures only.
-3. **M6.C.4 cancellation/resource integration:** stream bounded chunk batches
-   through existing `ResourceAdmission` and `ReusableInferenceWorker`; reject
-   stale generations and discard unpublished work on failure.
-4. **M6.C.5 review/readiness:** security and compatibility review, exact
-   acceptance record and M6.D handoff. No database schema or production
-   activation until a separately authorized M6.D task.
+1. **M6.C.2 tokenizer parity gate:** complete; retain the versioned
+   normalization/tokenizer behavior and fail-closed unresolved cases.
+2. **M6.C.3 extraction adapter and typed planner:** complete; app-owned pure
+   planning, source-span mapping, structure boundaries and bounded overlap.
+3. **M6.C.4 identity and invalidation:** complete as pure contracts; no
+   database schema, vector persistence, inference execution or production
+   activation.
+4. **Follow-on cancellation/resource integration and readiness review:**
+   stream bounded batches through existing admission/worker boundaries, reject
+   stale generations, and discard unpublished work on failure before any
+   separately authorized M6.D persistence task.
 
 Module ownership: `recalldesk-extractor` owns extraction fidelity and source
 coordinates; `recalldesk-inference` owns tokenization, token validation and

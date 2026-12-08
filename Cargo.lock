@@ -2709,8 +2709,10 @@ dependencies = [
  "recalldesk-inference",
  "recalldesk-search",
  "serde",
+ "sha2",
  "tempfile",
  "tokio",
+ "unicode-normalization",
 ]
 
 [[package]]

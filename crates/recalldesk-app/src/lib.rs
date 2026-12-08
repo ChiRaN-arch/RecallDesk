@@ -2,6 +2,7 @@
 pub mod chunking;
 mod demo;
 mod dto;
+pub mod identity;
 mod search;
 pub use dto::*;
 use recalldesk_database::{

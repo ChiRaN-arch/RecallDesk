@@ -13,8 +13,10 @@ recalldesk-inference = { path = "../recalldesk-inference" }
 recalldesk-indexer = { path = "../recalldesk-indexer" }
 recalldesk-search = { path = "../recalldesk-search" }
 serde = { version = "1", features = ["derive"] }
+sha2 = "=0.11.3"
 tokio = { version = "1", features = ["sync"] }
 tempfile = "3"
+unicode-normalization = "=0.1.26"
 
 [features]
 test-hooks = ["recalldesk-inference/test-hooks"]
