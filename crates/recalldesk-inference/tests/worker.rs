@@ -920,6 +920,436 @@ fn acquired_minilm_profiled_three_request_smoke_with_fresh_parity() {
 ))]
 #[test]
 #[ignore = "requires the already acquired pinned MiniLM model and verified ORT runtime"]
+fn acquired_minilm_reusable_session_profile_benchmark() {
+    use recalldesk_inference::{
+        Artifact, ArtifactStream, Cancellation, NativeRuntimeWorker, OfflineArtifactSource,
+        ResourceLedger, ResourceLedgerLimits,
+        phase_timing::ReusableTimingProfile,
+        reusable_worker::{ReusableMiniLmWorker, SyntheticInput, synthetic_encoding},
+    };
+    use sha2::{Digest, Sha256};
+    use std::{collections::BTreeMap, fs::File, path::PathBuf, time::Instant};
+
+    struct LocalSource(PathBuf);
+    impl OfflineArtifactSource for LocalSource {
+        fn open(&self, artifact: &Artifact) -> Result<ArtifactStream, Error> {
+            Ok(ArtifactStream {
+                name: artifact.name.clone(),
+                reader: Box::new(
+                    File::open(self.0.join(&artifact.name)).map_err(|_| Error::ArtifactRejected)?,
+                ),
+            })
+        }
+    }
+
+    fn digest(values: &[f32]) -> String {
+        let mut bytes = Vec::with_capacity(values.len() * 4);
+        for value in values {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    fn group(records: &[recalldesk_inference::phase_timing::Record]) -> String {
+        records
+            .iter()
+            .map(|record| format!("{}:{}", record.phase as u16, record.elapsed_ns))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn process_metrics(process_id: u32) -> (u64, u64, u64, u64) {
+        use windows_sys::Win32::{
+            Foundation::CloseHandle,
+            System::{
+                ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
+                Threading::{
+                    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+                    PROCESS_VM_READ,
+                },
+            },
+        };
+        let process = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
+                0,
+                process_id,
+            )
+        };
+        assert!(!process.is_null(), "open process for resource sampling");
+        let mut counters = PROCESS_MEMORY_COUNTERS_EX {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            ..Default::default()
+        };
+        assert_ne!(
+            unsafe {
+                GetProcessMemoryInfo(
+                    process,
+                    (&mut counters as *mut PROCESS_MEMORY_COUNTERS_EX)
+                        .cast::<windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS>(),
+                    counters.cb,
+                )
+            },
+            0,
+            "sample process working set"
+        );
+        let mut created = windows_sys::Win32::Foundation::FILETIME::default();
+        let mut exited = windows_sys::Win32::Foundation::FILETIME::default();
+        let mut kernel = windows_sys::Win32::Foundation::FILETIME::default();
+        let mut user = windows_sys::Win32::Foundation::FILETIME::default();
+        assert_ne!(
+            unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) },
+            0,
+            "sample process CPU time"
+        );
+        unsafe { CloseHandle(process) };
+        let to_u64 = |time: windows_sys::Win32::Foundation::FILETIME| {
+            (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
+        };
+        (
+            counters.WorkingSetSize as u64,
+            counters.PrivateUsage as u64,
+            to_u64(user),
+            to_u64(kernel),
+        )
+    }
+
+    fn system_cpu_times() -> (u64, u64) {
+        use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetSystemTimes};
+        let mut idle = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        assert_ne!(
+            unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) },
+            0,
+            "sample host CPU time"
+        );
+        let to_u64 =
+            |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+        (to_u64(idle), to_u64(kernel) + to_u64(user))
+    }
+
+    fn run_session(
+        mode: &str,
+        profiled: bool,
+        package: &recalldesk_inference::minilm::VerifiedMiniLm,
+        ledger: &ResourceLedger,
+        baseline_ledger_total: u64,
+    ) -> BTreeMap<(usize, usize, usize), Vec<f32>> {
+        let full_validation = std::env::var_os("RECALLDESK_D4B3_VALIDATION").is_some();
+        let warmup_count = if full_validation { 9 } else { 3 };
+        let measured_count = if full_validation { 90 } else { 15 };
+        let mut plan = Vec::with_capacity(warmup_count + measured_count);
+        for index in 0..warmup_count {
+            let profile_index = index % 3;
+            plan.push(("warmup", profile_index, 0, profile_index));
+        }
+        for index in 0..measured_count {
+            let profile_index = index % 3;
+            let run_index = index / 3;
+            plan.push(("measured", profile_index, run_index, run_index % 4));
+        }
+        let session_limit = if full_validation { 32 } else { plan.len() };
+        let sample_metrics = |process_id| {
+            if full_validation {
+                process_metrics(process_id)
+            } else {
+                (0, 0, 0, 0)
+            }
+        };
+        let parent_pid = std::process::id();
+        let parent_initial_metrics = sample_metrics(parent_pid);
+        let mut parent_peak_working_set = parent_initial_metrics.0;
+        let mut parent_peak_private_bytes = parent_initial_metrics.1;
+        let (host_idle_start, host_total_start) = if full_validation {
+            system_cpu_times()
+        } else {
+            (0, 0)
+        };
+        let mode_started = Instant::now();
+        let mut worker_peak_working_set = 0u64;
+        let mut worker_peak_private_bytes = 0u64;
+        let mut session_count = 0usize;
+        let mut recycle_count = 0usize;
+        let cancellation = Cancellation::default();
+        let mut vectors = BTreeMap::new();
+        for (session_index, requests) in plan.chunks(session_limit).enumerate() {
+            let launch_started = Instant::now();
+            let mut worker = if profiled {
+                ReusableMiniLmWorker::launch_profiled(package, ledger, &cancellation).unwrap()
+            } else {
+                ReusableMiniLmWorker::launch(package, ledger, &cancellation).unwrap()
+            };
+            let launch_ns = launch_started.elapsed().as_nanos() as u64;
+            let stage_copy_ns = worker.staging_elapsed().as_nanos() as u64;
+            let pid = worker.worker_pid();
+            let marker = worker.session_marker();
+            let staged_model = worker.staged_model_path();
+            assert!(staged_model.is_file());
+            let worker_cpu_start = sample_metrics(pid);
+            let mut worker_last_metrics = worker_cpu_start;
+            worker_peak_working_set = worker_peak_working_set.max(worker_cpu_start.0);
+            worker_peak_private_bytes = worker_peak_private_bytes.max(worker_cpu_start.1);
+            let mut request_number = 0usize;
+
+            for &(phase, profile_index, run_index, variant) in requests {
+                request_number += 1;
+                let active_tokens = [8, 64, 128][profile_index];
+                let input = SyntheticInput {
+                    active_tokens,
+                    variant: variant as u8,
+                };
+                let worker_before = sample_metrics(pid);
+                worker_peak_working_set = worker_peak_working_set.max(worker_before.0);
+                worker_peak_private_bytes = worker_peak_private_bytes.max(worker_before.1);
+                worker_last_metrics = worker_before;
+                let parent_before = sample_metrics(parent_pid);
+                parent_peak_working_set = parent_peak_working_set.max(parent_before.0);
+                parent_peak_private_bytes = parent_peak_private_bytes.max(parent_before.1);
+                let request_started = Instant::now();
+                let result = worker.infer_synthetic(input, &cancellation).unwrap();
+                let elapsed_ns = request_started.elapsed().as_nanos() as u64;
+                assert_eq!(result.worker_pid, pid);
+                assert_eq!(result.session_marker, marker);
+                assert_eq!(result.len(), 384);
+                let norm = result
+                    .iter()
+                    .map(|value| f64::from(*value) * f64::from(*value))
+                    .sum::<f64>()
+                    .sqrt();
+                assert!((norm - 1.0).abs() < 0.01);
+                let recycled = full_validation && request_number == session_limit;
+                if recycled {
+                    assert!(
+                        worker.worker_exited(),
+                        "worker must exit at the 32-request limit"
+                    );
+                    assert!(
+                        !staged_model.exists(),
+                        "recycled session stage must be removed"
+                    );
+                    recycle_count += 1;
+                } else {
+                    assert!(!worker.worker_exited());
+                    assert!(staged_model.is_file());
+                    let worker_after = sample_metrics(pid);
+                    worker_peak_working_set = worker_peak_working_set.max(worker_after.0);
+                    worker_peak_private_bytes = worker_peak_private_bytes.max(worker_after.1);
+                    worker_last_metrics = worker_after;
+                }
+                let parent_after = sample_metrics(parent_pid);
+                parent_peak_working_set = parent_peak_working_set.max(parent_after.0);
+                parent_peak_private_bytes = parent_peak_private_bytes.max(parent_after.1);
+
+                let (request_id, parent, worker_records) = if profiled {
+                    let profile: &ReusableTimingProfile = result
+                        .timing_profile
+                        .as_ref()
+                        .expect("profiled timing records");
+                    profile.validate(profile.request_id).unwrap();
+                    assert_eq!(profile.parent.len(), 4);
+                    assert_eq!(profile.worker.len(), 10);
+                    let mut parent_ids: Vec<_> = profile
+                        .parent
+                        .iter()
+                        .map(|record| record.phase as u16)
+                        .collect();
+                    let mut worker_ids: Vec<_> = profile
+                        .worker
+                        .iter()
+                        .map(|record| record.phase as u16)
+                        .collect();
+                    parent_ids.sort_unstable();
+                    worker_ids.sort_unstable();
+                    assert_eq!(parent_ids, [22, 23, 24, 25]);
+                    assert_eq!(worker_ids, [1, 7, 8, 9, 10, 26, 27, 28, 29, 30]);
+                    (
+                        profile.request_id,
+                        group(&profile.parent),
+                        group(&profile.worker),
+                    )
+                } else {
+                    assert!(result.timing_profile.is_none());
+                    (0, "-".to_owned(), "-".to_owned())
+                };
+                let embedding_sha256 = digest(&result);
+                if full_validation {
+                    let cleanup_in_request_ns = if recycled {
+                        worker.cleanup_elapsed().as_nanos() as u64
+                    } else {
+                        0
+                    };
+                    println!(
+                        "RDBENCH3\trequest\t{mode}\t{session_index}\t{phase}\t{run_index}\t{active_tokens}\t{variant}\t{request_id}\t{elapsed_ns}\t{cleanup_in_request_ns}\t{pid}\t{marker}\t{embedding_sha256}\t{parent}\t{worker_records}"
+                    );
+                } else {
+                    println!(
+                        "RDBENCH2\trequest\t{mode}\t{phase}\t{run_index}\t{active_tokens}\t{variant}\t{request_id}\t{elapsed_ns}\t{pid}\t{marker}\t{embedding_sha256}\t{parent}\t{worker_records}"
+                    );
+                }
+                vectors.insert((profile_index, run_index, variant), result.to_vec());
+                drop(result);
+            }
+
+            let cleanup_started = Instant::now();
+            worker.close().unwrap();
+            let cleanup_ns = worker.cleanup_elapsed().as_nanos() as u64;
+            let cleanup_wall_ns = cleanup_started.elapsed().as_nanos() as u64;
+            assert!(worker.worker_exited());
+            assert!(!staged_model.exists());
+            assert_eq!(
+                ledger.snapshot().unwrap().current_total.0,
+                baseline_ledger_total
+            );
+            if full_validation {
+                let worker_cpu_100ns = worker_last_metrics.2.saturating_sub(worker_cpu_start.2);
+                let worker_kernel_100ns = worker_last_metrics.3.saturating_sub(worker_cpu_start.3);
+                println!(
+                    "RDBENCH3\tsession\t{mode}\t{session_index}\t{}\t{launch_ns}\t{stage_copy_ns}\t{cleanup_ns}\t{cleanup_wall_ns}\t{pid}\t{marker}\ttrue\ttrue\ttrue\t{worker_cpu_100ns}\t{worker_kernel_100ns}",
+                    requests.len()
+                );
+            } else {
+                let cold_ns = launch_ns;
+                println!("RDBENCH2\tsession\t{mode}\t{cold_ns}\t{pid}\t{marker}\ttrue\ttrue\ttrue");
+            }
+            session_count += 1;
+            drop(worker);
+        }
+        let (host_idle_end, host_total_end) = if full_validation {
+            system_cpu_times()
+        } else {
+            (0, 0)
+        };
+        let mode_elapsed_ns = mode_started.elapsed().as_nanos() as u64;
+        let parent_metrics = sample_metrics(parent_pid);
+        parent_peak_working_set = parent_peak_working_set.max(parent_metrics.0);
+        parent_peak_private_bytes = parent_peak_private_bytes.max(parent_metrics.1);
+        let parent_cpu_100ns = parent_metrics.2 + parent_metrics.3;
+        let (host_idle_ns, host_total_ns) = (
+            host_idle_end.saturating_sub(host_idle_start),
+            host_total_end.saturating_sub(host_total_start),
+        );
+        let host_busy_percent = if host_total_ns > 0 {
+            100.0 * host_total_ns.saturating_sub(host_idle_ns) as f64 / host_total_ns as f64
+        } else {
+            0.0
+        };
+        let snapshot = ledger.snapshot().unwrap();
+        let resource_categories = recalldesk_inference::ResourceCategory::ALL
+            .into_iter()
+            .map(|category| format!("{category:?}:{}", snapshot.high_water.get(category).0))
+            .collect::<Vec<_>>()
+            .join(",");
+        if full_validation {
+            println!(
+                "RDBENCH3\tresources\t{mode}\t{mode_elapsed_ns}\t{parent_cpu_100ns}\t{parent_peak_working_set}\t{parent_peak_private_bytes}\t{worker_peak_working_set}\t{worker_peak_private_bytes}\t{host_busy_percent:.6}\t{session_count}\t{recycle_count}\t{}\t{}\t{resource_categories}",
+                snapshot.high_water_total.0, snapshot.current_total.0
+            );
+        }
+        vectors
+    }
+
+    let _guard = native_lock();
+    let worker_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/debug/recalldesk-inference-worker.exe");
+    let worker_hash = Sha256::digest(std::fs::read(&worker_path).unwrap());
+    eprintln!(
+        "D.4.B.2.C.1.B worker_sha256={}",
+        worker_hash
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
+    let package = recalldesk_inference::minilm::prepare(
+        &LocalSource(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/model-acquisition/sentence-transformers--all-MiniLM-L6-v2"),
+        ),
+        &ledger,
+        &Cancellation::default(),
+    )
+    .unwrap();
+    let baseline_ledger_total = ledger.snapshot().unwrap().current_total.0;
+    if std::env::var_os("RECALLDESK_D4B3_VALIDATION").is_some() {
+        println!(
+            "RDBENCH3\tconfiguration\twarmups=9\tmeasured=90\tprofiles=8,64,128\tworker_limit=32"
+        );
+    }
+    let plain = run_session(
+        "uninstrumented",
+        false,
+        &package,
+        &ledger,
+        baseline_ledger_total,
+    );
+    let profiled = run_session(
+        "instrumented",
+        true,
+        &package,
+        &ledger,
+        baseline_ledger_total,
+    );
+    assert_eq!(
+        plain, profiled,
+        "matched session embeddings must be identical"
+    );
+
+    let parity_ledger_total = ledger.snapshot().unwrap().current_total.0;
+    for (profile_index, active_tokens) in [8, 64, 128].into_iter().enumerate() {
+        let variant = 0;
+        let reusable = profiled
+            .get(&(profile_index, 0, variant))
+            .expect("first measured reusable vector");
+        let input = SyntheticInput {
+            active_tokens,
+            variant: variant as u8,
+        };
+        let encoding = synthetic_encoding(input, &ledger).unwrap();
+        let fresh = NativeRuntimeWorker::infer_minilm(
+            &package,
+            &encoding,
+            &ledger,
+            &Cancellation::default(),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        let max_abs = reusable
+            .iter()
+            .zip(fresh.iter())
+            .map(|(left, right)| (left - right).abs())
+            .fold(0.0f32, f32::max);
+        assert!(max_abs <= 1e-5, "fresh/reuse max abs difference={max_abs}");
+        println!(
+            "RDBENCH2\tparity\t{active_tokens}\t{variant}\t{max_abs:.9}\t{}\t{}",
+            digest(&fresh),
+            digest(reusable)
+        );
+        drop((fresh, encoding));
+        assert_eq!(
+            ledger.snapshot().unwrap().current_total.0,
+            parity_ledger_total
+        );
+    }
+    drop(package);
+    assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
+    if std::env::var_os("RECALLDESK_D4B3_VALIDATION").is_some() {
+        println!("RDBENCH3\tfinal-ledger\t0");
+    }
+    eprintln!("D.4.B.2.C.1.B final_resource_ledger=0");
+}
+
+#[cfg(all(
+    windows,
+    feature = "onnx-runtime",
+    feature = "test-hooks",
+    debug_assertions
+))]
+#[test]
+#[ignore = "requires the already acquired pinned MiniLM model and verified ORT runtime"]
 fn acquired_minilm_malformed_timing_reaps_reusable_worker() {
     use recalldesk_inference::{
         Artifact, ArtifactStream, OfflineArtifactSource, ResourceLedger, ResourceLedgerLimits,

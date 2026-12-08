@@ -1842,6 +1842,195 @@ The instrumented/uninstrumented deltas are descriptive, not a causal
 instrumentation-overhead estimate. Synthetic token IDs and fixed 128-position
 padding are not retrieval or personal-document evidence.
 
+### M6.B.3.D.4.B.2.C.2 reusable artifact lifetime and recovery
+
+The test-only reusable worker now retains non-write/non-delete shared handles
+for the staged model and stage directory, captures their Windows file
+identities, and checks both the retained handles and names before each reuse.
+The authorization-state file is also handle-locked and checked. Write,
+replacement and rename attempts against the live model/stage are denied;
+reparse points and identity uncertainty invalidate the session before dispatch.
+The worker's loaded-module/runtime audits and staged-model verification remain
+unchanged and are not cached or amortized.
+
+A single exclusive lock file under the controlled debug output root prevents
+cross-process session overlap. Each stage records its exact stage name,
+AppContainer SID/profile name, worker PID and process creation time before the
+model-read ACE is granted. After a parent crash, the next owner only considers
+exact synthetic stage names; it confirms the recorded process identity has
+exited, revokes and inspects AppContainer allow ACEs, deletes the abandoned
+profile, then deletes the stage. Missing, malformed, active or otherwise
+uncertain state fails closed. Failed cleanup retains the standing leases and
+root lock; the live-session cleanup path still requires confirmed worker/I/O
+exit before revocation, profile removal and deletion.
+
+Disposable-staging regressions deny mutation/replacement/rename and reject a
+reparse substitute. A separate test process creates an authorized synthetic
+stage and exits abruptly; its successor confirms exit, removes the ACE and
+deletes that stage. Acquired-artifact integration probes force-terminate the
+contained worker, invalidate a session on inconsistent retained identity, and
+verify distinct AppContainer scopes cannot share a session. The real 10-minute
+worker-lifetime probe passed in 605.68 seconds with successful requests during
+the lifetime, followed by worker exit, stage cleanup and resource release.
+Existing cleanup-failure coverage verifies quarantine and retained resource
+charges.
+
+This remains test-only; production v1 is unchanged. The debug output root and
+recovery metadata are not a protected installation boundary, and this work
+does not resolve the worker image-mapping race or certify production artifact
+authenticity. No trust verification or module audit was optimized.
+
+### M6.B.3.D.4.B.2.C.3 secure reusable audit optimization
+
+C.1.B attributed 305.177 ms of its 342.412 ms mean module audit to SHA-256
+hashing, followed by 35.719 ms in Authenticode. C.2 retained stage handles and
+identities, but these do not rule out a writable image mapping created before
+the locks, nor hostile same-user interference. Skipping per-request DLL hashing
+or signatures on the strength of those handles would weaken detection. This
+change therefore keeps a full per-request audit and uses Windows CNG SHA-256
+only for the reusable test-hook audit. Parent preparation and worker startup
+still verify independently with the original SHA-256 path. Production v1 and
+fresh-worker auditing are unchanged. Every reusable request still checks DLL
+inventory, exact file bytes and identities, loaded module origins, and required
+Authenticode signatures. Any failed check terminates the reusable worker through
+the existing supervised cleanup path; no trust result is cached across sessions
+or workers.
+
+The matched C.2 before and C.3 after runs used the C.1.B workload: three
+warmups then fifteen measured serial requests per ordinary/profiled session,
+five each at 8, 64 and 128 active tokens. Warm p50 / nearest-rank p95 in ms:
+
+| Tokens | Before ordinary | After ordinary | Before profiled | After profiled |
+| --- | ---: | ---: | ---: | ---: |
+| 8 | 653.164 / 717.542 | 76.708 / 85.558 | 442.538 / 538.554 | 75.806 / 77.691 |
+| 64 | 626.207 / 707.535 | 79.677 / 87.473 | 506.849 / 522.278 | 74.919 / 77.643 |
+| 128 | 681.138 / 757.290 | 75.606 / 84.183 | 521.716 / 555.415 | 75.058 / 78.585 |
+
+Mean profiled audit subphases before / after in ms: complete audit 406.698 /
+41.677; hashing 358.387 / 11.165; Authenticode 46.236 / 29.278; identity
+0.919 / 0.537; enumeration 0.192 / 0.108. The complete audit and its
+subphases are nested timings, not additive to end-to-end latency. The paired
+ordinary p50 improvement was 88.3%, 87.3% and 88.9% for 8, 64 and 128 tokens.
+All after p50s meet the 250 ms target on this host. C.1.B's earlier profiled
+p50s were 369.342 / 390.064 / 398.044 ms; host variation between runs means
+only the matched comparison is used for the improvement percentages.
+
+Both matched runs had exact embedding digests across ordinary and profiled
+sessions; fresh-worker parity had maximum absolute difference 0 at each token
+count (tolerance `1e-5`). Each session retained one worker PID, confirmed
+process exit and stage/ACL cleanup, restored ledger charges, and left zero
+final package charge. Adversarial tests check same-size byte tampering, hardlink
+identity changes, denied writes while locked, and an unexpected loaded DLL.
+The [before bundle](../benchmarks/semantic/results/minilm-reuse-profile-m6b3d4b2c3-before-v2/)
+has fingerprint SHA-256
+`dc114a1f4a3497492b2051161f93a87edf7bb78231a9facff9f5e614e759a977`;
+the [after bundle](../benchmarks/semantic/results/minilm-reuse-profile-m6b3d4b2c3-after/)
+has fingerprint SHA-256
+`19e7ed55ffc4871b3d6ae31bb6161028ec3b6f6c72ee7eec9f81f51e4f66f972`.
+Both bundles include raw rows, summaries, build logs and checksums. Five samples
+per token count make p95 a weak tail estimate. Writable debug roots, the
+worker image-mapping race, and protected-install authenticity remain unresolved
+production blockers.
+
+### M6.B.3.D.4.B.3 full reusable inference validation
+
+The final C.3 Windows CNG audit implementation was measured without introducing
+another optimization. The validator ran 9 warmups and 90 measured requests in
+each of the ordinary and instrumented modes, 30 measured requests per mode at
+each 8/64/128-token profile. The existing 32-request worker limit was
+preserved: each mode used four distinct workers with request counts 32/32/32/3,
+therefore three recorded recycles. The full acquired model package was exactly
+23,766,939 bytes; manifest-pinned model/runtime files passed exact byte-length
+and SHA-256 verification before the run.
+
+Warm-only end-to-end request p50 / nearest-rank p95 / max and request-rate
+figures (30 observations per profile) were:
+
+| Mode | Active tokens | p50 ms | p95 ms | Max ms | Requests/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary | 8 | 99.320 | 163.168 | 174.696 | 9.007 |
+| Ordinary | 64 | 103.975 | 180.188 | 182.363 | 8.670 |
+| Ordinary | 128 | 106.559 | 175.430 | 185.553 | 8.461 |
+| Instrumented | 8 | 101.766 | 170.948 | 174.050 | 8.237 |
+| Instrumented | 64 | 105.577 | 170.061 | 179.321 | 8.075 |
+| Instrumented | 128 | 104.989 | 165.583 | 170.455 | 8.211 |
+
+The warm-only aggregate rates were 8.707 requests/s ordinary and 8.174
+requests/s instrumented. Warm-only latency removes the cleanup time that is
+automatically included in each 32nd request; call-latency values including
+that cleanup are retained separately in the summary. Amortized latency includes
+all 9 warmups, all 8 session startups, and confirmed cleanup, divided by the 90
+measured requests: **214.831 ms/request ordinary** (4.655 measured requests/s)
+and **207.997 ms/request instrumented** (4.808 measured requests/s).
+
+Launch-to-ready startup p50 / max was 1,643.361 / 2,981.890 ms ordinary and
+1,643.668 / 1,731.567 ms instrumented. Stage-copy time averaged 37.374 ms
+(149.497 ms total) ordinary and 39.995 ms (159.979 ms total) instrumented.
+Confirmed cleanup averaged 55.684 ms (222.737 ms total) and 45.805 ms
+(183.221 ms total), respectively. These startup samples include test-only
+parent preparation and staging and are not OS-cold model-load measurements.
+
+| Resource observation | Ordinary | Instrumented |
+| --- | ---: | ---: |
+| Host CPU busy during serial mode | 20.18% | 16.53% |
+| Parent peak working set / private bytes | 37,490,688 / 27,529,216 | 38,277,120 / 27,566,080 |
+| Worker peak working set / private bytes | 87,748,608 / 70,799,360 | 88,629,248 / 71,598,080 |
+| Ledger reservation high-water total | 580,934,470 bytes | 580,934,470 bytes |
+| Ledger after each session (package baseline) | 23,766,939 bytes | 23,766,939 bytes |
+| Ledger after package release | 0 bytes | 0 bytes |
+
+Host CPU is a system-wide sample and includes unrelated activity. Parent/worker
+memory is sampled at request boundaries, so transient peaks may be missed.
+Worker private-byte samples were below the 268,435,456-byte (256 MiB) limit;
+the Job Object limit remains independently enforced. The ledger high-water is
+below its 805,306,368-byte (768 MiB) cap and is reservation accounting, not an
+RSS/commit measurement.
+
+**Budget verdicts:** model package <=160 MiB **PASS** (23,766,939 bytes);
+warm <=128-token p95 <=250 ms **PASS** (worst profile/mode 180.188 ms);
+5-second cold-start budget **PASS_PROXY** (worst launch-to-ready 2,981.890 ms,
+not an OS-cold or isolated model-load p95); worker 256 MiB private-memory
+observation **PASS_SAMPLED** (max 71,598,080 bytes, with sampling limitation);
+768 MiB managed reservation **PASS** (580,934,470 bytes). No existing
+host-CPU or throughput threshold is defined, so those remain descriptive.
+The separate exact-vector-scan p95 <=100 ms at 20,000 vectors and hybrid-query
+p95 <=500 ms gates are **NOT MEASURED** here; rerunning retrieval benchmarks was
+explicitly out of scope. The <=0.02 nDCG@10 quantization-loss gate is a quality
+comparison and is likewise **NOT MEASURED** by this inference-only run.
+
+Matched ordinary/instrumented embedding digests were identical. Fresh-worker
+parity for all three profiles had maximum absolute difference **0.0** and
+matching vector hashes. CNG SHA-256 equivalence to the original `sha2` result
+passed for empty, one-byte, 65,535/65,536/65,537-byte boundary, and 2,000,003
+byte multi-buffer inputs; a read-error case failed closed. Artifact tampering,
+file-identity invalidation, unexpected-module rejection, worker scope
+isolation, cancellation, deadline, forced crash, malformed timing, and
+quarantine/cleanup regressions passed. All eight measured sessions confirmed
+worker exit, ACL revocation before stage deletion, stage cleanup, and
+per-session ledger restoration. The final package ledger returned to zero.
+
+The inference crate suite passed (63 unit tests and 23 integration tests; 9 and
+10 other tests respectively remained ignored), and four additional
+acquired-model tests passed for session-scope isolation, identity invalidation,
+actual contained-worker crash cleanup, and cancellation/deadline. Three
+acquired-model worker tests also passed for cleanup quarantine, forced-crash
+ACL/ledger handling, and malformed-timing cleanup. Strict Clippy and Rust
+format checks passed. These checks do not change production v1; the CNG path
+and reusable worker remain debug/test-hook-only. No production enablement or
+persistence was added. Writable debug roots, the worker image-mapping race,
+and protected-install authenticity remain unresolved security blockers.
+
+The final [fingerprinted result bundle](../benchmarks/semantic/results/minilm-reuse-validation-m6b3d4b3-final/)
+contains [raw measurements](../benchmarks/semantic/results/minilm-reuse-validation-m6b3d4b3-final/raw_measurements.jsonl),
+[summary and budget verdicts](../benchmarks/semantic/results/minilm-reuse-validation-m6b3d4b3-final/summary.json),
+[fingerprint](../benchmarks/semantic/results/minilm-reuse-validation-m6b3d4b3-final/fingerprint.json),
+[checksums](../benchmarks/semantic/results/minilm-reuse-validation-m6b3d4b3-final/checksums.json)
+and [security regression execution log](../benchmarks/semantic/results/minilm-reuse-validation-m6b3d4b3-final/security-regressions.log).
+Fingerprint SHA-256:
+`1f477e1e609786c7089638c42259d4e9af99da0f3e5063b3928bf20a772ba0a0`;
+summary SHA-256:
+`1dfa9ae935a926864976ba008181e8e7f6ca2a92764d3d3746fb009ba54ceff0`.
+
 ### Reproducible synthetic retrieval benchmark
 
 Use a checked-in generator specification (not generated model files), fixed

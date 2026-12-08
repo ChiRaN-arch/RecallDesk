@@ -174,6 +174,46 @@ user-selected root is eligible. See the
 This prototype does not authenticate writable debug build roots, resolve the
 startup/image-mapping race, or satisfy protected-installation release policy.
 
+### M6.B.3.D.4.B.2.C.2 reusable artifact lifetime and recovery
+
+The test-only reusable session now holds and repeatedly checks the staged
+directory, model-file, and authorization-state handles and their Windows file
+identities. The handles deny write/delete sharing; path checks reject reparse
+substitution. Any failed identity/scope check invalidates the session, and no
+new request can be dispatched. A root lease serializes reusable parents across
+processes. The stage records its AppContainer SID/profile name and worker
+PID/creation time before granting model read access. Restart recovery checks
+that process identity is exited, removes and verifies the AppContainer allow
+ACE, deletes the abandoned profile, then deletes only an exact synthetic
+stage. Missing or malformed state, a live worker, failed ACL inspection,
+profile removal, or deletion is fail-closed and retains the resource
+charge/lease. Normal cleanup confirms process and I/O exit before ACL
+revocation, profile removal and staging deletion.
+
+The real 10-minute worker lifetime is enforced by the existing monotonic
+worker timer and exercised by the full-duration Windows test documented in
+[SEMANTIC_SEARCH.md](SEMANTIC_SEARCH.md#m6b3d4b2c2-reusable-artifact-lifetime-and-recovery).
+Per-request module audits and runtime/model verification are unchanged; no
+checks are cached or amortized. These guarantees apply only to the debug,
+test-hook prototype. The writable debug root and its recovery metadata are not
+a production trust boundary; protected installation and the worker
+image-mapping race remain blockers.
+
+### M6.B.3.D.4.B.2.C.3 reusable audit hashing
+
+The debug/test-hook reusable worker now computes its per-request DLL SHA-256
+with Windows CNG. It still reads and checks the complete pinned DLL bytes on
+every request, opens and compares exact file identities, enumerates all loaded
+modules, rejects unexpected origins, and runs the same required Authenticode
+checks. Parent preparation, worker initialization and production v1 retain
+their independent original verification paths. No session-scoped or cross-worker
+trust cache was introduced: C.2's retained handles cannot establish that no
+writable image mapping predates them. Failure remains fail-closed through
+session invalidation, supervised exit and the existing ACL, quarantine and
+resource-accounting cleanup. The [matched C.3 results](SEMANTIC_SEARCH.md#m6b3d4b2c3-secure-reusable-audit-optimization)
+meet the warm 250 ms target on the measured host. The image-mapping race,
+writable debug root and protected-install authenticity remain release blockers.
+
 ## Windows verification (2026-12-05)
 
 The G.3 baseline was 325 extractor tests passing with one ignored and 427

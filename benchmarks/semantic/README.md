@@ -321,3 +321,39 @@ descriptive local measurements, not production activation or a retrieval
 benchmark. Five samples per profile make the reported p95 highly uncertain;
 see the
 [analysis and measured results](../../docs/SEMANTIC_SEARCH.md#m6b3d4b2c1b-reusable-session-profiling-benchmark).
+
+### Secure reusable audit comparison (M6.B.3.D.4.B.2.C.3)
+
+The C.1.B runner accepts `RECALLDESK_REUSE_PROFILE_RESULTS` to write a new
+fingerprinted bundle without overwriting preserved results. Its worker-span
+sanity check includes the parent pipe write and read because worker decode can
+start before the parent finishes writing. The
+[C.2 before bundle](results/minilm-reuse-profile-m6b3d4b2c3-before-v2/) and
+[C.3 after bundle](results/minilm-reuse-profile-m6b3d4b2c3-after/) use the
+same 3-warmup, 15-measured-request workload per session. See the
+[C.3 analysis](../../docs/SEMANTIC_SEARCH.md#m6b3d4b2c3-secure-reusable-audit-optimization)
+for timings, parity, security evidence and remaining release blockers.
+
+### Full reusable inference validation (M6.B.3.D.4.B.3)
+
+The [validator](minilm_reuse_validation_d4b3.py) runs the already acquired,
+manifest-verified MiniLM and ONNX Runtime artifacts through matched ordinary
+and instrumented reusable sessions. It executes 9 warmups and 90 measured
+requests per mode, evenly split across 8, 64 and 128 active tokens. Sessions
+recycle at the existing 32-request limit; the run records four sessions and
+three recycles per mode. It also compares fresh-worker embeddings and records
+launch, stage-copy, cleanup, CPU, memory, reservations, and confirmed cleanup.
+No retrieval data or user files are used.
+
+```powershell
+python -B -m unittest discover -s benchmarks\semantic -p test_minilm_reuse_validation_d4b3.py -v
+python -B benchmarks\semantic\minilm_reuse_validation_d4b3.py
+```
+
+The final fingerprinted [bundle](results/minilm-reuse-validation-m6b3d4b3-final/)
+contains [raw measurements](results/minilm-reuse-validation-m6b3d4b3-final/raw_measurements.jsonl),
+[summary and budget verdicts](results/minilm-reuse-validation-m6b3d4b3-final/summary.json),
+[fingerprint](results/minilm-reuse-validation-m6b3d4b3-final/fingerprint.json),
+[checksums](results/minilm-reuse-validation-m6b3d4b3-final/checksums.json), and
+the benchmark/build logs. Run details and security regression outcomes are
+recorded in the [M6.B.3.D.4.B.3 report](../../docs/SEMANTIC_SEARCH.md#m6b3d4b3-full-reusable-inference-validation).
