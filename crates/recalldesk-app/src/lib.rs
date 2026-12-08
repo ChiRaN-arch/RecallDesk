@@ -1,4 +1,5 @@
 //! Controlled session-only application services. No frontend path authorization.
+pub mod chunking;
 mod demo;
 mod dto;
 mod search;

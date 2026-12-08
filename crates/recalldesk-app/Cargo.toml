@@ -9,8 +9,15 @@ description = "Session-only desktop application services for RecallDesk"
 recalldesk-database = { path = "../recalldesk-database" }
 recalldesk-extractor = { path = "../recalldesk-extractor" }
 recalldesk-fulltext = { path = "../recalldesk-fulltext" }
+recalldesk-inference = { path = "../recalldesk-inference" }
 recalldesk-indexer = { path = "../recalldesk-indexer" }
 recalldesk-search = { path = "../recalldesk-search" }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["sync"] }
 tempfile = "3"
+
+[features]
+test-hooks = ["recalldesk-inference/test-hooks"]
+
+[dev-dependencies]
+recalldesk-inference = { path = "../recalldesk-inference", features = ["test-hooks"] }

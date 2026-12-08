@@ -13,7 +13,7 @@ use unicode_normalization::UnicodeNormalization;
 
 pub const MAX_INPUT_BYTES: usize = 1 << 20;
 pub const TEXT_NORMALIZATION_REVISION: &str = "nfc-lf-v1";
-pub const CHUNKER_REVISION: &str = "minilm-single-container-v1";
+pub const CHUNKER_REVISION: &str = "minilm-single-container-sentence-paragraph-v2";
 pub const MAX_CHUNK_TEXT_BYTES: usize = 8 << 10;
 pub const MAX_OUTPUT_CHUNKS: usize = 1024;
 pub const MAX_TOKENIZATION_ATTEMPTS: usize = 32_768;
@@ -38,6 +38,57 @@ impl ChunkConfig {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct ChunkingBudget {
+    attempts: usize,
+    bytes: usize,
+    normalized_input_bytes: usize,
+    output_chunks: usize,
+}
+
+impl ChunkingBudget {
+    pub fn charge_normalized_input(&mut self, bytes: usize) -> Result<(), Error> {
+        self.normalized_input_bytes = self
+            .normalized_input_bytes
+            .checked_add(bytes)
+            .ok_or(Error::ResourceExhausted)?;
+        if self.normalized_input_bytes > MAX_INPUT_BYTES {
+            return Err(Error::ResourceExhausted);
+        }
+        Ok(())
+    }
+
+    pub fn charge_tokenization(&mut self, bytes: usize) -> Result<(), Error> {
+        self.attempts = self
+            .attempts
+            .checked_add(1)
+            .ok_or(Error::ResourceExhausted)?;
+        self.bytes = self
+            .bytes
+            .checked_add(bytes)
+            .ok_or(Error::ResourceExhausted)?;
+        if self.attempts > MAX_TOKENIZATION_ATTEMPTS || self.bytes > MAX_TOKENIZATION_WORK_BYTES {
+            return Err(Error::ResourceExhausted);
+        }
+        Ok(())
+    }
+
+    pub fn record_output_chunk(&mut self) -> Result<(), Error> {
+        self.output_chunks = self
+            .output_chunks
+            .checked_add(1)
+            .ok_or(Error::ResourceExhausted)?;
+        if self.output_chunks > MAX_OUTPUT_CHUNKS {
+            return Err(Error::ResourceExhausted);
+        }
+        Ok(())
+    }
+
+    pub fn output_chunks(&self) -> usize {
+        self.output_chunks
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextChunk {
     pub text: String,
@@ -54,27 +105,6 @@ pub struct TextChunk {
     pub token_offsets: Vec<TokenOffset>,
 }
 
-struct Work {
-    attempts: usize,
-    bytes: usize,
-}
-impl Work {
-    fn charge(&mut self, bytes: usize) -> Result<(), Error> {
-        self.attempts = self
-            .attempts
-            .checked_add(1)
-            .ok_or(Error::ResourceExhausted)?;
-        self.bytes = self
-            .bytes
-            .checked_add(bytes)
-            .ok_or(Error::ResourceExhausted)?;
-        if self.attempts > MAX_TOKENIZATION_ATTEMPTS || self.bytes > MAX_TOKENIZATION_WORK_BYTES {
-            return Err(Error::ResourceExhausted);
-        }
-        Ok(())
-    }
-}
-
 /// Stream one bounded chunk at a time. The sink owns any chunks it retains;
 /// this routine never retains a document-wide chunk list or token matrix.
 pub fn stream_text_chunks(
@@ -82,10 +112,38 @@ pub fn stream_text_chunks(
     input: &str,
     config: ChunkConfig,
     cancellation: &Cancellation,
+    sink: impl FnMut(TextChunk) -> Result<(), Error>,
+) -> Result<usize, Error> {
+    let mut budget = ChunkingBudget::default();
+    stream_text_chunks_with_budget(
+        tokenizer,
+        input,
+        config,
+        cancellation,
+        &mut budget,
+        MINILM_CONTENT_TOKENS,
+        sink,
+    )
+}
+
+/// Stream chunks while sharing cumulative work/output limits with the caller.
+/// `content_token_limit` reserves part of the fixed sequence width for
+/// separately represented context; special tokens are still added by the
+/// tokenizer and remain inside the 128-token contract.
+pub fn stream_text_chunks_with_budget(
+    tokenizer: &MiniLmTokenizer,
+    input: &str,
+    config: ChunkConfig,
+    cancellation: &Cancellation,
+    budget: &mut ChunkingBudget,
+    content_token_limit: usize,
     mut sink: impl FnMut(TextChunk) -> Result<(), Error>,
 ) -> Result<usize, Error> {
     config.validate()?;
     cancellation.check()?;
+    if content_token_limit == 0 || content_token_limit > MINILM_CONTENT_TOKENS {
+        return Err(Error::InvalidRequest("chunk content token limit"));
+    }
     if input.len() > MAX_INPUT_BYTES {
         return Err(Error::InvalidRequest("chunk input bytes"));
     }
@@ -116,8 +174,12 @@ pub fn stream_text_chunks(
         normalized.push(ch);
     }
     if normalized.trim().is_empty() {
+        budget
+            .charge_normalized_input(normalized.len())
+            .map_err(|_| Error::ResourceExhausted)?;
         return Ok(0);
     }
+    budget.charge_normalized_input(normalized.len())?;
     let exact_source = normalized == input;
     let source_scalars = input.chars().count();
     let input = normalized.as_str();
@@ -142,13 +204,9 @@ pub fn stream_text_chunks(
     let mut start = 0;
     let mut last_end = 0;
     let mut chunks = 0;
-    let mut work = Work {
-        attempts: 0,
-        bytes: 0,
-    };
     while start < scalar_bytes.len() - 1 {
         cancellation.check()?;
-        if chunks >= MAX_OUTPUT_CHUNKS {
+        if budget.output_chunks() >= MAX_OUTPUT_CHUNKS {
             return Err(Error::ResourceExhausted);
         }
         let byte_start = scalar_bytes[start];
@@ -162,14 +220,16 @@ pub fn stream_text_chunks(
         let mut try_end = |end: usize| -> Result<bool, Error> {
             cancellation.check()?;
             let candidate = &input[byte_start..scalar_bytes[end]];
-            work.charge(candidate.len())?;
+            budget.charge_tokenization(candidate.len())?;
             match tokenizer.count_with_offsets(candidate, cancellation) {
-                Ok(_) => Ok(true),
+                Ok(counted) => Ok(counted.offsets.len() <= content_token_limit),
                 Err(Error::InvalidRequest("tokenizer token limit")) => Ok(false),
                 Err(error) => Err(error),
             }
         };
-        let end = if try_end(upper)? {
+        let upper_fits = try_end(upper)?;
+        let split_required = !upper_fits || upper < scalar_bytes.len() - 1;
+        let mut end = if upper_fits {
             upper
         } else {
             let mut low = start;
@@ -187,14 +247,40 @@ pub fn stream_text_chunks(
             }
             low
         };
+        let mut preferred_sentence = false;
+        if split_required && end > start + 1 {
+            for candidate_end in (start + 1..end).rev() {
+                if is_sentence_boundary(input, &scalar_bytes, candidate_end)
+                    && try_end(candidate_end)?
+                {
+                    end = candidate_end;
+                    preferred_sentence = true;
+                    break;
+                }
+            }
+        }
+        if split_required && !preferred_sentence && end > start + 1 {
+            for candidate_end in (start + 1..end).rev() {
+                if is_paragraph_boundary(input, &scalar_bytes, candidate_end)
+                    && try_end(candidate_end)?
+                {
+                    end = candidate_end;
+                    break;
+                }
+            }
+        }
+        drop(try_end);
         if end <= last_end && last_end > start {
             start = last_end;
             continue;
         }
         let text = &input[byte_start..scalar_bytes[end]];
-        work.charge(text.len())?;
+        budget.charge_tokenization(text.len())?;
         let counted = tokenizer.count_with_offsets(text, cancellation)?;
-        work.charge(text.len())?;
+        if counted.offsets.len() > content_token_limit {
+            return Err(Error::IncompatibleModel);
+        }
+        budget.charge_tokenization(text.len())?;
         let ids = tokenizer.encode(text, cancellation)?;
         if ids.len() != counted.count
             || ids.len() > MINILM_MAX_TOKENS
@@ -228,7 +314,7 @@ pub fn stream_text_chunks(
                 input,
                 tokenizer,
                 cancellation,
-                work: &mut work,
+                budget,
             },
         )?;
         sink(TextChunk {
@@ -244,6 +330,7 @@ pub fn stream_text_chunks(
             token_ids: ids,
             token_offsets: counted.offsets,
         })?;
+        budget.record_output_chunk()?;
         chunks += 1;
         last_end = end;
         start = next;
@@ -251,12 +338,43 @@ pub fn stream_text_chunks(
     Ok(chunks)
 }
 
+fn is_sentence_boundary(input: &str, scalar_bytes: &[usize], end: usize) -> bool {
+    let byte = scalar_bytes[end];
+    let Some(previous) = input[..byte].chars().next_back() else {
+        return false;
+    };
+    if !matches!(
+        previous,
+        '.' | '!'
+            | '?'
+            | '\u{0589}'
+            | '\u{061f}'
+            | '\u{06d4}'
+            | '\u{0964}'
+            | '\u{0965}'
+            | '\u{2025}'
+            | '\u{2026}'
+            | '\u{3002}'
+            | '\u{ff01}'
+            | '\u{ff1f}'
+            | '\u{ff61}'
+    ) {
+        return false;
+    }
+    input[byte..].chars().next().is_none_or(char::is_whitespace)
+}
+
+fn is_paragraph_boundary(input: &str, scalar_bytes: &[usize], end: usize) -> bool {
+    let byte = scalar_bytes[end];
+    input[..byte].ends_with('\n')
+}
+
 struct OverlapContext<'a> {
     scalar_bytes: &'a [usize],
     input: &'a str,
     tokenizer: &'a MiniLmTokenizer,
     cancellation: &'a Cancellation,
-    work: &'a mut Work,
+    budget: &'a mut ChunkingBudget,
 }
 
 fn overlap_start(
@@ -271,7 +389,7 @@ fn overlap_start(
     let input = context.input;
     let tokenizer = context.tokenizer;
     let cancellation = context.cancellation;
-    let work = &mut context.work;
+    let budget = &mut context.budget;
     if end == scalar_bytes.len() - 1 || config.overlap_content_tokens == 0 {
         return Ok(end);
     }
@@ -286,7 +404,7 @@ fn overlap_start(
             continue;
         }
         let suffix = &input[scalar_bytes[candidate]..scalar_bytes[end]];
-        work.charge(suffix.len())?;
+        budget.charge_tokenization(suffix.len())?;
         match tokenizer.count_with_offsets(suffix, cancellation) {
             Ok(result) if result.offsets.len() <= config.overlap_content_tokens => {
                 return Ok(candidate);

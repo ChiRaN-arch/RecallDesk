@@ -1,8 +1,8 @@
 # Semantic chunking architecture (M6.C.1)
 
-**Status: architecture plus M6.C.2 tokenizer and single-container chunking
-foundation.** Structure-aware extraction planning remains M6.C.3. M6.B is
-complete within prototype scope. The selected identity is the pinned quantized
+**Status: architecture plus M6.C.2 tokenizer/single-container foundation and
+M6.C.3 structure-aware planner.** M6.B is complete within prototype scope.
+The selected identity is the pinned quantized
 `sentence-transformers/all-MiniLM-L6-v2` artifact, with a strict 128-token
 input ceiling including `[CLS]` and `[SEP]`, and normalized 384-dimensional
 output. This document authorizes design and synthetic contract work only. It
@@ -190,7 +190,8 @@ other lossy paths return a containing scalar range with no exact byte offset.
 
 `recalldesk-inference::chunking::stream_text_chunks` is a pure, synchronous
 single-container foundation. It converts CRLF/CR to LF and normalizes to NFC.
-Its revisions are `nfc-lf-v1` and `minilm-single-container-v1`. Chunk records
+Its revisions are `nfc-lf-v1` and
+`minilm-single-container-sentence-paragraph-v2`. Chunk records
 distinguish normalized scalar/UTF-8 positions from source scalar
 provenance. When normalization changes the input, each chunk conservatively
 retains the full containing source scalar range and no source byte range.
@@ -215,9 +216,57 @@ production/persistence boundaries. Those decisions are recorded above.
 
 ## M6.C staged implementation acceptance
 
-The current M6.C.2 foundation covers tokenizer contracts and single-container
-splitting. Structure-aware format fixtures and source identities belong to
-M6.C.3; worker integration and publication guards belong to later tasks.
+The M6.C.2 tokenizer and single-container foundation plus the M6.C.3 planner
+cover synthetic planning only. Worker integration and publication guards
+belong to later tasks.
+
+### M6.C.3 planner implemented
+
+`recalldesk-app::chunking::plan_document` consumes completed or explicitly
+partial `ExtractionResult`s; it never opens source files or invokes an
+extractor. Partial state and any extraction failure remain in `PlanSummary`.
+Other extraction states, completed results carrying a failure, invalid
+headings, unsupported future source-location variants, and rejected tokenizer
+content return explicit errors.
+
+The planner preserves segment order and handles the current typed
+`SourceLocation` variants: `PresentationText`, `PresentationTableCell`,
+`SpreadsheetCell`, `DocumentPart`, `LineRange`, `Line`, `Page`, `Paragraph`,
+`Heading`, `TableParagraph`, `Section`, `Sheet`, `Cell`, `Slide`, and
+`ByteRange`. Compatible adjacent atoms are grouped with a planner-owned
+structural newline, counted separately and not attributed to any source span.
+Incompatible containers are never joined: PDF pages; worksheet cells and
+roles; presentation slides, roles and table cells; DOCX document parts and
+nested table cells; and legacy cell/slide/section identities. Overlap is
+limited to the active grouped container. TXT line atoms and DOCX/PPTX paragraph
+atoms may be grouped when their typed boundaries are compatible.
+
+Sentence terminals, then newline/typed paragraph boundaries, are preferred by
+the inference-owned splitter when a candidate must be divided. DOCX heading
+locations and Markdown headings (only when extraction
+metadata says Markdown) become a separate source-backed context path. Context
+is not copied into body text; its token count reserves positions under the
+same 128-token ceiling, with lower-priority ancestors elided and flagged when
+needed. Final emitted token-ID lengths and reserved context counts are checked
+again by the app planner. Exact source scalar ranges are retained when the
+normalization mapping is one-to-one; otherwise the planner conservatively
+retains the containing atom locations and never claims source byte offsets.
+
+One shared tokenizer `ChunkingBudget` accounts normalized input bytes,
+tokenization attempts/work bytes and output chunks across the full document.
+The app also enforces the 4,096-segment, 1 MiB raw text, planner metadata
+workspace and 256 KiB retained-record limits. The stream retains only the
+current compatible container and passes each bounded chunk to the caller's
+sink; sink failures and cancellation propagate. Empty/whitespace segments are
+reported in the summary, while active `[PAD]` and other rejected content fail
+explicitly. Synthetic fixtures cover TXT, PDF, DOCX (including nested tables),
+XLSX, and PPTX.
+
+M6.C.3 intentionally does not define stable chunk/document identities,
+revision invalidation, persistence, production enablement, inference execution,
+or a persistent batch publisher. Structural newlines are planner separators,
+not extractor text or source locations. No format completeness beyond the
+existing extraction contracts is claimed.
 
 - Same fixture and configuration produce byte-identical ordered chunk
   metadata, text, token IDs, spans and identities across repeated runs.

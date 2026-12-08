@@ -321,6 +321,29 @@ struct TrackedChar {
     exact: bool,
 }
 
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn synthetic_test_tokenizer(ledger: &ResourceLedger) -> Result<MiniLmTokenizer, Error> {
+    let vocab = [
+        ("[UNK]", 100),
+        ("[PAD]", PAD),
+        ("hello", 200),
+        ("world", 201),
+        ("a", 202),
+        ("b", 203),
+    ]
+    .into_iter()
+    .map(|(token, id)| (token.to_owned(), id))
+    .collect();
+    let lease = ledger
+        .reserve(ResourceAmounts::ZERO.with(ResourceCategory::RuntimeMemory, ResourceBytes(1)))
+        .map_err(|_| Error::ResourceExhausted)?;
+    Ok(MiniLmTokenizer {
+        vocab,
+        _lease: lease,
+    })
+}
+
 fn tracked_basic_tokens(
     input: &str,
     scalar_base: usize,

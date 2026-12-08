@@ -2706,6 +2706,7 @@ dependencies = [
  "recalldesk-extractor",
  "recalldesk-fulltext",
  "recalldesk-indexer",
+ "recalldesk-inference",
  "recalldesk-search",
  "serde",
  "tempfile",
