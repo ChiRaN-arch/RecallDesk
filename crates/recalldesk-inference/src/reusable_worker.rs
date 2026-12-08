@@ -563,6 +563,7 @@ pub fn synthetic_encoding(
 pub struct ReusableResult {
     values: Vec<f32>,
     _reservation: ResourceReservation,
+    pub request_id: u64,
     pub worker_pid: u32,
     pub session_marker: u64,
     pub elapsed: Duration,
@@ -864,6 +865,10 @@ impl<'a> ReusableMiniLmWorker<'a> {
         self.process.try_wait().is_some()
     }
 
+    pub fn is_closed(&self) -> bool {
+        self.session.state() == State::Closed
+    }
+
     pub fn simulate_delete_failure_once(&mut self) {
         self.simulate_delete_failure_once = true;
     }
@@ -931,13 +936,30 @@ impl<'a> ReusableMiniLmWorker<'a> {
         input: SyntheticInput,
         cancellation: &Cancellation,
     ) -> Result<ReusableResult, Error> {
+        self.infer_token_ids(&input.tokens()?, cancellation)
+    }
+
+    /// Test-only complete MiniLM input. The caller must independently encode
+    /// the complete text; the v2 session validates IDs and response identity.
+    pub fn infer_token_ids(
+        &mut self,
+        tokens: &[u32],
+        cancellation: &Cancellation,
+    ) -> Result<ReusableResult, Error> {
         if cancellation.check().is_err() {
             self.session.health_failed();
             let cleanup = self.close();
             return Err(cleanup.err().unwrap_or(Error::Cancelled));
         }
         self.poll()?;
-        let tokens = input.tokens()?;
+        if tokens.len() < 2 || tokens.len() > 128 || tokens[0] != 101 || tokens.last() != Some(&102)
+        {
+            return Err(Error::InvalidRequest("complete MiniLM token sequence"));
+        }
+        TokenBatch {
+            token_ids: vec![tokens.to_vec()],
+        }
+        .validate(&minilm::pinned_manifest().tokenizer)?;
         let request_lease = self
             .ledger
             .reserve(
@@ -962,7 +984,7 @@ impl<'a> ReusableMiniLmWorker<'a> {
             request_id,
             deadline,
             TokenBatch {
-                token_ids: vec![tokens],
+                token_ids: vec![tokens.to_vec()],
             },
             now,
         );
@@ -1029,6 +1051,7 @@ impl<'a> ReusableMiniLmWorker<'a> {
         let result = ReusableResult {
             values,
             _reservation: result_lease,
+            request_id,
             worker_pid: self.worker_pid(),
             session_marker: self.session_marker,
             elapsed: started.elapsed(),
@@ -1172,6 +1195,7 @@ impl<'a> ReusableMiniLmWorker<'a> {
         let first_result = ReusableResult {
             values: first_values,
             _reservation: first_result_lease,
+            request_id: first_id,
             worker_pid: self.worker_pid(),
             session_marker: self.session_marker,
             elapsed: first_started.elapsed(),
@@ -1234,6 +1258,7 @@ impl<'a> ReusableMiniLmWorker<'a> {
         let second_result = ReusableResult {
             values: second_values,
             _reservation: second_result_lease,
+            request_id: second_id,
             worker_pid: self.worker_pid(),
             session_marker: self.session_marker,
             elapsed: second_started.elapsed(),

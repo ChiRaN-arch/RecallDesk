@@ -20,7 +20,7 @@ pub use provisioning::{
 
 pub use recalldesk_worker::resources::{
     AggregateResourceLimits as ResourceLedgerLimits, ResourceAmounts, ResourceBytes,
-    ResourceCategory, ResourceLedger,
+    ResourceCategory, ResourceLedger, ResourceReservation,
 };
 
 /// Compile-time binding pin only; no ONNX session or DLL is loaded by this crate.

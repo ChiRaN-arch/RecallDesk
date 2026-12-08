@@ -262,3 +262,20 @@ private managed storage and explicit enablement. The selected AVX2 graph has
 no non-AVX2 fallback; unsupported CPUs must fail closed. Same-model FP32
 quantization loss, exact vector-scan latency, end-to-end hybrid latency, and
 multilingual quality remain unmeasured.
+
+## M6.C.6 contained document inference boundary
+
+**Decision:** Keep document inference integration Tauri-independent and
+Windows debug/test-hook-only. The app service revalidates the original
+synthetic extraction request/result, source identity and source-byte SHA-256;
+streams bounded chunks; independently encodes each complete heading-plus-body
+input; binds every contained v2 request/response to its chunk and embedding
+compatibility identity; and returns bounded, provisional 384-vectors only
+after complete validation. A rejecting validator, cancellation, stale or
+mismatched response, worker failure or resource exhaustion yields no successful
+document. The worker retains its 32-request recycle and fail-closed cleanup
+contract. [Implementation and evidence](SEMANTIC_CHUNKING.md#m6c6-contained-synthetic-document-integration).
+
+This does not authorize personal-document processing, production inference,
+database/vector publication or new source paths. The original M6.D ownership
+and protected-storage gates still apply.

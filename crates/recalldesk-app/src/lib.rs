@@ -1,6 +1,8 @@
 //! Controlled session-only application services. No frontend path authorization.
 pub mod chunking;
 mod demo;
+#[cfg(all(windows, feature = "test-hooks", debug_assertions))]
+pub mod document_inference;
 mod dto;
 pub mod identity;
 mod search;

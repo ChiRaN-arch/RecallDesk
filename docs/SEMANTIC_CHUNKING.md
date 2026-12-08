@@ -2,7 +2,8 @@
 
 **Status: architecture plus M6.C.2 tokenizer/single-container foundation,
 M6.C.3 structure-aware planner, M6.C.4 identity/invalidation contracts, and
-M6.C.5 resource-limit/cancellation validation.** M6.B is complete within
+M6.C.5 resource-limit/cancellation validation, and M6.C.6 contained synthetic
+inference integration.** M6.B is complete within
 prototype scope.
 The selected identity is the pinned quantized
 `sentence-transformers/all-MiniLM-L6-v2` artifact, with a strict 128-token
@@ -349,8 +350,8 @@ inference is involved.
 4. **M6.C.5 resource-limit and cancellation validation:** complete; validate
    existing per-operation caps and cooperative cancellation without changing
    persistence or inference boundaries.
-5. **M6.C.6 readiness review:** review stale-generation guards and failure
-   publication rules before any separately authorized M6.D persistence task.
+5. **M6.C.6 contained synthetic integration:** complete within the test-hook
+   boundary described below. M6.D publication remains a separate milestone.
 
 Module ownership: `recalldesk-extractor` owns extraction fidelity and source
 coordinates; `recalldesk-inference` owns tokenization, token validation and
@@ -358,3 +359,67 @@ contained embeddings; `recalldesk-app` owns orchestration, chunk planning,
 generation/cancellation and compatibility DTOs; `recalldesk-database` remains
 the sole future owner of persistent document revisions and vectors. M6.C must
 not broaden any of these trust boundaries.
+
+## M6.C.6 contained synthetic document integration
+
+`recalldesk-app::document_inference` is compiled only on Windows debug builds
+with `test-hooks`. Its public entry point revalidates the original synthetic
+`ExtractionRequest` and `ExtractionResult` through `ValidatedContent` and the
+supplied extraction budget, checks the authorized source identity, and hashes
+the exact source bytes against the caller's `ValidatedSourceObservation`.
+Parent validation establishes structure and request association; it does not
+prove that extracted text faithfully represents source bytes. That fidelity
+remains the extractor's contained-parser responsibility.
+
+The pipeline computes a document revision privately, streams the existing
+structure-aware planner, assigns each ordinal a chunk ID and embedding
+compatibility ID, and builds the complete input from ordered heading-context
+lines followed by the body. Planner-owned structural newlines stay in the
+body. For every chunk it independently counts WordPiece offsets and encodes
+the **complete** input, compares both token sequences, and rejects any input
+outside the 128-position special-inclusive MiniLM contract. The request
+binding contains the exact chunk ID, compatibility ID and SHA-256 of that
+complete UTF-8 input. The response must echo that binding and carry a unique
+session-marker/request-ID pair. The existing v2 worker protocol separately
+checks its request ID, model identity, batch shape and embedding values.
+
+All 384-value vectors remain provisional in a capped in-memory result. The
+orchestrator checks finite values and L2 norm, full planning completion,
+summary/fingerprint agreement, final cancellation and a pure result validator
+before returning the only successful `DocumentEmbeddings`. The validator may
+reject but must not publish or retain records. Any failure aborts the worker,
+drops provisional vectors and ledger reservations, and returns no document.
+There is no database, frontend command, vector publication or production
+inference path.
+
+The operation admits at most 32 MiB synthetic source bytes, reserves the exact
+source length plus 17 MiB of active-input planning/identity allowance in the
+shared ledger, and retains at most 1,024 result records at a conservative
+2,048 bytes each (2 MiB total) in `RetainedResults`. The existing planner's
+1 MiB text, 16 MiB metadata/workspace, 8 KiB complete-input/chunk,
+1,024-chunk and tokenizer-work caps remain in force. The contained worker keeps
+its separate model/runtime/worker/tensor/IPC reservations and 32-request,
+single-queue-slot, deadline, idle-expiry, audit, cleanup and quarantine rules.
+The adapter launches a newly verified worker only after confirmed session
+recycling. These are logical reservations, not an RSS guarantee.
+
+Synthetic tests pass TXT, PDF, DOCX, XLSX and PPTX typed results through the
+public parent-validation boundary and exercise their chunk locations;
+heading context, overlap, repeated content, deterministic associations,
+validated-request rejection, cancellation, invalid/mismatched vectors and
+final-validator failure. The ignored acquired-artifact tests were explicitly
+run on 2026-12-09 after exact size and SHA-256 checks of all ten pinned model
+assets and both ONNX Runtime DLLs. A two-chunk contained Markdown fixture
+matched fresh-worker output exactly for its heading-context body input; its
+L2 norm was approximately 1.000000003. A 33-page contained PDF fixture
+crossed the 32-request boundary with distinct session markers. A forced worker
+exit after the first provisional page left no successful document; the
+worker-specific model read ACE was verified as read-only before exit, and the
+owned stage and ledger reservations were released after supervised cleanup.
+The measured shared-ledger high-water totals were 602,671,196 bytes for the
+two-chunk parity smoke, 602,734,684 bytes for 33 requests, and 602,669,660
+bytes for the forced-exit case; each finished at zero current bytes after
+dropping the package and tokenizer. These are reservations, not measured RSS.
+All tests use synthetic bytes only. The tests do not establish personal-file
+fidelity, production artifact trust, vector-store atomicity or retrieval
+quality.

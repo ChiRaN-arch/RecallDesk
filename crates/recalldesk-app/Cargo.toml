@@ -19,7 +19,7 @@ tempfile = "3"
 unicode-normalization = "=0.1.26"
 
 [features]
-test-hooks = ["recalldesk-inference/test-hooks"]
+test-hooks = ["recalldesk-inference/test-hooks", "recalldesk-inference/onnx-runtime"]
 
 [dev-dependencies]
 recalldesk-inference = { path = "../recalldesk-inference", features = ["test-hooks"] }
