@@ -2031,6 +2031,108 @@ Fingerprint SHA-256:
 summary SHA-256:
 `1dfa9ae935a926864976ba008181e8e7f6ca2a92764d3d3746fb009ba54ceff0`.
 
+### M6.B.3.D.4.C reusable inference architecture decision
+
+Retain the contained reusable MiniLM worker with Windows CNG SHA-256 for its
+full per-request module audit, without verification caching. This is an
+accepted test-only architecture decision, not production enablement; production
+v1 remains unchanged and all release blockers remain. The decision, lifecycle
+and trust contracts, measured-versus-unmeasured budget dispositions, production
+gates, and M6.C/M6.D integration contracts are recorded in
+[Architecture decisions](DECISIONS.md#m6b3d4c-reusable-inference-architecture-decision).
+The D.4.B.3 measurements above are synthetic/debug evidence and do not establish
+retrieval quality or production acceptance. The fingerprinted bundle is ready
+for D.5 prototype benchmark-acceptance review, subject to the unmeasured gates
+and security blockers documented in the decision record. D.5 subsequently
+completed the original sampling requirement; see the final acceptance report
+below.
+
+### M6.B.3.D.5 final inference benchmark acceptance
+
+The original D.4.B.1 acceptance protocol requires at least 100 measured warm
+requests **per profile over at least three runs**, after at least three
+warmups, on the same host/build and fixed synthetic inputs. D.4.B.3's
+fingerprinted final bundle qualified as run one: its complete source hashes,
+worker and test executable hashes, pinned artifact hashes, host and workload
+matched the three sequential D.5 runs. The shared D.4.B.3 run fingerprint is
+`1f477e1e609786c7089638c42259d4e9af99da0f3e5063b3928bf20a772ba0a0`.
+No retrieval benchmark was rerun or tuned.
+
+Each of the four runs preserved 9 warmups and 90 measured requests per mode,
+30 per 8/64/128-token profile, four sessions per mode, and the 32-request
+recycle limit (32/32/32/3 requests, three recycles per mode per run). This
+produced **120 measured observations per profile per mode across four runs**
+(360 measured requests per mode), 16 sessions and 12 recycles per mode. The
+[fingerprinted D.5 bundle](../benchmarks/semantic/results/minilm-reuse-acceptance-m6b3d5-final-verified/)
+contains [raw measurements](../benchmarks/semantic/results/minilm-reuse-acceptance-m6b3d5-final-verified/raw_measurements.jsonl),
+[per-run and aggregate summary](../benchmarks/semantic/results/minilm-reuse-acceptance-m6b3d5-final-verified/summary.json),
+[fingerprint](../benchmarks/semantic/results/minilm-reuse-acceptance-m6b3d5-final-verified/fingerprint.json)
+and [checksums](../benchmarks/semantic/results/minilm-reuse-acceptance-m6b3d5-final-verified/checksums.json).
+The summary SHA-256 is
+`206da92c77a57afb7e2d22c4cc632e62b4f050fc9e47a5ff2a20d20eb444d8ec`;
+fingerprint SHA-256 is
+`fedb7d8e969955f9da99aad3f7258fa6a4c91c0d8c97c898726a92a2e5c43596`.
+The machine-readable summary retains full per-run p50/p95/maximum/throughput,
+amortized latency, startup, staging/cleanup and resource observations.
+
+Aggregate warm-only p50 / nearest-rank p95 / maximum / per-profile throughput:
+
+| Mode | Tokens | p50 ms | p95 ms | Max ms | Requests/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary | 8 | 91.948 | 128.096 | 174.696 | 10.433 |
+| Ordinary | 64 | 92.421 | 128.348 | 182.363 | 10.292 |
+| Ordinary | 128 | 93.558 | 131.982 | 185.553 | 10.212 |
+| Instrumented | 8 | 92.940 | 157.876 | 174.050 | 9.904 |
+| Instrumented | 64 | 92.390 | 162.487 | 179.321 | 10.014 |
+| Instrumented | 128 | 96.589 | 155.989 | 170.454 | 9.835 |
+
+Across profiles, warm-only throughput was **10.312 req/s ordinary** and
+**9.917 req/s instrumented**. Amortized latency, including all warmups,
+session startups/recycles and confirmed cleanup, was **181.234 ms/request
+(5.518 req/s)** and **180.382 ms/request (5.544 req/s)** respectively. The
+worst per-run/profile p95 was **180.188 ms**, below the unchanged 250 ms budget.
+All eight per-run/mode summaries and their per-profile values are in the linked
+summary; the initial D.4.B.3 run remains separately preserved.
+
+| Mode | Startup p50 / p95 / max ms | Mean stage copy / cleanup ms | Parent max private bytes | Worker max private bytes | Mean host CPU busy |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary | 1,551.130 / 2,981.890 / 2,981.890 | 32.708 / 40.741 | 27,545,600 | 71,380,992 | 16.36% |
+| Instrumented | 1,535.645 / 1,731.567 / 1,731.567 | 33.188 / 35.327 | 27,594,752 | 71,667,712 | 15.75% |
+
+Parent and worker memory are sampled at request boundaries. Maximum sampled
+working sets were 38,277,120 B parent and 88,686,592 B worker. The ledger
+high-water was **580,934,470 B** in both modes/runs; each session restored the
+ledger to the retained-package baseline of **23,766,939 B**, then package
+release left a zero ledger. Reservations are not RSS or committed-memory
+measurements.
+
+#### Consolidated acceptance decisions
+
+| Acceptance item | Verdict and evidence |
+| --- | --- |
+| Frozen V2.1 semantic retrieval | **PASS.** Frozen semantic-only selection, 60 queries; overall nDCG@10 0.8309. Paraphrase nDCG@10 0.7383 meets 0.70 and the +0.10 margin; exact-identifier Recall@10 is 1.0000. Official comparator remains frozen D.2 literal-AND FTS5/BM25 (zero-result lexical nDCG); no hybrid was selected. |
+| Supplemental improved lexical comparator | **Supplemental exact-identifier gate FAILS; official result unchanged.** Improved OR FTS exact-identifier nDCG@10 is 1.000000 versus semantic 0.788681, a lexical advantage of 0.211319, above the 0.02 allowance. No thresholds, rankings or model were tuned. |
+| Tokenizer parity | **PASS on frozen inputs:** 840 compared with tokenizers 0.22.2, zero mismatches. Three mismatches remain in six out-of-baseline probes; they were not altered or used to tune acceptance. |
+| Independent reference embedding parity | **PASS on 24 predeclared inputs:** minimum cosine 0.9999999999999916, maximum component error 4.5833e-8, no ranking-order changes. D.4.B.3 fresh-worker/reusable embeddings also matched exactly at 8/64/128 tokens. This is not an FP32 quantization comparison. |
+| Model package <=160 MiB | **PASS:** exact package size 23,766,939 B (limit 167,772,160 B). |
+| Warm inference p95 <=250 ms | **PASS:** worst aggregate profile p95 162.487 ms; worst per-run profile p95 180.188 ms. |
+| Cold-start <=5 s | **PASS_PROXY:** maximum launch-to-ready 2,981.890 ms. Repeated launch-to-ready is not an OS-cold or isolated model-load p95. |
+| Worker <=256 MiB private bytes | **PASS_SAMPLED:** maximum 71,667,712 B; Job Object cap remains independently enforced. |
+| Managed reservations <=768 MiB | **PASS:** maximum 580,934,470 B; each mode returned to package baseline and final package release returned zero. |
+| Containment and failure recovery | **PASS for recorded prototype evidence:** all 32 sessions confirmed worker exit, ACL revocation before owned-stage deletion, staging cleanup and ledger restoration. The D.4.B.3 regression log records the 63-unit/23-integration suite and seven acquired-model scope, identity, crash, cancellation/deadline and quarantine regressions passing. |
+| Exact vector scan p95 <=100 ms at 20,000 vectors | **NOT_MEASURED.** |
+| End-to-end hybrid query p95 <=500 ms | **NOT_MEASURED.** |
+| Quantization loss <=0.02 nDCG@10 versus same-model FP32 | **NOT_MEASURED.** No FP32 artifact was acquired or compared. |
+
+D.5 acceptance is synthetic/debug evidence, not personal-document quality,
+production authorization, or an OS-cold measurement. Writable debug roots,
+worker image-mapping/startup trust races, protected-install authenticity,
+runtime dependency ACL/isolation and redistribution gates remain as described
+in the [architecture decision](DECISIONS.md#m6b3d4c-reusable-inference-architecture-decision).
+The evidence is ready for M6.E final model selection with the exact-identifier
+lexical result and the unmeasured gates treated as explicit limitations; it
+does not itself authorize production enablement.
+
 ### Reproducible synthetic retrieval benchmark
 
 Use a checked-in generator specification (not generated model files), fixed

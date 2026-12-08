@@ -357,3 +357,36 @@ contains [raw measurements](results/minilm-reuse-validation-m6b3d4b3-final/raw_m
 [checksums](results/minilm-reuse-validation-m6b3d4b3-final/checksums.json), and
 the benchmark/build logs. Run details and security regression outcomes are
 recorded in the [M6.B.3.D.4.B.3 report](../../docs/SEMANTIC_SEARCH.md#m6b3d4b3-full-reusable-inference-validation).
+
+### Final reusable inference acceptance (M6.B.3.D.5)
+
+The original protocol requires at least 100 warm observations per profile
+across at least three runs. The preserved D.4.B.3 final bundle is admissible as
+run one only while its full fingerprint matches the new runs; this runner checks
+the source, executables, pinned artifacts, host, workload, checksums, and
+cleanup/parity evidence. Three more runs were executed sequentially with the
+same D.4.B.3 harness and outputs:
+
+```powershell
+$env:RECALLDESK_REUSE_VALIDATION_RESULTS = "benchmarks\semantic\results\minilm-reuse-validation-m6b3d5-run2"
+python -B benchmarks\semantic\minilm_reuse_validation_d4b3.py
+$env:RECALLDESK_REUSE_VALIDATION_RESULTS = "benchmarks\semantic\results\minilm-reuse-validation-m6b3d5-run3"
+python -B benchmarks\semantic\minilm_reuse_validation_d4b3.py
+$env:RECALLDESK_REUSE_VALIDATION_RESULTS = "benchmarks\semantic\results\minilm-reuse-validation-m6b3d5-run4"
+python -B benchmarks\semantic\minilm_reuse_validation_d4b3.py
+Remove-Item Env:\RECALLDESK_REUSE_VALIDATION_RESULTS
+python -B -m unittest discover -s benchmarks\semantic -p test_minilm_reuse_acceptance_d5.py -v
+python -B benchmarks\semantic\minilm_reuse_acceptance_d5.py
+```
+
+The aggregator never runs retrieval or changes the benchmark workload. It
+refuses incompatible fingerprints, incomplete profiles, non-zero cleanup
+states, or outputs that fail checksums. The resulting
+[D.5 acceptance bundle](results/minilm-reuse-acceptance-m6b3d5-final-verified/)
+contains [all raw per-run measurements](results/minilm-reuse-acceptance-m6b3d5-final-verified/raw_measurements.jsonl),
+[per-run and aggregate statistics/decisions](results/minilm-reuse-acceptance-m6b3d5-final-verified/summary.json),
+[fingerprint](results/minilm-reuse-acceptance-m6b3d5-final-verified/fingerprint.json)
+and [checksums](results/minilm-reuse-acceptance-m6b3d5-final-verified/checksums.json).
+See the [final acceptance report](../../docs/SEMANTIC_SEARCH.md#m6b3d5-final-inference-benchmark-acceptance)
+for frozen V2.1 retrieval and supplemental lexical verdicts, performance
+budgets, and remaining limitations.

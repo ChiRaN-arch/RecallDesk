@@ -59,3 +59,163 @@ Do not add OCR, PDF rendering, JavaScript execution or password cracking. Produc
 Use exactly pinned MIT-licensed zip 9.9.0 with defaults disabled and only Deflate support, plus quick-xml 0.42.0 with defaults disabled. Defer calamine 0.39.0: its spreadsheet/compound-file/encoding layers exceed the shared package scope. Preflight ZIP32 directory structure before library allocation and count actual chunked decompression, including repeated reads. Use borrowed XML events with lexical token preflight, bounded namespace/attribute retention and no DTD, custom entity, XInclude or resource resolution.
 
 Identify transitional DOCX/XLSX/PPTX using package content types, root relationships and expanded main-root names. Reject macros, external relationships and all binary parts under this initial conservative policy. Keep graph metadata internal for future adapters, detect cycles and enforce aggregate relationship count/longest-path limits. Reuse IPC 2 and the Windows-contained worker through a controlled synthetic fixture without registering an Office extractor. See [versions, license obligations, budgets and limitations](OFFICE_EXTRACTION.md).
+
+## M6.B.3.D.4.C reusable inference architecture decision
+
+**Status:** Retain for the test-only prototype; production reuse is not approved.
+
+Retain the contained, serial MiniLM worker with Windows CNG SHA-256 for its
+full per-request loaded-module audit. CNG replaces the reusable prototype's
+hashing provider only. Every audit still inventories loaded modules, validates
+origins and exact file identities/bytes, and performs required Authenticode
+checks. Do not cache audit results across requests, sessions or workers.
+Keep fresh-worker production v1 unchanged as the fallback.
+
+### Evidence and comparison
+
+The final D.4.B.3 run used the fingerprinted C.3 implementation and fixed
+synthetic 8/64/128-token inputs: 9 warmups and 90 measured requests in each of
+ordinary and instrumented modes. Each mode used four workers (32/32/32/3
+requests), preserving the 32-request recycle limit and producing three
+recycles. The [full report and per-profile results](SEMANTIC_SEARCH.md#m6b3d4b3-full-reusable-inference-validation)
+and [final bundle](../benchmarks/semantic/results/minilm-reuse-validation-m6b3d4b3-final/)
+are authoritative; fingerprint SHA-256 is
+`1f477e1e609786c7089638c42259d4e9af99da0f3e5063b3928bf20a772ba0a0`,
+summary SHA-256 is
+`1dfa9ae935a926864976ba008181e8e7f6ca2a92764d3d3746fb009ba54ceff0`.
+
+| D.4.B.3 measurement | Ordinary | Instrumented |
+| --- | ---: | ---: |
+| Warm-only aggregate throughput | 8.707 req/s | 8.174 req/s |
+| Amortized latency per measured request, including warmups, all launches and cleanup | 214.831 ms | 207.997 ms |
+| Amortized throughput | 4.655 req/s | 4.808 req/s |
+| Launch-to-ready startup p50 / max | 1,643.361 / 2,981.890 ms | 1,643.668 / 1,731.567 ms |
+| Mean staging copy / confirmed cleanup | 37.374 / 55.684 ms | 39.995 / 45.805 ms |
+| Parent peak working set / private bytes | 37,490,688 / 27,529,216 B | 38,277,120 / 27,566,080 B |
+| Worker peak working set / private bytes | 87,748,608 / 70,799,360 B | 88,629,248 / 71,598,080 B |
+| Reservation high-water / final package baseline / after package release | 580,934,470 / 23,766,939 / 0 B | 580,934,470 / 23,766,939 / 0 B |
+
+Warm p50s for 8/64/128 tokens were 99.320/103.975/106.559 ms ordinary
+and 101.766/105.577/104.989 ms instrumented. Worst warm p95 was
+180.188 ms ordinary and 170.948 ms instrumented. These are warm-only
+measurements; the amortized figures separately include the full session startup
+and recycle cost. The package was exactly 23,766,939 bytes. CPU busy samples
+were 20.18% and 16.53% respectively (system-wide, descriptive only).
+Memory samples were taken at request boundaries and may miss transient peaks;
+ledger reservations are ceilings, not measured allocations or RSS.
+
+The original fresh-worker D.3 performance run measured p50s of 1,936.1,
+2,008.5 and 1,945.5 ms, p95s of 2,202.6, 2,168.9 and 2,050.9 ms for
+8/64/128 tokens, and 0.503 requests/s overall. D.4.B.3 warm p50s are about
+18–20 times lower, but this is a directional comparison, not a paired
+speedup: the runs used different worker builds and lifecycle/latency boundaries.
+The D.4.B.3 amortized figures include all reusable launches and cleanup; the
+D.3 fresh-worker figures use a different end-to-end request boundary, so neither
+comparison is a paired estimate.
+
+The matched C.2/C.3 comparison independently supports the hashing change:
+ordinary reusable p50s changed from 653.164/626.207/681.138 ms to
+76.708/79.677/75.606 ms; instrumented p50s changed from
+442.538/506.849/521.716 ms to 75.806/74.919/75.058 ms. C.2's measured
+mean hash phase fell from 358.387 ms to 11.165 ms in C.3, while
+Authenticode verification remained. These small matched runs are historical
+evidence, not a substitute for the longer D.4.B.3 validation. The C.2 and C.3
+bundles remain preserved with their own checksums.
+
+### Decision rationale and trust/lifecycle contract
+
+C.2 retained handles, file identities and stage locks do not prove that no
+writable image mapping predates verification. A path or session cache would
+therefore turn an unproven artifact-lifetime assumption into skipped checks.
+Retain complete verification on every reusable request. CNG reduces the
+cost of computing SHA-256 without weakening what is read, compared, signed,
+or audited. Parent preparation, worker initialization, fresh-worker auditing,
+and production v1 continue using their existing independent verification.
+
+The prototype remains one CPU-only, serial worker/session per authorized
+artifact identity, contained by the existing AppContainer and Job Object. It
+permits one in-flight request and bounded admission, and recycles at 32
+requests or 10 minutes, with a 60-second idle expiry. Existing bounds include
+the 128-token/fixed-frame contract, 5-second startup and 1-second request
+deadlines, one active worker, and the 256 MiB worker limit. The worker owns
+its ORT environment/session and retained leases; the parent owns authorization,
+queueing, request identity, cancellation, deadlines and resource reservations.
+
+Retained non-write/delete handles and Windows identities bind the staged model,
+directory and authorization state to the session. A fresh worker has a fresh
+AppContainer SID; only that worker receives exact model-read authorization.
+Identity, reparse, module, protocol, scope or health uncertainty invalidates
+the session before another request. Cancellation, deadline, crash or malformed
+response discards the worker. Cleanup confirms process/I/O exit before ACL
+revocation, profile removal, deletion of only the owned synthetic stage, and
+lease/ledger release. If cleanup cannot be confirmed, quarantine the stage and
+retain ownership and reservations; do not report success or reuse the worker.
+Parent-crash recovery likewise checks process identity and ACL state and only
+touches exact application-owned synthetic paths.
+
+D.4.B.3 verified CNG equality with `sha2::Sha256` for lengths 0, 1, 65,535,
+65,536, 65,537 and 2,000,003 bytes, plus fail-closed read-error handling.
+Fresh-worker embedding parity was exact at all three token profiles. The
+recorded regression log confirms the artifact tampering/identity and unexpected
+module checks, scope isolation, actual worker crash, cancellation/deadline,
+quarantine, forced-crash ACL/ledger handling and malformed-timing cleanup.
+The full inference crate suite passed 63 unit and 23 integration tests; seven
+acquired-model regressions also passed. All eight benchmark sessions confirmed
+worker exit, ACL revocation before stage deletion, stage cleanup and ledger
+restoration. Production v1 remains unchanged.
+
+### Budget disposition and remaining gates
+
+| Existing budget | D.4.B.3 disposition |
+| --- | --- |
+| Model package <=160 MiB | **PASS** — 23,766,939 B |
+| Warm query p95 <=250 ms through 128 tokens | **PASS** — worst 180.188 ms |
+| Startup <=5 s | **PASS_PROXY** — worst launch-to-ready 2,981.890 ms; not OS-cold or isolated model-load p95 |
+| Worker <=256 MiB private bytes | **PASS_SAMPLED** — 71,598,080 B maximum; request-boundary sampling |
+| Managed reservation <=768 MiB | **PASS** — 580,934,470 B high-water |
+| Exact vector scan p95 <=100 ms at 20,000 vectors | **NOT_MEASURED** |
+| End-to-end hybrid query p95 <=500 ms | **NOT_MEASURED** |
+| Quantization loss <=0.02 nDCG@10 | **NOT_MEASURED** |
+
+No CPU-utilization or throughput threshold is defined; those observations are
+descriptive. D.4.B.3 is synthetic/debug inference validation, not retrieval
+quality evidence or production acceptance.
+
+Production reuse remains blocked by writable debug roots/recovery metadata,
+the worker image-mapping and pre-main DLL loading race, absence of protected
+installation and release-artifact authenticity, broad ONNX Runtime ACL and
+unresolved external System32/VC++ dependency identity, and incomplete
+filesystem/network isolation and redistribution review. The separate
+authorization/source-broker and private managed-storage gates also remain.
+Before production reuse, provide a protected installation/update boundary with
+verified release identity, resolve the mapping and startup trust races, review
+and narrowly authorize runtime dependencies, complete OS isolation and
+packaging/license review, and retain fail-closed lifecycle/cleanup guarantees.
+Persistent document/vector data additionally requires approved private managed
+storage and explicit enablement.
+
+### M6.C/M6.D integration and D.5 readiness
+
+M6.C must accept only validated typed extraction segments, produce deterministic
+tokenizer-aware chunks with bounded overlap/size, preserve one-to-one source
+provenance, and propagate cancellation. It must not read files in the
+frontend. The inference boundary receives bounded chunk text/token inputs and
+returns validated finite, normalized 384-dimensional embeddings; it does not
+authorize source paths or publish them.
+
+M6.D must use a new historical-safe SQLite migration and key cached vectors by
+source claim/observation and model, tokenizer, chunker and pooling revisions.
+Publication must be atomic, invalidation must cover changed/disabled/removed
+roots and stale generations, and synthetic-mode data remains in memory and
+isolated. No permanent production persistence is authorized by this decision.
+
+D.5 completed the original minimum of 100 measured warm requests per profile
+across at least three runs: the D.4.B.3 bundle was admitted as run one only
+after its full source, executable, artifact, host and workload fingerprints
+matched three sequential additional runs. The resulting 120 observations per
+profile/mode are prototype benchmark acceptance, not retrieval-quality or
+production acceptance. Frozen V2.1 and supplemental lexical decisions, the
+complete performance tables, hashes and remaining NOT_MEASURED budgets are in
+the [D.5 acceptance report](SEMANTIC_SEARCH.md#m6b3d5-final-inference-benchmark-acceptance).
+The result is ready to inform M6.E final model selection; the production
+blockers above remain independent release gates.
