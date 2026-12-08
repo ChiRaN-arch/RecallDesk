@@ -4,6 +4,7 @@
 //! does not execute tokenizer JSON or any remotely supplied code.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use recalldesk_worker::resources::{
     ResourceAmounts, ResourceBytes, ResourceCategory, ResourceLedger, ResourceReservation,
@@ -13,6 +14,11 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 use crate::{Cancellation, Error, TokenBatch};
 
 const MAX_INPUT_BYTES: usize = 1 << 20;
+pub const MAX_COUNT_INPUT_BYTES: usize = 8 << 10;
+pub const TOKENIZER_IMPLEMENTATION_REVISION: &str = "minilm-wordpiece-count-offsets-v1";
+/// Pinned MiniLM sequence width, including CLS and SEP.
+pub const MINILM_MAX_TOKENS: usize = 128;
+pub const MINILM_CONTENT_TOKENS: usize = MINILM_MAX_TOKENS - 2;
 const MAX_WORD_CHARS: usize = 100;
 const MAX_VOCAB: usize = 30_522;
 const CLS: u32 = 101;
@@ -65,7 +71,112 @@ pub struct MiniLmTokenizer {
     _lease: ResourceReservation,
 }
 
+/// Coordinates are relative to the supplied UTF-8 string, never to a file.
+/// `Exact` means the token's normalized characters correspond one-to-one to
+/// this contiguous input scalar range. `Containing` is a safe enclosing range
+/// after case folding, accent removal, controls or other lossy normalization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScalarProvenance {
+    Exact(Range<usize>),
+    Containing(Range<usize>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenOffset {
+    pub id: u32,
+    /// Scalar positions in the tokenizer's compact normalized token stream.
+    /// Whitespace separators and removed characters are excluded.
+    pub normalized_scalar_range: Range<usize>,
+    pub input_scalar_provenance: ScalarProvenance,
+    /// Byte positions in the supplied string only, present for exact mapping.
+    pub input_utf8_byte_range: Option<Range<usize>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CountedTokens {
+    /// Includes the two required special tokens.
+    pub count: usize,
+    /// Content tokens only; CLS and SEP have no source offset.
+    pub offsets: Vec<TokenOffset>,
+}
+
 impl MiniLmTokenizer {
+    /// Count with the same WordPiece rules as `encode`, refusing any sequence
+    /// above the pinned width. The caller must retry a shorter complete text.
+    pub fn count_with_offsets(
+        &self,
+        input: &str,
+        cancellation: &Cancellation,
+    ) -> Result<CountedTokens, Error> {
+        cancellation.check()?;
+        if input.len() > MAX_COUNT_INPUT_BYTES {
+            return Err(Error::InvalidRequest("tokenizer count input bytes"));
+        }
+        let mut offsets = Vec::new();
+        let mut normalized_scalar = 0;
+        let mut remaining = input;
+        let mut base_bytes = 0;
+        let mut base_scalars = 0;
+        while !remaining.is_empty() {
+            cancellation.check()?;
+            let next = ADDED_TOKENS
+                .iter()
+                .filter_map(|(token, id)| remaining.find(token).map(|at| (at, *token, *id)))
+                .min_by_key(|(at, _, _)| *at);
+            let (ordinary, special, id) = match next {
+                Some((at, token, id)) => (&remaining[..at], Some(token), Some(id)),
+                None => (remaining, None, None),
+            };
+            let ordinary_first_offset = offsets.len();
+            for word in tracked_basic_tokens(ordinary, base_scalars, base_bytes) {
+                cancellation.check()?;
+                tracked_wordpiece(&word, &self.vocab, &mut offsets, &mut normalized_scalar);
+                if offsets.len() > MINILM_CONTENT_TOKENS {
+                    return Err(Error::InvalidRequest("tokenizer token limit"));
+                }
+            }
+            // A deleted scalar cannot be assigned to a particular WordPiece
+            // after normalization. Enclose the ordinary run instead of
+            // inventing a precise offset for its surviving tokens.
+            if ordinary
+                .chars()
+                .any(|ch| is_control(ch) || is_combining_mark(ch))
+            {
+                let range = base_scalars..base_scalars + ordinary.chars().count();
+                for offset in &mut offsets[ordinary_first_offset..] {
+                    offset.input_scalar_provenance = ScalarProvenance::Containing(range.clone());
+                    offset.input_utf8_byte_range = None;
+                }
+            }
+            if let (Some(token), Some(id)) = (special, id) {
+                let start = base_scalars + ordinary.chars().count();
+                let end = start + token.chars().count();
+                let byte_start = base_bytes + ordinary.len();
+                offsets.push(TokenOffset {
+                    id,
+                    normalized_scalar_range: normalized_scalar
+                        ..normalized_scalar + token.chars().count(),
+                    input_scalar_provenance: ScalarProvenance::Exact(start..end),
+                    input_utf8_byte_range: Some(byte_start..byte_start + token.len()),
+                });
+                normalized_scalar += token.chars().count();
+                let consumed = ordinary.len() + token.len();
+                base_scalars = end;
+                base_bytes += consumed;
+                remaining = &remaining[consumed..];
+            } else {
+                remaining = "";
+            }
+            if offsets.len() > MINILM_CONTENT_TOKENS {
+                return Err(Error::InvalidRequest("tokenizer token limit"));
+            }
+        }
+        Ok(CountedTokens {
+            count: offsets.len() + 2,
+            offsets,
+        })
+    }
+
     /// Load only tokenizer assets from a verified package and reserve memory
     /// before constructing the vocabulary map.
     pub fn from_verified(
@@ -199,6 +310,133 @@ impl MiniLmTokenizer {
             token_type_ids,
             _lease: lease,
         })
+    }
+}
+
+#[derive(Clone)]
+struct TrackedChar {
+    ch: char,
+    scalar: usize,
+    byte: Range<usize>,
+    exact: bool,
+}
+
+fn tracked_basic_tokens(
+    input: &str,
+    scalar_base: usize,
+    byte_base: usize,
+) -> Vec<Vec<TrackedChar>> {
+    let mut normalized = Vec::new();
+    for (scalar, (byte, ch)) in input.char_indices().enumerate() {
+        if is_control(ch) {
+            continue;
+        }
+        let source = TrackedChar {
+            ch,
+            scalar: scalar_base + scalar,
+            byte: byte_base + byte..byte_base + byte + ch.len_utf8(),
+            exact: true,
+        };
+        if is_chinese(ch) {
+            normalized.push(TrackedChar {
+                ch: ' ',
+                ..source.clone()
+            });
+            normalized.push(source.clone());
+            normalized.push(TrackedChar { ch: ' ', ..source });
+        } else if ch.is_whitespace() {
+            normalized.push(TrackedChar { ch: ' ', ..source });
+        } else {
+            for lowered in ch.to_lowercase() {
+                for decomposed in lowered.nfd().filter(|mark| !is_combining_mark(*mark)) {
+                    normalized.push(TrackedChar {
+                        ch: decomposed,
+                        exact: decomposed == ch,
+                        ..source.clone()
+                    });
+                }
+            }
+        }
+    }
+    let mut tokens = Vec::new();
+    let mut current = Vec::new();
+    for item in normalized {
+        if item.ch.is_whitespace() {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+        } else if is_punctuation(item.ch) {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            tokens.push(vec![item]);
+        } else {
+            current.push(item);
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn tracked_wordpiece(
+    word: &[TrackedChar],
+    vocab: &HashMap<String, u32>,
+    output: &mut Vec<TokenOffset>,
+    normalized_scalar: &mut usize,
+) {
+    let mut pieces = Vec::new();
+    if word.len() <= MAX_WORD_CHARS {
+        let mut start = 0;
+        while start < word.len() {
+            let mut end = word.len();
+            let mut found = None;
+            while start < end {
+                let mut candidate = String::new();
+                if start > 0 {
+                    candidate.push_str("##");
+                }
+                candidate.extend(word[start..end].iter().map(|item| item.ch));
+                if let Some(id) = vocab.get(&candidate) {
+                    found = Some(*id);
+                    break;
+                }
+                end -= 1;
+            }
+            if let Some(id) = found {
+                pieces.push((id, start, end));
+                start = end;
+            } else {
+                pieces.clear();
+                break;
+            }
+        }
+    }
+    if pieces.is_empty() {
+        pieces.push((UNK, 0, word.len()));
+    }
+    for (id, start, end) in pieces {
+        let slice = &word[start..end];
+        let first = &slice[0];
+        let last = &slice[slice.len() - 1];
+        let scalar_range = first.scalar..last.scalar + 1;
+        let exact = slice.iter().all(|item| item.exact)
+            && slice
+                .windows(2)
+                .all(|pair| pair[1].scalar == pair[0].scalar + 1);
+        let size = slice.len();
+        output.push(TokenOffset {
+            id,
+            normalized_scalar_range: *normalized_scalar..*normalized_scalar + size,
+            input_scalar_provenance: if exact {
+                ScalarProvenance::Exact(scalar_range)
+            } else {
+                ScalarProvenance::Containing(scalar_range)
+            },
+            input_utf8_byte_range: exact.then_some(first.byte.start..last.byte.end),
+        });
+        *normalized_scalar += size;
     }
 }
 
@@ -363,12 +601,294 @@ fn is_punctuation(ch: char) -> bool {
 mod tests {
     use super::*;
     use crate::ResourceLedgerLimits;
+    use crate::chunking::{
+        ChunkConfig, MAX_INPUT_BYTES as MAX_CHUNK_INPUT_BYTES, stream_text_chunks,
+    };
 
     fn vocab() -> HashMap<String, u32> {
-        [("[UNK]", 100), ("hello", 200), ("##s", 201), ("!", 999)]
-            .into_iter()
-            .map(|(s, id)| (s.into(), id))
-            .collect()
+        [
+            ("[UNK]", 100),
+            ("hello", 200),
+            ("##s", 201),
+            ("!", 999),
+            ("a", 1037),
+            ("b", 1038),
+            ("##b", 11113),
+            ("world", 2088),
+        ]
+        .into_iter()
+        .map(|(s, id)| (s.into(), id))
+        .collect()
+    }
+
+    fn test_tokenizer(ledger: &ResourceLedger) -> MiniLmTokenizer {
+        MiniLmTokenizer {
+            vocab: vocab(),
+            _lease: ledger
+                .reserve(
+                    ResourceAmounts::ZERO.with(ResourceCategory::RuntimeMemory, ResourceBytes(1)),
+                )
+                .unwrap(),
+        }
+    }
+
+    #[test]
+    fn counted_ids_offsets_and_special_boundaries() {
+        let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
+        let tokenizer = test_tokenizer(&ledger);
+        let cancel = Cancellation::default();
+        for text in [
+            "",
+            "   ",
+            "hello!",
+            "[MASK]",
+            "[CLS] [SEP] [UNK] [PAD]",
+            "[mask]",
+            "hello[MASK]hello",
+            "«hello»",
+            "a\u{200b}b",
+            "e\u{301}",
+            "🧪",
+            "中文",
+            "a".repeat(101).as_str(),
+        ] {
+            let counted = tokenizer.count_with_offsets(text, &cancel).unwrap();
+            let encoded = tokenizer.encode(text, &cancel).unwrap();
+            assert_eq!(counted.count, encoded.len(), "{text:?}");
+            assert_eq!(
+                counted
+                    .offsets
+                    .iter()
+                    .map(|offset| offset.id)
+                    .collect::<Vec<_>>(),
+                encoded[1..encoded.len() - 1],
+                "{text:?}"
+            );
+        }
+        let exact = tokenizer
+            .count_with_offsets("hello[MASK]hello", &cancel)
+            .unwrap();
+        assert_eq!(
+            exact.offsets[0].input_scalar_provenance,
+            ScalarProvenance::Exact(0..5)
+        );
+        assert_eq!(exact.offsets[1].input_utf8_byte_range, Some(5..11));
+        assert_eq!(
+            tokenizer
+                .count_with_offsets(&"[MASK]".repeat(126), &cancel)
+                .unwrap()
+                .count,
+            128
+        );
+        let pieces = tokenizer.count_with_offsets("hellos", &cancel).unwrap();
+        assert_eq!(
+            pieces
+                .offsets
+                .iter()
+                .map(|offset| offset.id)
+                .collect::<Vec<_>>(),
+            [200, 201]
+        );
+        assert_eq!(
+            pieces.offsets[0].input_scalar_provenance,
+            ScalarProvenance::Exact(0..5)
+        );
+        assert_eq!(
+            pieces.offsets[1].input_scalar_provenance,
+            ScalarProvenance::Exact(5..6)
+        );
+        let lossy = tokenizer.count_with_offsets("HELLO", &cancel).unwrap();
+        assert!(matches!(
+            lossy.offsets[0].input_scalar_provenance,
+            ScalarProvenance::Containing(_)
+        ));
+        assert_eq!(lossy.offsets[0].input_utf8_byte_range, None);
+        let removed = tokenizer.count_with_offsets("a\u{200b}b", &cancel).unwrap();
+        assert_eq!(
+            removed.offsets[0].input_scalar_provenance,
+            ScalarProvenance::Containing(0..3)
+        );
+    }
+
+    #[test]
+    fn chunk_boundaries_overlap_and_determinism() {
+        let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
+        let tokenizer = test_tokenizer(&ledger);
+        let cancel = Cancellation::default();
+        let collect = |text: &str, overlap| {
+            let mut chunks = Vec::new();
+            stream_text_chunks(
+                &tokenizer,
+                text,
+                ChunkConfig {
+                    overlap_content_tokens: overlap,
+                },
+                &cancel,
+                |chunk| {
+                    chunks.push(chunk);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            chunks
+        };
+        assert!(collect("", 0).is_empty());
+        assert!(collect(" \t\n", 0).is_empty());
+        for count in [125, 126] {
+            let chunks = collect(&"hello ".repeat(count), 0);
+            assert_eq!(chunks.len(), 1);
+            assert_eq!(chunks[0].token_ids.len(), count + 2);
+        }
+        let input = "hello ".repeat(127);
+        let chunks = collect(&input, 0);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(
+            chunks
+                .iter()
+                .map(|chunk| chunk.text.as_str())
+                .collect::<String>(),
+            input
+        );
+        assert!(chunks.iter().all(|chunk| chunk.token_ids.len() <= 128));
+        assert_eq!(chunks, collect(&input, 0));
+        let overlapped = collect(&"hello ".repeat(300), 32);
+        assert!(overlapped.len() > 2);
+        for pair in overlapped.windows(2) {
+            assert!(pair[1].normalized_scalar_range.start < pair[0].normalized_scalar_range.end);
+            assert!(pair[1].normalized_scalar_range.end > pair[0].normalized_scalar_range.end);
+            assert!(pair[1].token_ids.len() <= 128);
+        }
+        assert!(
+            stream_text_chunks(
+                &tokenizer,
+                "hello",
+                ChunkConfig {
+                    overlap_content_tokens: 33
+                },
+                &cancel,
+                |_| Ok(())
+            )
+            .is_err()
+        );
+        assert!(matches!(
+            stream_text_chunks(
+                &tokenizer,
+                "[PAD]",
+                ChunkConfig::default(),
+                &cancel,
+                |_| Ok(())
+            ),
+            Err(Error::InvalidRequest("active pad token"))
+        ));
+    }
+
+    #[test]
+    fn chunking_unbroken_unicode_cancellation_and_caps() {
+        let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
+        let tokenizer = test_tokenizer(&ledger);
+        let cancel = Cancellation::default();
+        for input in [
+            "a".repeat(30_000),
+            "hello!".repeat(1000),
+            "e\u{301}\u{200b}🧪".repeat(1200),
+            "[MASK]".repeat(300),
+        ] {
+            let mut end = 0;
+            let count = stream_text_chunks(
+                &tokenizer,
+                &input,
+                ChunkConfig::default(),
+                &cancel,
+                |chunk| {
+                    assert_eq!(chunk.normalized_utf8_byte_range.start, end);
+                    end = chunk.normalized_utf8_byte_range.end;
+                    assert_eq!(
+                        tokenizer.encode(&chunk.text, &cancel).unwrap(),
+                        chunk.token_ids
+                    );
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert!(count > 0);
+            assert_eq!(end, input.nfc().collect::<String>().len());
+        }
+        let mut normalized_chunks = Vec::new();
+        stream_text_chunks(
+            &tokenizer,
+            "e\u{301}\r\nhello",
+            ChunkConfig::default(),
+            &cancel,
+            |chunk| {
+                normalized_chunks.push(chunk);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(normalized_chunks[0].text, "\u{00e9}\nhello");
+        assert_eq!(
+            normalized_chunks[0].input_scalar_provenance,
+            ScalarProvenance::Containing(0..9)
+        );
+        assert_eq!(normalized_chunks[0].input_utf8_byte_range, None);
+        assert!(matches!(
+            stream_text_chunks(
+                &tokenizer,
+                &"a".repeat(MAX_CHUNK_INPUT_BYTES + 1),
+                ChunkConfig::default(),
+                &cancel,
+                |_| Ok(())
+            ),
+            Err(Error::InvalidRequest("chunk input bytes"))
+        ));
+        cancel.cancel();
+        assert!(matches!(
+            stream_text_chunks(
+                &tokenizer,
+                "hello",
+                ChunkConfig::default(),
+                &cancel,
+                |_| Ok(())
+            ),
+            Err(Error::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn chunking_stops_after_sink_cancellation_and_output_cap() {
+        let ledger = ResourceLedger::new(ResourceLedgerLimits::default()).unwrap();
+        let tokenizer = test_tokenizer(&ledger);
+        let cancel = Cancellation::default();
+        let mut received = 0;
+        assert!(matches!(
+            stream_text_chunks(
+                &tokenizer,
+                &"hello ".repeat(300),
+                ChunkConfig::default(),
+                &cancel,
+                |_| {
+                    received += 1;
+                    cancel.cancel();
+                    Ok(())
+                }
+            ),
+            Err(Error::Cancelled)
+        ));
+        assert_eq!(received, 1);
+        let fresh = Cancellation::default();
+        let mut emitted = 0;
+        let result = stream_text_chunks(
+            &tokenizer,
+            &"a ".repeat((crate::chunking::MAX_OUTPUT_CHUNKS + 1) * 126),
+            ChunkConfig::default(),
+            &fresh,
+            |_| {
+                emitted += 1;
+                Ok(())
+            },
+        );
+        assert_eq!(result, Err(Error::ResourceExhausted));
+        assert_eq!(emitted, crate::chunking::MAX_OUTPUT_CHUNKS);
     }
 
     #[test]
@@ -507,10 +1027,51 @@ mod tests {
             ("unknown🧪token", [101, 100, 102].as_slice()),
             ("中文测试", [101, 1746, 1861, 100, 100, 102].as_slice()),
             ("", [101, 102].as_slice()),
+            ("[MASK]", [101, 103, 102].as_slice()),
+            (
+                "\u{00ab}hello\u{00bb}",
+                [101, 1077, 7592, 1090, 102].as_slice(),
+            ),
+            ("a\u{200b}b", [101, 11113, 102].as_slice()),
         ];
         for (input, expected) in cases {
             assert_eq!(
                 tokenizer.encode(input, &Cancellation::default()).unwrap(),
+                expected
+            );
+            let counted = tokenizer
+                .count_with_offsets(input, &Cancellation::default())
+                .unwrap();
+            assert_eq!(counted.count, expected.len());
+            assert_eq!(
+                counted
+                    .offsets
+                    .iter()
+                    .map(|offset| offset.id)
+                    .collect::<Vec<_>>(),
+                expected[1..expected.len() - 1]
+            );
+        }
+        // These source-scalar ranges were checked against tokenizers 0.22.2.
+        // The removed-mark case deliberately retains a wider containing range.
+        for (text, expected) in [
+            ("hello[MASK]hello", vec![0..5, 5..11, 11..16]),
+            ("\u{00ab}hello\u{00bb}", vec![0..1, 1..6, 6..7]),
+            ("中文", vec![0..1, 1..2]),
+        ] {
+            let counted = tokenizer
+                .count_with_offsets(text, &Cancellation::default())
+                .unwrap();
+            assert_eq!(
+                counted
+                    .offsets
+                    .iter()
+                    .map(|offset| match &offset.input_scalar_provenance {
+                        ScalarProvenance::Exact(range) => range.clone(),
+                        ScalarProvenance::Containing(_) =>
+                            panic!("expected exact reference offset"),
+                    })
+                    .collect::<Vec<_>>(),
                 expected
             );
         }

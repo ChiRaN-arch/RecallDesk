@@ -1,0 +1,265 @@
+# Semantic chunking architecture (M6.C.1)
+
+**Status: architecture plus M6.C.2 tokenizer and single-container chunking
+foundation.** Structure-aware extraction planning remains M6.C.3. M6.B is
+complete within prototype scope. The selected identity is the pinned quantized
+`sentence-transformers/all-MiniLM-L6-v2` artifact, with a strict 128-token
+input ceiling including `[CLS]` and `[SEP]`, and normalized 384-dimensional
+output. This document authorizes design and synthetic contract work only. It
+does not authorize production inference, personal-document persistence,
+personal extraction, model acquisition, runtime changes or vector storage.
+
+## Decision
+
+Add a pure, deterministic chunk planner in `recalldesk-app` (or a small
+Tauri-independent app-owned module if the M6.C.2 dependency graph warrants it).
+It consumes already validated `ExtractionResult` segments and their typed
+`SourceLocation`s. It does not open files, invoke parsers, authorize paths,
+write SQLite, or invoke ONNX. It returns bounded chunk records to the existing
+contained inference adapter; future vector storage remains a separate M6.D
+database-owned boundary.
+
+Use the exact pinned MiniLM tokenizer implementation as the sole token-count
+authority. Preserve input text until tokenization; do not estimate from bytes,
+characters or words. Reserve two positions for special tokens by asking the
+tokenizer to encode the complete candidate with special tokens enabled. If it
+exceeds 128, split and retry. The tokenizer must reject over-limit input and
+must never silently truncate. Final chunks carry the exact token IDs (or a
+bounded encoding handle) used for inference so the worker cannot reinterpret
+text under a different tokenizer revision.
+
+## Contracts
+
+### Inputs and text normalization
+
+- Input is a completed or explicitly partial extraction result already
+  accepted by the existing parent validation boundary. Cancelled, failed,
+  encrypted, timed-out and resource-limited results are not silently treated
+  as complete documents; callers may retain only their explicitly validated
+  partial segments and must preserve that state.
+- Apply one versioned normalization policy before segmentation: convert CRLF
+  and CR to LF, replace invalid Unicode only if the extractor already reported
+  replacement, and normalize to Unicode NFC. Do not strip zero-width characters,
+  controls, punctuation, or combining marks in the chunker. Tokenizer-specific
+  normalization remains in the tokenizer. Preserve source locations in the
+  extractor's original coordinate system; normalized offsets are never
+  presented as original byte offsets. Maintain a deterministic mapping from
+  normalized scalar ranges back to input segment scalar ranges. If normalization
+  combines scalars, retain the full contributing input range. Do not claim an
+  original byte range unless the extraction location already supplies it.
+- Empty/whitespace-only normalized segments produce no chunk. An oversized
+  single grapheme/word/sentence is split only at Unicode scalar boundaries
+  selected by tokenizer feedback; every split retries the exact tokenizer.
+  If a single scalar plus required special tokens cannot fit, return a
+  structured `UnchunkableInput`/resource outcome, never discard it silently.
+
+### Structure and boundaries
+
+Treat extraction segments as ordered source atoms. Keep paragraphs, PDF pages,
+DOCX paragraphs/headings/table paragraphs, XLSX cells, and PPTX slide
+paragraphs/table cells as hard provenance containers. Do not concatenate
+across pages, worksheets, slides, separate cells, DOCX header/footer parts, or
+unrelated source ranges. Within a compatible container, combine adjacent
+paragraph atoms until the token budget would be exceeded. Sentence boundaries
+are preferred split points, then paragraph boundaries; if no sentence boundary
+fits, split at tokenizer-confirmed token boundaries while preserving exact
+text. A format adapter may expose stronger structure later, but the chunker
+must not infer a heading hierarchy from plain text alone.
+
+Sentence splitting uses a small deterministic rule, not a language model or
+new sentence-detection dependency: recognize `.`, `!`, `?`, and their common
+Unicode sentence-terminal equivalents only when followed by whitespace or
+container end; retain the delimiter with the preceding sentence. Paragraph
+boundaries come from blank-line runs or typed extractor atoms. Abbreviation
+and locale edge cases may remain unsplit; the final token limit still applies.
+
+Retain heading context as a separate typed context path attached to a chunk,
+not duplicated into source text or falsely attributed to the body location.
+For DOCX, a heading is a typed `Heading`/`TableParagraph.heading_level` and
+ancestor data from the extractor. For Markdown and other plain text, heading
+recognition is a deterministic, versioned heuristic and is only enabled when
+the segment's `TextMetadata.language` permits it. PDF headings remain ordinary
+page text unless the extractor provides explicit structure. XLSX worksheet
+name and PPTX slide identity are context metadata sourced from extraction
+metadata. Heading/context tokens count against the same 128-position ceiling;
+the planner elides lower-priority context before body text and records that
+decision in chunk metadata.
+
+### Overlap and source provenance
+
+Overlap is configurable in **tokens**, defaults to zero for the initial
+implementation, and is bounded to at most 32 content tokens and strictly less
+than the chunk's content capacity. Overlap copies only a suffix from the same
+provenance container and never crosses a page, cell, slide, paragraph group,
+or source identity. The next chunk must advance by at least one non-overlap
+token. Reject invalid settings; do not silently clamp them.
+
+Every chunk carries an ordered, deduplicated list of source spans, each pairing
+the original `SourceLocation` with the segment-relative scalar range used.
+When several atoms contribute, the list preserves their order. Repeated
+overlap spans remain explicit. Search results resolve to these locations and
+must not imply byte-accurate highlighting when only logical locations exist.
+The current tokenizer returns token IDs without offsets. M6.C.2 must add a
+bounded tokenizer-owned mapping from token boundaries to normalized scalar
+ranges; it must follow the exact pinned tokenizer normalization/WordPiece
+behavior and pass reference parity. If a reliable range cannot be produced,
+retain the enclosing source location without fabricated sub-segment offsets.
+Existing `SourceLocation` variants are sufficient; no extraction IPC or parser
+contract change is required.
+
+### Identity, revisions and compatibility
+
+Chunk output is deterministic for identical validated input, normalization
+revision, chunker configuration, tokenizer identity and structure metadata.
+Define a document revision from the authorized source identity/observation,
+parser identity, extraction state, ordered segment locations and normalized
+segment content. Define chunk identity from that revision, chunker revision,
+tokenizer fingerprint and stable chunk ordinal/content-span map. Canonical
+serialization and digest choice must be explicit and versioned before M6.D
+persists vectors; no process-random hash or display path may participate.
+
+The compatibility key for any future embedding/vector is the complete M6.B
+model identity (repository/revision, graph digest and quantization), tokenizer
+and vocabulary digests plus implementation revision, text-normalization
+revision, chunker configuration/revision, pooling and normalization revision,
+and output dimension 384. Any key change invalidates affected vectors and
+requires whole-revision re-embedding followed by atomic publication. A failed,
+cancelled, stale-generation or partial pass cannot publish a mixed or partial
+new revision. Document-content change, parser-version change, source
+observation change, or chunk configuration change invalidates old chunk IDs.
+These are M6.D storage contracts, not permission to persist in M6.C.
+
+### Budgets and cancellation
+
+The planner works incrementally over one segment/candidate at a time, checks
+the existing cooperative cancellation token between segments and tokenization
+attempts, and emits a bounded stream/batch rather than retaining a document's
+entire token matrix. Reuse the existing inference `ResourceAdmission` and
+contained worker admission for encoded IDs, padded tensors and outputs. Never
+hold an inference reservation longer than the synchronous request lifecycle.
+Use existing extraction defaults as upstream ceilings (32 MiB decoded/output
+text and 4,096 segments), the inference batch ceiling of eight, and the fixed
+128-token sequence width. M6.C.2 must define explicit validated positive caps
+for total normalized input, output chunks, per-chunk text and retained batch
+bytes, each no greater than the upstream budget that feeds it. Process and
+release one bounded inference batch at a time; do not retain a document's
+complete chunk list or token matrix. Reject before allocation where
+estimable, use checked arithmetic, and return typed cancellation/resource-limit
+results. These limits are per operation; they do not claim an exact parent RSS
+ceiling. Do not add a second global ledger or weaken worker containment.
+
+## Format compatibility
+
+| Format            | Extraction atoms and chunk boundary                                     | Provenance carried                                    |
+| ----------------- | ----------------------------------------------------------------------- | ----------------------------------------------------- |
+| TXT / source text | line/paragraph segments; deterministic sentence splits inside a segment | line range or exact original byte range when supplied |
+| PDF               | page-local text; never join pages                                       | one-based page                                        |
+| DOCX              | paragraphs, headings, table paragraphs, distinct header/footer parts    | paragraph/heading/table coordinates and part identity |
+| XLSX              | cell value/formula/cached-result segments; each cell isolated           | worksheet ID and cell coordinates/role                |
+| PPTX              | slide text, table cells and notes with separate roles                   | slide/shape/table coordinates and text/notes role     |
+
+Compatibility means consuming the existing typed extractor output without
+flattening away its locations, not increasing format support or claiming
+complete extraction fidelity. Partial and unsupported coverage remains visible.
+
+## Tokenizer edge cases and acceptance
+
+The historical M6.B audit reported three mismatches outside its 840-input
+baseline: `[MASK]`, `«hello»`, and `a` + U+200B + `b`. The existing tokenizer
+regressions passed before M6.C.2 changes. A fresh read-only comparison of the
+current executable against Hugging Face `tokenizers` 0.22.2 passed all 840
+frozen inputs and ten edge probes, including the three historical mismatches.
+The earlier report is preserved as historical evidence; its unresolved-defect
+wording no longer describes the current implementation. The pinned model and
+tokenizer assets were not changed. Each emitted chunk is independently encoded
+and checked against tokenizer-owned counts and IDs; disagreement fails closed.
+
+### M6.C.2 foundation implemented
+
+`recalldesk-inference::tokenizer::MiniLmTokenizer::count_with_offsets` is the
+bounded authority for a complete candidate. Its implementation revision is
+`minilm-wordpiece-count-offsets-v1`. It accepts at most 8 KiB UTF-8, returns
+content IDs and tokenizer-normalized scalar ranges, and rejects above
+126 content tokens. The existing encoder independently verifies every final
+chunk at 2–128 positions, including `[CLS]` and `[SEP]`; no truncation occurs.
+Literal `[PAD]` maps to ID 0 under the pinned tokenizer, so chunking rejects
+it as active content under the existing embedding batch contract.
+Exact input scalar and UTF-8 byte offsets are returned only for one-to-one
+tokenizer mapping. Changed case, removed controls or combining marks, and
+other lossy paths return a containing scalar range with no exact byte offset.
+
+`recalldesk-inference::chunking::stream_text_chunks` is a pure, synchronous
+single-container foundation. It converts CRLF/CR to LF and normalizes to NFC.
+Its revisions are `nfc-lf-v1` and `minilm-single-container-v1`. Chunk records
+distinguish normalized scalar/UTF-8 positions from source scalar
+provenance. When normalization changes the input, each chunk conservatively
+retains the full containing source scalar range and no source byte range.
+This avoids fabricated highlights until M6.C.3 supplies a finer source map.
+It emits one chunk at a time to a caller-owned sink; sink retention and
+publication remain caller responsibilities.
+
+Per operation caps are 1 MiB source and normalized text, 8 KiB final chunk
+text/count input, 1,024 emitted chunks, 32,768 tokenization attempts, 64 MiB
+cumulative candidate/tokenization bytes, 16 MiB estimated planner workspace
+budget, and 256 KiB for one retained chunk record. Overlap defaults to zero
+and rejects settings above 32 content tokens. A chunk advances past the prior
+end or fails with a typed cancellation/resource/request error. These are
+operation caps, not a process RSS bound or authorization for personal data.
+
+M6.C.1 is accepted when this document defines: 128-token special-inclusive
+limits with no truncation; deterministic sentence/paragraph/structure rules;
+bounded overlap; typed source spans; stable revision and compatibility keys;
+invalidation; Unicode and oversized-input behavior; cooperative cancellation
+and bounded processing; the supported extraction-format mapping; and explicit
+production/persistence boundaries. Those decisions are recorded above.
+
+## M6.C staged implementation acceptance
+
+The current M6.C.2 foundation covers tokenizer contracts and single-container
+splitting. Structure-aware format fixtures and source identities belong to
+M6.C.3; worker integration and publication guards belong to later tasks.
+
+- Same fixture and configuration produce byte-identical ordered chunk
+  metadata, text, token IDs, spans and identities across repeated runs.
+- Every encoded input is 2–128 tokens including special tokens; an input over
+  the limit is split or returns a structured failure, never truncated.
+- Reference parity covers all 840 frozen cases and the three known mismatches,
+  added-token literals, combining forms, astral text, CJK, punctuation,
+  zero-width/control characters, long unbroken strings and special tokens at
+  boundaries. Token IDs and scalar offsets are tested together; offsets must
+  cover the represented normalized text monotonically without crossing source
+  segment boundaries.
+- Sentence/paragraph/heading context and format boundaries are tested, as are
+  zero/max overlap, invalid overlap, source-span union and overlap provenance.
+- Revision changes caused by content, parser, observation, normalization,
+  tokenizer, model or chunker configuration invalidate the appropriate chunk
+  and vector compatibility identity; stale/cancelled work cannot publish.
+- Synthetic fixtures cover TXT, PDF, DOCX, XLSX and PPTX; no personal source is
+  read. Resource exhaustion and cancellation stop work promptly and expose a
+  structured partial/limited outcome.
+- Contained inference receives only chunks within the pinned contract and
+  returns the already validated finite normalized 384-vector. No frontend
+  command, production model path, permanent database write, new dependency or
+  vector-store implementation is part of M6.C.2.
+
+## Ownership and sequence
+
+1. **M6.C.2 tokenizer parity gate:** extend the existing developer/reference
+   audit fixtures and define the versioned normalization/tokenizer behavior;
+   retain fail-closed behavior for unresolved cases.
+2. **M6.C.3 extraction adapter and typed planner:** app-owned pure chunk
+   contracts, stable canonical identity, deterministic segmentation,
+   source-span mapping and bounded overlap; synthetic format fixtures only.
+3. **M6.C.4 cancellation/resource integration:** stream bounded chunk batches
+   through existing `ResourceAdmission` and `ReusableInferenceWorker`; reject
+   stale generations and discard unpublished work on failure.
+4. **M6.C.5 review/readiness:** security and compatibility review, exact
+   acceptance record and M6.D handoff. No database schema or production
+   activation until a separately authorized M6.D task.
+
+Module ownership: `recalldesk-extractor` owns extraction fidelity and source
+coordinates; `recalldesk-inference` owns tokenization, token validation and
+contained embeddings; `recalldesk-app` owns orchestration, chunk planning,
+generation/cancellation and compatibility DTOs; `recalldesk-database` remains
+the sole future owner of persistent document revisions and vectors. M6.C must
+not broaden any of these trust boundaries.

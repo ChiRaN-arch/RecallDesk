@@ -52,6 +52,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let encoding = tokenizer
             .encode_batch(&[text], &ledger, &cancellation)
             .map_err(|e| format!("{e:?}"))?;
+        let counted = tokenizer
+            .count_with_offsets(text, &cancellation)
+            .map_err(|e| format!("{e:?}"))?;
+        if encoding.input_ids[0][..counted.count]
+            != std::iter::once(101)
+                .chain(counted.offsets.iter().map(|offset| offset.id))
+                .chain(std::iter::once(102))
+                .collect::<Vec<_>>()
+        {
+            return Err("counted token IDs differ from encoded IDs".into());
+        }
         println!(
             "{{\"input_ids\":{:?},\"attention_mask\":{:?},\"token_type_ids\":{:?}}}",
             encoding.input_ids[0], encoding.attention_mask[0], encoding.token_type_ids[0]

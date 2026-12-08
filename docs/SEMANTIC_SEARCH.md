@@ -10,6 +10,11 @@ is used only through the contained debug/test-hook path. No production model
 artifact, database migration, personal indexing, production activation, or
 additional external dependency is authorized by this prototype selection.
 
+M6.C.1 defines the architecture-only
+[chunking contracts](SEMANTIC_CHUNKING.md), including the 128-token
+special-inclusive ceiling, extraction provenance, revision compatibility,
+historical tokenizer mismatch evidence and implementation gates.
+
 ## M6.B.1 runtime foundation
 
 The independent crate validates a versioned model identity, trusted-manifest
@@ -2166,7 +2171,9 @@ parity audit used Hugging Face `tokenizers` 0.22.2 as a reference tool, not an
 application dependency. This evidence does not establish universal tokenizer
 parity: all 840 frozen inputs matched IDs, masks and type IDs, while three of
 six out-of-baseline probes differed (`[MASK]`, `«hello»`, and `a` + U+200B +
-`b`). Those edge cases remain unfixed and no broader language claim follows.
+`b`). This sentence records the historical audit result. Subsequent tokenizer
+regressions and the M6.C.2 read-only rerun pass all three edge cases, as well
+as all 840 frozen inputs; this does not establish universal language parity.
 
 #### Runtime, licensing, and selection rationale
 
@@ -2282,12 +2289,14 @@ versioned re-embedding and atomic publication/invalidation; a failed or
 cancelled re-embedding must not publish a partial new vector set.
 
 M6.C must accept validated typed extraction segments, create deterministic
-tokenizer-aware chunks bounded to 128 tokens including special tokens, preserve
-bounded overlap and one-to-one source provenance, and propagate cancellation.
+tokenizer-aware chunks bounded to 128 tokens including special tokens,
+preserve bounded overlap and ordered source-span provenance, and propagate
+cancellation.
 It must not read document files in the frontend. The inference boundary
 receives bounded chunk text/token inputs and returns validated finite,
 normalized 384-dimensional vectors; it does not authorize paths or publish
-vectors.
+vectors. The [semantic chunking](SEMANTIC_CHUNKING.md) document defines the
+architecture and M6.C.2 acceptance criteria.
 
 M6.D must use a new historical-safe SQLite migration and include source
 claim/observation plus the full model, tokenizer, chunker, pooling and

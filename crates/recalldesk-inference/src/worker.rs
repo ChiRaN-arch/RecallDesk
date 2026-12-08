@@ -14,13 +14,12 @@ use recalldesk_worker::{
     },
     trust::VerifiedWorker,
 };
+#[cfg(all(windows, feature = "onnx-runtime"))]
+use std::sync::{Arc, atomic::AtomicBool};
 use std::{
     ffi::OsString,
     io::{self, Read, Write},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -46,7 +45,7 @@ pub mod minilm_read_probe;
 #[path = "minilm_sync_probe.rs"]
 pub mod minilm_sync_probe;
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "onnx-runtime"))]
 fn sampled_working_set(pid: u32) -> Option<u64> {
     use windows_sys::Win32::{
         Foundation::CloseHandle,

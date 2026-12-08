@@ -5,6 +5,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+pub mod chunking;
 pub mod minilm;
 #[cfg(all(windows, feature = "onnx-runtime"))]
 mod minilm_tensor;

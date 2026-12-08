@@ -313,6 +313,7 @@ fn valid_appcontainer_sid(value: &str) -> bool {
         })
 }
 
+#[cfg(feature = "onnx-runtime")]
 pub(crate) fn verify_staged_model(bytes: &[u8]) -> Result<(), Error> {
     if bytes.len() != MODEL_BYTES as usize
         || Sha256::digest(bytes).as_slice() != digest(MODEL_SHA256)
