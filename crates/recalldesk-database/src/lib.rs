@@ -9,6 +9,9 @@ mod migrations;
 mod path;
 mod query;
 mod resource_budget;
+#[cfg(test)]
+mod semantic_publication;
+pub mod vector_codec;
 
 pub use authorized_read::{AuthorizedRead, AuthorizedReadMetadata};
 pub use content::{

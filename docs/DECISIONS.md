@@ -336,6 +336,26 @@ normalization. Atomic completeness/count checks, invalidation services, vector
 encoding and scanning remain deferred. Scan performance budgets above remain
 NOT_MEASURED until the later exact-search measurement task, not schema work.
 
+M6.D.3 adds the reusable `recalldesk_database::vector_codec` module without
+changing migration 5. Encoding accepts exactly 384 finite Float32 components;
+decoding accepts exactly 1536 bytes with schema version 1, `f32le`, and dimension
+384. Both validate a positive squared L2 norm with absolute error <=0.01 from
+1.0, matching the parent `Embeddings::validate` contract. This is a squared-norm
+tolerance, not a tolerance of 0.01 on the square root. The worker's preliminary
+norm check is followed by this stricter parent check. Document inference reuses
+the codec validator through its existing database dependency; the general
+inference contract remains dimension-generic.
+
+Fixed-order Float64 accumulation safely represents squares of all finite
+Float32 components and their 384-element sum without overflow or underflow.
+The codec uses fixed-size stack arrays and explicit little-endian conversion,
+preserving component bits, including signed zero and accepted subnormals. It
+does not normalize or repair data. Typed errors distinguish dimensions, BLOB
+length, encoding/schema metadata, nonfinite components, zero norm and invalid
+normalization. Representation validation does not establish model compatibility,
+extraction fidelity, authorization or atomic publication; those checks remain
+required at their later service boundaries.
+
 D.5 completed the original minimum of 100 measured warm requests per profile
 across at least three runs: the D.4.B.3 bundle was admitted as run one only
 after its full source, executable, artifact, host and workload fingerprints

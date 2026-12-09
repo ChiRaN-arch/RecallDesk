@@ -220,17 +220,8 @@ fn complete_input(chunk: &DocumentChunk) -> Result<String, DocumentInferenceErro
 }
 
 fn validate_values(values: &[f32]) -> Result<(), DocumentInferenceError> {
-    if values.len() != 384 || values.iter().any(|value| !value.is_finite()) {
-        return Err(DocumentInferenceError::InvalidEmbedding);
-    }
-    let norm = values
-        .iter()
-        .map(|value| f64::from(*value).powi(2))
-        .sum::<f64>();
-    if !norm.is_finite() || (norm - 1.0).abs() > 0.01 {
-        return Err(DocumentInferenceError::InvalidEmbedding);
-    }
-    Ok(())
+    recalldesk_database::vector_codec::validate(values)
+        .map_err(|_| DocumentInferenceError::InvalidEmbedding)
 }
 
 /// All output stays provisional until planning, every response and the final
@@ -481,6 +472,34 @@ fn infer_inner(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn vector_codec_matches_parent_embedding_validation() {
+        use recalldesk_database::vector_codec::{self, DIMENSIONS};
+        let manifest = recalldesk_inference::minilm::pinned_manifest();
+        for x in [
+            0.0_f32,
+            0.5,
+            0.994,
+            0.996,
+            1.0,
+            1.004,
+            1.006,
+            f32::MAX,
+            f32::NAN,
+            f32::INFINITY,
+        ] {
+            let mut values = vec![0.0; DIMENSIONS];
+            values[0] = x;
+            let expected = recalldesk_inference::Embeddings {
+                model: manifest.identity.clone(),
+                vectors: vec![values.clone()],
+            }
+            .validate(&manifest, 1)
+            .is_ok();
+            assert_eq!(vector_codec::validate(&values).is_ok(), expected);
+            assert_eq!(super::validate_values(&values).is_ok(), expected);
+        }
+    }
     use super::*;
     use recalldesk_extractor::{
         AuthorizedSourceIdentity, DocumentPartId, DocumentPartLocation, ExtractionStatistics,
