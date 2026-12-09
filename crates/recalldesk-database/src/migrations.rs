@@ -1,6 +1,23 @@
 use crate::Result;
 use rusqlite::Connection;
 
+// Additive and inert: no semantic mutation API is enabled by this migration.
+pub(crate) fn migrate_semantic(conn: &mut Connection) -> Result<()> {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version >= 5 {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    tx.execute_batch(include_str!("semantic_schema.sql"))?;
+    tx.execute(
+        "INSERT INTO schema_migrations(version,applied_ms) VALUES(5,?1)",
+        [super::database::now_ms()?],
+    )?;
+    tx.pragma_update(None, "user_version", 5)?;
+    tx.commit()?;
+    Ok(())
+}
+
 // Migration 1 remains the historical M2 schema. These indexes directly cover
 // authoritative columns, so no separate search table can become stale.
 pub(crate) fn migrate_search(conn: &mut Connection) -> Result<()> {
@@ -87,4 +104,123 @@ pub(crate) fn migrate_content_claims(conn: &mut Connection) -> Result<()> {
     tx.pragma_update(None, "user_version", 4)?;
     tx.commit()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod semantic_tests {
+    use super::*;
+
+    fn historical(version: i64) -> Connection {
+        let mut c = Connection::open_in_memory().unwrap();
+        c.execute_batch(include_str!("../tests/fixtures/m2_schema.sql"))
+            .unwrap();
+        c.execute_batch("PRAGMA foreign_keys=ON; INSERT INTO roots VALUES(1,x'01','synthetic',1,0,1); INSERT INTO sessions(id,root_id,state) VALUES(1,1,'completed'); INSERT INTO files(id,path,display_path,filename,display_filename,search_filename,size,kind,hidden,read_only) VALUES(1,x'01','synthetic',x'01','synthetic','synthetic',1,'file',0,0); INSERT INTO memberships VALUES(1,1,1);").unwrap();
+        if version >= 2 {
+            migrate_search(&mut c).unwrap();
+        }
+        if version >= 3 {
+            migrate_content(&mut c).unwrap();
+            c.execute_batch("INSERT INTO content_sources VALUES(1,1,1,1,0,1,NULL,NULL,'completed','synthetic',''); INSERT INTO content_segments VALUES(1,1,0,'preservedtoken','line',x'01',1);").unwrap();
+        }
+        if version >= 4 {
+            migrate_content_claims(&mut c).unwrap();
+        }
+        c
+    }
+
+    #[test]
+    fn semantic_historical_and_idempotent() {
+        for version in 1..=4 {
+            let mut c = historical(version);
+            migrate_search(&mut c).unwrap();
+            migrate_content(&mut c).unwrap();
+            migrate_content_claims(&mut c).unwrap();
+            migrate_semantic(&mut c).unwrap();
+            migrate_semantic(&mut c).unwrap();
+            assert_eq!(
+                c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                5
+            );
+            assert_eq!(
+                c.query_row("SELECT count(*) FROM files", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                1
+            );
+            assert_eq!(c.query_row("SELECT count(*) FROM content_segments_fts WHERE content_segments_fts MATCH 'preservedtoken'", [], |r| r.get::<_, i64>(0)).unwrap(), i64::from(version >= 3));
+        }
+    }
+
+    #[test]
+    fn semantic_failure_rolls_back() {
+        let mut c = historical(4);
+        c.execute_batch("CREATE TABLE embedding_chunks(collision INTEGER)")
+            .unwrap();
+        assert!(migrate_semantic(&mut c).is_err());
+        assert_eq!(
+            c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            4
+        );
+        assert_eq!(
+            c.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name='semantic_generations'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            c.query_row(
+                "SELECT count(*) FROM schema_migrations WHERE version=5",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        c.execute_batch("DROP TABLE embedding_chunks").unwrap();
+        migrate_semantic(&mut c).unwrap();
+    }
+
+    #[test]
+    fn semantic_constraints() {
+        let mut c = historical(4);
+        migrate_semantic(&mut c).unwrap();
+        c.execute_batch("INSERT INTO semantic_generations VALUES(1,1)")
+            .unwrap();
+        let set = "INSERT INTO embedding_sets VALUES(1,1,1,1,0,1,NULL,NULL,1,zeroblob(32),zeroblob(32),'validated','compatible',1,'f32le',384,'complete')";
+        c.execute_batch(set).unwrap();
+        assert!(c.execute_batch(set).is_err());
+        assert!(
+            c.execute_batch("UPDATE embedding_sets SET source_claim_generation=2")
+                .is_err()
+        );
+        assert!(
+            c.execute_batch("UPDATE semantic_generations SET generation=0")
+                .is_err()
+        );
+        for length in [0, 1535, 1537] {
+            assert!(c.execute("INSERT INTO embedding_chunks VALUES(1,1,0,'line',x'01',1,zeroblob(32),zeroblob(?1))", [length]).is_err());
+        }
+        let chunk =
+            "INSERT INTO embedding_chunks VALUES(1,1,0,'line',x'01',1,zeroblob(32),zeroblob(1536))";
+        c.execute_batch(chunk).unwrap();
+        assert!(c.execute_batch("INSERT INTO embedding_chunks SELECT 2,set_id,ordinal,location_kind,location_data,location_version,text_digest,vector FROM embedding_chunks").is_err());
+        assert!(
+            c.execute_batch("UPDATE embedding_chunks SET set_id=999")
+                .is_err()
+        );
+        c.execute_batch(
+            "UPDATE semantic_generations SET generation=2; DELETE FROM semantic_generations",
+        )
+        .unwrap();
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM embedding_chunks", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
 }

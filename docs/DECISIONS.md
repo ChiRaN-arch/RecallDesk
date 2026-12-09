@@ -320,6 +320,22 @@ until M6.D.2 supplies reproducible synthetic runs. Retain the implementation
 sequence: schema/contracts, atomic publication/invalidation, bounded exact
 search, then hybrid integration and benchmark. M6.D.1 is architecture only.
 
+M6.D.2 implements database migration 5; the exact DDL is
+[`semantic_schema.sql`](../crates/recalldesk-database/src/semantic_schema.sql).
+It adds `semantic_generations`, `embedding_sets`, and `embedding_chunks`.
+The generation counter is separate from extraction `content_claims`: advancing
+it preserves an old complete set while a replacement is prepared. Insert/update
+triggers require the current generation; the later publication service must
+recheck observation, enabled membership and extraction validation. It owns counter
+allocation and checked advancement; no public semantic mutation API is enabled.
+Source-byte and extraction-content SHA-256 columns remain separate assertions
+until validated by that service. Location payloads preserve the existing typed
+discriminator and version; payload decoding and fidelity checks remain later work.
+SQLite checks blob type/length and encoding metadata, not Float32 finiteness or
+normalization. Atomic completeness/count checks, invalidation services, vector
+encoding and scanning remain deferred. Scan performance budgets above remain
+NOT_MEASURED until the later exact-search measurement task, not schema work.
+
 D.5 completed the original minimum of 100 measured warm requests per profile
 across at least three runs: the D.4.B.3 bundle was admitted as run one only
 after its full source, executable, artifact, host and workload fingerprints
