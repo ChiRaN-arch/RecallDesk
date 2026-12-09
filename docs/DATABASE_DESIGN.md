@@ -12,6 +12,18 @@ The direct dependency is `rusqlite` with bundled SQLite; it avoids a system SQLi
 
 ## Schema and migrations
 
+For the later semantic lane, migration 5 is the implemented historical schema.
+The documentation-only [M6.D.6.B audit](M6D6_EVIDENCE_AUDIT.md) identifies missing
+durable receipt evidence; its [proposed migration 6](M6D6_LIFECYCLE.md) adds four
+sidecars without rewriting discovery, content, FTS5 or migration 5. The proposal
+specifies a database-wide nonreused generation allocator, policy epoch, per-file
+invalidation state and versioned set/chunk evidence. Supported authority changes
+must invalidate in the same transaction. Legacy semantic rows receive no invented
+evidence and stay ineligible. Implementation/version-dispatch changes and actual
+restart acceptance are deferred to D.6.C; private managed storage remains a
+prerequisite for any future production persistence. The historical description
+below is not an assertion that this proposed migration is already installed.
+
 `PRAGMA user_version` and `schema_migrations` track the historical M2 initial migration (version 1) and the M3 filename-index migration (version 2). `PRAGMA application_id=0x52444332` identifies RecallDesk metadata databases. Identity and migration tracking are checked before changing journal mode on an existing database. Schema creation, application identity and the initial version update share a transaction. Migration 2 creates the two filename indexes and records its version transactionally, preserving metadata. A newer version, a foreign application ID, or a non-empty unversioned database is rejected. Pre-review experimental version-1 databases without this application ID are also rejected without automatic adoption or deletion. There are no fictional historical migrations or automatic downgrades. Application IDs identify a format, not authenticity.
 
 - `roots`: internal integer ID; unique native path blob; display path; depth, hidden and enabled settings. Registration is an explicit local authorization record, not an operating-system privilege. Duplicate native paths return the existing ID without changing its settings.

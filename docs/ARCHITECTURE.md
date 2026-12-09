@@ -2,6 +2,15 @@
 
 ## V1.0 direction and boundaries
 
+M6.D.6.B audits the durable semantic evidence gap and proposes an additive
+migration 6 with versioned receipts, bounded deterministic identity/provenance
+reconstruction and database-owned claim/invalidation barriers. See the
+[field-level evidence audit](M6D6_EVIDENCE_AUDIT.md) and
+[schema, transaction lifecycle and D.6.C acceptance plan](M6D6_LIFECYCLE.md).
+Migration 5 remains historical and unchanged; legacy unverifiable vectors stay
+ineligible. This is documentation only: event wiring, schema implementation and
+restart acceptance remain D.6.C work, with production persistence still gated.
+
 The [V1.0 product scope](PRD.md) extends authorized search across supported text, image, audio and video content. M5 owns full-text retrieval; M6 owns local embeddings and hybrid retrieval; M8 and M9 own media-specific observations; M10 owns project-level context. M7 presents these capabilities through a universal quick-search launcher, intelligent previews and bounded natural-language filters. M11 consumes their authorized signals for file relationships, versions, collections, offline-drive history, observed activity and local ranking. Each result must retain source identity, observation/provenance, coverage and limit state. Derived similarity, versions and activity are evidence-based suggestions, not proof of current file state.
 
 New analysis belongs behind Tauri-independent services and the existing database-owned authorization boundary. Future schemas need new migrations; candidate selection must enforce enabled-root membership before limits. Native path blobs remain identity. Work stays bounded, cancellable and resource-adaptive, with CPU-only operation and optional acceleration. Original user files remain read-only; offline-drive memory is retained local observation subject to user controls. Production persistence still requires its managed-storage gate and separate milestone authorization.

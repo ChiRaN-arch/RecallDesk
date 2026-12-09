@@ -336,6 +336,44 @@ normalization. Atomic completeness/count checks, invalidation services, vector
 encoding and scanning remain deferred. Scan performance budgets above remain
 NOT_MEASURED until the later exact-search measurement task, not schema work.
 
+### M6.D.6.B durable semantic evidence and lifecycle decision
+
+**Decision (architecture only):** migration 5 remains unchanged. Its stored
+digests and complete-state label cannot reconstruct the process-local D.4
+receipt. The [field-level audit](M6D6_EVIDENCE_AUDIT.md) and
+[proposed migration 6 / lifecycle contract](M6D6_LIFECYCLE.md) define four additive
+sidecars: singleton policy/global generation authority, per-file lifecycle state,
+versioned publication receipts and per-chunk identity/input/vector evidence.
+This is the forward design for D.6.C, not an installed migration or D.6 acceptance.
+
+Preserve D.4's conservative eligibility: a newly committed claim makes an older
+set ineligible while replacement is prepared. Add a nonreused database-wide
+generation high-water mark to prevent file-ID reuse from reviving claims, and
+a policy epoch to prevent compatibility/authorization A→B→A resurrection.
+Discovery, content revision/claim, session and authorization changes must share
+the transaction that advances their semantic barrier; separate ordered calls
+are insufficient. Large root invalidations may atomically advance the policy
+epoch, conservatively invalidating all semantic work without unbounded fan-out.
+
+New receipts preserve the missing v1 revision preimage metadata, expected count,
+deterministic chunk IDs and typed provenance. Reconstruct by validating current
+authoritative content and replaying the pinned planner/tokenizer, without source
+reads or inference. Keep existing extracted text as the only body-text store;
+derive heading/body/token inputs transiently. Exact warnings and ordered format
+metadata are necessary for current v1 identities and must fit bounded admission.
+Reject unsupported/unavailable evidence rather than silently changing identities.
+
+Never fabricate migration-5 receipts or infer extraction fidelity from source
+hashes. Legacy semantic rows remain ineligible; bounded derived-row cleanup or
+explicit authorized reindexing is required. Persisted hashes and deterministic
+replay validate consistency under a trusted writer, not cryptographic authenticity
+or resistance to hostile whole-database rollback. Interrupted claims are abandoned
+and invalidated after reopen; published receipts reconstruct read evidence, not
+publishing capabilities. Permanent production persistence and inference remain
+separately gated. The D.6.C acceptance matrix includes restart, crash, transaction,
+identity/provenance corruption, concurrency, historical migration and resource
+checks; none is claimed executed by this documentation change.
+
 M6.D.3 adds the reusable `recalldesk_database::vector_codec` module without
 changing migration 5. Encoding accepts exactly 384 finite Float32 components;
 decoding accepts exactly 1536 bytes with schema version 1, `f32le`, and dimension
