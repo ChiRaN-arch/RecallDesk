@@ -212,6 +212,114 @@ Publication must be atomic, invalidation must cover changed/disabled/removed
 roots and stale generations, and synthetic-mode data remains in memory and
 isolated. No permanent production persistence is authorized by this decision.
 
+### M6.D.1 vector storage and exact search architecture
+
+**Decision:** Store one complete embedding set per document revision in the
+existing SQLite database. Keep the first search implementation as bounded exact
+cosine scanning. Do not add a vector extension, ANN index, external service or
+quantization until measured limits require one.
+
+Add a versioned migration after schema version 4. It must only add tables and
+indexes; it must not rebuild discovery tables, alter FTS5 objects, or reinterpret
+historical migration rows. The proposed normalized tables are:
+
+```sql
+embedding_sets(
+  id INTEGER PRIMARY KEY,
+  file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  root_id INTEGER NOT NULL,
+  session_id INTEGER NOT NULL,
+  observation_id INTEGER NOT NULL,
+  source_size INTEGER NOT NULL,
+  modified_s INTEGER,
+  modified_ns INTEGER,
+  source_claim_generation INTEGER NOT NULL,
+  extraction_content_digest BLOB NOT NULL,
+  extraction_validation_identity TEXT NOT NULL,
+  compatibility_identity TEXT NOT NULL,
+  schema_version INTEGER NOT NULL CHECK(schema_version=1),
+  encoding TEXT NOT NULL CHECK(encoding='f32le'),
+  dimensions INTEGER NOT NULL CHECK(dimensions=384),
+  state TEXT NOT NULL CHECK(state='complete'),
+  UNIQUE(file_id,compatibility_identity),
+  FOREIGN KEY(root_id,file_id) REFERENCES memberships(root_id,file_id) ON DELETE CASCADE,
+  FOREIGN KEY(session_id,root_id) REFERENCES sessions(id,root_id)
+);
+embedding_chunks(
+  id INTEGER PRIMARY KEY,
+  set_id INTEGER NOT NULL REFERENCES embedding_sets(id) ON DELETE CASCADE,
+  ordinal INTEGER NOT NULL,
+  location_kind TEXT NOT NULL,
+  location_data BLOB NOT NULL,
+  location_version INTEGER NOT NULL CHECK(location_version=1),
+  text_digest BLOB NOT NULL,
+  vector BLOB NOT NULL CHECK(length(vector)=1536),
+  UNIQUE(set_id,ordinal)
+);
+```
+
+`f32le` means exactly 384 IEEE-754 binary32 values serialized least-significant
+byte first (1536 bytes); schema and compatibility identities are mandatory and
+unknown versions/identities fail closed. Validate finiteness, nonzero norm,
+normalization tolerance and payload length both before write and after read.
+Compatibility identity canonically covers model artifact digest, tokenizer,
+embedding dimension, pooling, normalization, chunker and text-normalization
+revisions. Preserve source-byte identity separately from validated extraction
+content identity. A caller-provided digest is only an asserted value; database
+publication must bind it to the extraction result and source observation the
+database itself validated, and must never treat a digest alone as proof that
+extraction faithfully represents source bytes.
+
+The database owns monotonically increasing per-file claim generations. Begin
+work by checking current enabled-root membership, latest discovery observation,
+source size/timestamps, and claim generation, then increment the claim in a
+short transaction and return an opaque claim token. Build chunks/vectors outside
+the write transaction under existing `ResourceBudget`/ledger reservations.
+Publish in one transaction: recheck token, generation, membership, root enabled
+state, observation and compatibility; insert the set and every chunk; verify
+expected chunk count and contiguous ordinals; atomically make the set visible
+and remove superseded incompatible sets. Any insert error, cancellation,
+validation failure, stale claim or count mismatch rolls back, leaving the prior
+complete set untouched. File modification, deletion, root disable/removal,
+parser/extraction invalidation and compatibility changes advance claims or
+remove affected sets transactionally. FTS5 data and discovery rows are preserved.
+
+Persistent writes are allowed only through the existing Rust-owned
+`ManagedStorage` authorization boundary after explicit milestone enablement;
+M6.D.2 remains synthetic/in-memory only. Temporary staging and SQLite WAL/SHM
+remain inside that authorized directory. Retention is limited to the current
+complete compatible set; no raw extracted text, source path, or abandoned
+partial set is retained. Synthetic fixtures remain isolated and only owned
+fixtures may be cleaned.
+
+Exact search scans only authorized, current, complete compatible sets after
+enabled-root and observation membership predicates. Bound active vectors to
+20,000, K to 100, query bytes and scan work using the shared resource ledger;
+check cancellation between rows and account for query vector, decode buffers,
+candidate heap and ordering workspace. Score normalized vectors with cosine
+(dot product), reject corrupt rows rather than silently ranking them, and sort
+by descending score then stable `(file_id, chunk_ordinal, chunk_id)` ascending.
+Return explicit limited/LastObserved coverage when limits or stale metadata
+prevent a complete scan. Preserve chunk location and extraction provenance in
+results so a later hybrid layer can fuse exact vector candidates with existing
+FTS5 candidates (for example bounded reciprocal-rank fusion) without conflating
+their scores.
+
+Acceptance remains prototype-only: synthetic migration tests must prove old
+discovery and FTS5 rows/search survive upgrades; transaction fault injection at
+each publication boundary must prove rollback and preservation of the previous
+set; cancellation, stale claims, concurrent writers, deletion/root disable and
+compatibility invalidation must fail closed. Fixtures cover valid vectors,
+ties, duplicates, zero/nonfinite values, truncation/oversize, wrong encoding,
+schema and compatibility mismatch, and source-byte versus extraction-content
+identity disagreement. Measure authorized SQLite read, decode, cosine scoring,
+ordering and peak ledger reservation together for 1k/5k/20k vectors at K=10/50/100;
+proposed gates are p95 <=100 ms at 20k and <=32 MiB logical vector payload,
+with the database/page overhead reported separately. These are NOT_MEASURED
+until M6.D.2 supplies reproducible synthetic runs. Retain the implementation
+sequence: schema/contracts, atomic publication/invalidation, bounded exact
+search, then hybrid integration and benchmark. M6.D.1 is architecture only.
+
 D.5 completed the original minimum of 100 measured warm requests per profile
 across at least three runs: the D.4.B.3 bundle was admitted as run one only
 after its full source, executable, artifact, host and workload fingerprints
