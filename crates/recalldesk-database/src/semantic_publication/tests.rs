@@ -1,7 +1,7 @@
 use super::*;
 use crate::migrations;
 
-fn initialize(c: &mut Connection) {
+pub(super) fn initialize(c: &mut Connection) {
     c.execute_batch(include_str!("../../tests/fixtures/m2_schema.sql"))
         .unwrap();
     c.execute_batch("PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;
@@ -31,7 +31,7 @@ fn fixture() -> (Connection, Arc<ValidatedDocument>, DocumentResult) {
 // The only receipt constructor: fixed, known synthetic extraction/identity
 // evidence. These constants are assertions of this trusted fixture, not hashes
 // of personal bytes and not an extraction-fidelity proof.
-fn document(c: &Connection) -> Arc<ValidatedDocument> {
+pub(super) fn document(c: &Connection) -> Arc<ValidatedDocument> {
     Arc::new(ValidatedDocument {
         observation: observe(c, 1, 1).unwrap(),
         revision: [1; 32],
@@ -54,7 +54,7 @@ fn document(c: &Connection) -> Arc<ValidatedDocument> {
     })
 }
 
-fn result(d: &ValidatedDocument) -> DocumentResult {
+pub(super) fn result(d: &ValidatedDocument) -> DocumentResult {
     let mut unit = [0.0; vector_codec::DIMENSIONS];
     unit[0] = 1.0;
     DocumentResult {
@@ -452,7 +452,7 @@ fn retained_result_capacity_and_receipt_uniqueness_are_bounded() {
 // Explicitly authorized, owned disposable SQLite WAL fixture. No production
 // Database::open path or global configuration is changed. TempDir only removes
 // the directory it created after all connections have been dropped.
-fn disk_fixture() -> (
+pub(super) fn disk_fixture() -> (
     tempfile::TempDir,
     Connection,
     Connection,

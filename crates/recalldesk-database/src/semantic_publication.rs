@@ -486,3 +486,7 @@ fn publish(
 
 #[cfg(test)]
 mod tests;
+
+// Child module shares private laboratory receipts without exporting a production
+// mutation API or treating schema digests as reconstructed validation evidence.
+mod semantic_search;
