@@ -490,3 +490,6 @@ mod tests;
 // Child module shares private laboratory receipts without exporting a production
 // mutation API or treating schema digests as reconstructed validation evidence.
 mod semantic_search;
+
+// M6.D.6 lifecycle operations remain private to synthetic database tests.
+mod semantic_lifecycle;

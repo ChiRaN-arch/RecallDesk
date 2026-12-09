@@ -2,7 +2,7 @@ use super::super::tests::{disk_fixture, document, initialize, result};
 use super::super::{Boundary as PublicationBoundary, ChunkEvidence, claim, publish};
 use super::*;
 
-fn unit(axis: usize, value: f32) -> [f32; 384] {
+pub(in crate::semantic_publication) fn unit(axis: usize, value: f32) -> [f32; 384] {
     let mut v = [0.0; 384];
     v[axis] = value;
     v
@@ -22,7 +22,7 @@ fn vector(seed: usize) -> [f32; 384] {
     }
     v
 }
-fn connection() -> Connection {
+pub(in crate::semantic_publication) fn connection() -> Connection {
     let mut c = Connection::open_in_memory().unwrap();
     initialize(&mut c);
     c
@@ -66,7 +66,11 @@ fn prepare(
     let token = claim(c, d, &CancellationToken::default()).unwrap();
     (token, r)
 }
-fn publish_values(c: &mut Connection, file: i64, values: &[[f32; 384]]) -> Claim {
+pub(in crate::semantic_publication) fn publish_values(
+    c: &mut Connection,
+    file: i64,
+    values: &[[f32; 384]],
+) -> Claim {
     let (token, r) = prepare(c, file, values);
     publish(c, &token, &r, &CancellationToken::default(), |_, _| Ok(())).unwrap();
     token
