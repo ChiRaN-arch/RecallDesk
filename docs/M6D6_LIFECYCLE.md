@@ -1,11 +1,63 @@
 # M6.D.6 semantic lifecycle and durable evidence architecture
 
+## M6.D.6.E database-owned event integration (synthetic scope)
+
+The database owner now calls `semantic_events` inside the transaction that owns
+each authoritative change. Version-6 schema and migrations 1–6 are unchanged.
+The event helper is private and does not expose semantic persistence to the
+desktop or personal-document paths. A file barrier consumes `high_water + 1`
+with checked arithmetic, advances the generation, writes an invalidated state
+and watermark at that generation, and removes its set (including receipt and
+chunk sidecars by cascade). Failure rolls back the authority and metadata.
+Absent semantic generations need no new barrier: no claim or set can exist for
+that file. Missing state for an existing generation is an error.
+
+| Authoritative mutation path | Transactional semantic action |
+| --- | --- |
+| `register_root`, `create_session` | No members or eligible semantic claim are changed. |
+| `update_root`, `remove_root` | Enumerate at most 20,000 current members with semantic generations and invalidate affected files before the root write. A current published receipt owned by another enabled root remains valid; claimed work has no persisted root identity and is invalidated. An over-limit root operation fails without changing authorization. |
+| Discovery `write_batch` | Size/timestamp changes or a change to an existing membership's session invalidate before file/membership upsert. Repeated observations in the same session with unchanged identity keep their semantic generation. A new root membership alone does not invalidate a publication owned by another root. |
+| `claim_synthetic_content`, publish/replace/delete synthetic content | A changed content claim or source revision invalidates in the same transaction, before source rows and FTS5 change. Deleting absent content is a no-op. FTS5 rebuild changes no authoritative revision. |
+| `purge_unreferenced` | File and semantic children cascade in one transaction. The singleton high-water mark survives and prevents recreation reuse. |
+| Session running→completed/partial/failed/cancelled, pending→cancelled | A running/pending session is not an eligible semantic observation. Batches invalidate any previously eligible membership before a new session can become current. Reopen marks running sessions interrupted and invalidates all claimed semantic states in one transaction. |
+| Synthetic compatibility install/change/reversal | `Policy::install` advances `policy_epoch` transactionally even for A→A, so old receipts cannot re-enter eligibility. A failed or overflowing epoch update rolls back. |
+
+Per-file generations are global nonreused values, not counters scoped to a root
+or file ID. Root disablement and restoration each consume barriers for affected
+claims; an old receipt cannot become valid by restoring `enabled=1`. Overlapping
+roots do not confer authorization to a receipt captured under a disabled root.
+An independently receipted publication under another enabled root is preserved
+when its generation is current. The single claimed phase does not record a root,
+so any affected root transition invalidates it conservatively.
+
+Semantic search uses one SQLite read snapshot. A query whose snapshot was pinned
+before revocation may finish with pre-revocation `LastObserved` results; the
+caller must not present those as post-revocation authorization. A query started
+after the revocation commit sees the barrier and cannot return the old receipt.
+Search does not assert current file existence. In-flight publication on another
+connection must acquire the writer lock after invalidation and fails its
+generation, epoch or observation recheck. Root and recovery fan-out are capped
+at 20,000 files; overflow and SQL failures fail the whole transaction. Reopening
+does not create a publishing capability from persisted claimed state.
+
+The bounded inline-text receipt profile is unchanged. Rich-format evidence
+reconstruction, verified parser provenance and production storage remain D.7
+gates. This integration does not supply inference or personal-document semantic
+persistence.
+
 M6.D.6.A provides private synthetic lifecycle probes. M6.D.6.B is the audit and
 design dated 2026-12-09. **M6.D.6.C implements the forward schema migration only.**
 Durable reconstruction is D.6.D; lifecycle event wiring is D.6.E. No semantic
 writer/reader API, inference, production semantic persistence, automatic indexing
 or frontend API is enabled.
 The [field-level evidence matrix](M6D6_EVIDENCE_AUDIT.md) is part of this contract.
+
+M6.D.6.D now implements private, bounded synthetic durable receipt publication
+and reconstruction against the unchanged migration-6 schema. Its
+[encoding, reconstruction, restart and verification report](M6D6_DURABLE_RECEIPTS.md)
+defines the supported inline-text profile and remaining limits. The historical
+C implementation/audit below remains intact. Event wiring and automatic
+interrupted-claim recovery remain D.6.E; no production service is exposed.
 
 ## M6.D.6.C implemented schema and independent review
 

@@ -594,6 +594,7 @@ impl Database {
         };
         tx.execute("INSERT INTO content_claims(file_id,generation) VALUES(?1,0) ON CONFLICT(file_id) DO NOTHING",[file_id])?;
         if tx.execute("UPDATE content_claims SET generation=generation+1 WHERE file_id=?1 AND generation<9223372036854775807",[file_id])? != 1 { return Err(Error::NumericRange); }
+        crate::semantic_events::invalidate_file(&tx, file_id)?;
         let generation: i64 = tx.query_row(
             "SELECT generation FROM content_claims WHERE file_id=?1",
             [file_id],
@@ -650,6 +651,7 @@ impl Database {
         if !eligible {
             return Err(Error::UnauthorizedRoot);
         }
+        crate::semantic_events::invalidate_file(&tx, obs.file_id)?;
         tx.execute(
             "DELETE FROM content_sources WHERE file_id=?1",
             [obs.file_id],
@@ -758,6 +760,7 @@ impl Database {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
+        crate::semantic_events::invalidate_file(&tx, source.file_id)?;
         tx.execute(
             "DELETE FROM content_sources WHERE file_id=?1",
             [source.file_id],
@@ -794,6 +797,14 @@ impl Database {
             return Err(Error::Security("persistent content indexing is disabled"));
         }
         let tx = self.conn.transaction()?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM content_sources WHERE file_id=?1)",
+            [file_id],
+            |r| r.get(0),
+        )?;
+        if exists {
+            crate::semantic_events::invalidate_file(&tx, file_id)?;
+        }
         tx.execute("DELETE FROM content_sources WHERE file_id=?1", [file_id])
             .map_err(content_sql)?;
         tx.commit().map_err(content_sql)?;

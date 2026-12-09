@@ -303,11 +303,15 @@ impl Database {
         crate::migrations::migrate_semantic_evidence(&mut conn)?;
         crate::content::check_integrity(&conn)?;
         crate::query::register_functions(&conn)?;
-        // The lock ensures another instance using this API cannot own a live session.
-        conn.execute(
+        // Reopen abandons interrupted semantic claims in the same transaction
+        // that disables live discovery sessions.
+        let tx = conn.transaction()?;
+        tx.execute(
             "UPDATE sessions SET state='interrupted', ended_ms=?1 WHERE state='running'",
             [now_ms()?],
         )?;
+        crate::semantic_events::recover_claims(&tx)?;
+        tx.commit()?;
         Ok(Self {
             conn,
             _lock: lock,
@@ -416,7 +420,25 @@ impl Database {
     }
     pub fn update_root(&mut self, id: i64, options: RootOptions) -> Result<()> {
         validate_root_options(options)?;
-        if self.conn.execute(
+        let tx = self.conn.transaction()?;
+        let previous: Option<(i64, i64, i64)> = tx
+            .query_row(
+                "SELECT max_depth,exclude_hidden,enabled FROM roots WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let previous = previous.ok_or(Error::UnauthorizedRoot)?;
+        if previous
+            != (
+                options.max_depth as i64,
+                i64::from(options.exclude_hidden),
+                i64::from(options.enabled),
+            )
+        {
+            crate::semantic_events::invalidate_root(&tx, id)?;
+        }
+        if tx.execute(
             "UPDATE roots SET max_depth=?1,exclude_hidden=?2,enabled=?3 WHERE id=?4",
             params![
                 options.max_depth as i64,
@@ -428,13 +450,17 @@ impl Database {
         {
             return Err(Error::UnauthorizedRoot);
         }
+        tx.commit()?;
         Ok(())
     }
     /// Removes memberships and the root; it never accesses original files.
     pub fn remove_root(&mut self, id: i64) -> Result<()> {
-        if self.conn.execute("DELETE FROM roots WHERE id=?1", [id])? != 1 {
+        let tx = self.conn.transaction()?;
+        crate::semantic_events::invalidate_root(&tx, id)?;
+        if tx.execute("DELETE FROM roots WHERE id=?1", [id])? != 1 {
             return Err(Error::UnauthorizedRoot);
         }
+        tx.commit()?;
         Ok(())
     }
     pub fn session(&self, id: i64) -> Result<Option<Session>> {
@@ -532,7 +558,11 @@ impl Database {
     }
     /// Explicitly removes file rows no longer belonging to any registered root.
     pub fn purge_unreferenced(&mut self) -> Result<usize> {
-        Ok(self.conn.execute("DELETE FROM files WHERE NOT EXISTS(SELECT 1 FROM memberships WHERE memberships.file_id=files.id)", [])?)
+        let tx = self.conn.transaction()?;
+        // File deletion cascades semantic rows; global authority remains durable.
+        let removed = tx.execute("DELETE FROM files WHERE NOT EXISTS(SELECT 1 FROM memberships WHERE memberships.file_id=files.id)", [])?;
+        tx.commit()?;
+        Ok(removed)
     }
 
     pub fn create_session(&mut self, root_id: i64) -> Result<i64> {
@@ -752,50 +782,60 @@ impl Database {
                 let (ms, mn) = timestamp(f.modified)?;
                 let (as_, an) = timestamp(f.accessed)?;
                 let size = to_i64(f.size)?;
-                let existing: Option<(i64, i64, Option<i64>, Option<i64>)> = if synthetic_content {
-                    tx.query_row(
+                let existing: Option<(i64, i64, Option<i64>, Option<i64>)> = tx
+                    .query_row(
                         "SELECT id,size,modified_s,modified_ns FROM files WHERE path=?1",
                         [&path],
                         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                     )
-                    .optional()?
-                } else {
-                    None
-                };
+                    .optional()?;
                 if let Some((file_id, old_size, old_modified_s, old_modified_ns)) = existing {
                     let observation_changed =
                         (old_size, old_modified_s, old_modified_ns) != (size, ms, mn);
-                    let stale_session: bool = tx.query_row(
+                    let membership_changed: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM memberships WHERE root_id=?1 AND file_id=?2 AND last_session_id<>?3)",
+                        params![root_id, file_id, session_id], |row| row.get(0),
+                    )?;
+                    if observation_changed || membership_changed {
+                        crate::semantic_events::invalidate_file(&tx, file_id)?;
+                    }
+                    if synthetic_content {
+                        let stale_session: bool = tx.query_row(
                         "SELECT EXISTS(SELECT 1 FROM content_sources WHERE file_id=?1 AND root_id=?2 AND session_id<>?3)",
                         params![file_id, root_id, session_id],
                         |row| row.get(0),
                     )?;
-                    if observation_changed || stale_session {
-                        let deleted = if observation_changed {
-                            tx.execute("DELETE FROM content_sources WHERE file_id=?1", [file_id])
-                        } else {
-                            tx.execute(
-                                "DELETE FROM content_sources WHERE file_id=?1 AND root_id=?2",
-                                params![file_id, root_id],
-                            )
-                        }
-                        .map_err(crate::content::content_sql)?;
-                        if deleted > 0 || observation_changed {
-                            let generation: Option<i64> = tx
-                                .query_row(
-                                    "SELECT generation FROM content_claims WHERE file_id=?1",
+                        if observation_changed || stale_session {
+                            let deleted = if observation_changed {
+                                tx.execute(
+                                    "DELETE FROM content_sources WHERE file_id=?1",
                                     [file_id],
-                                    |row| row.get(0),
                                 )
-                                .optional()?;
-                            if let Some(generation) = generation {
-                                let next = generation.checked_add(1).ok_or(Error::NumericRange)?;
-                                if tx.execute(
+                            } else {
+                                tx.execute(
+                                    "DELETE FROM content_sources WHERE file_id=?1 AND root_id=?2",
+                                    params![file_id, root_id],
+                                )
+                            }
+                            .map_err(crate::content::content_sql)?;
+                            if deleted > 0 || observation_changed {
+                                let generation: Option<i64> = tx
+                                    .query_row(
+                                        "SELECT generation FROM content_claims WHERE file_id=?1",
+                                        [file_id],
+                                        |row| row.get(0),
+                                    )
+                                    .optional()?;
+                                if let Some(generation) = generation {
+                                    let next =
+                                        generation.checked_add(1).ok_or(Error::NumericRange)?;
+                                    if tx.execute(
                                     "UPDATE content_claims SET generation=?1 WHERE file_id=?2 AND generation=?3",
                                     params![next, file_id, generation],
                                 )? != 1
                                 {
                                     return Err(Error::InvalidTransition);
+                                }
                                 }
                             }
                         }
@@ -936,6 +976,96 @@ mod review_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_observation_barrier_is_atomic_and_unchanged_rows_keep_generation() {
+        let mut db = Database::open_in_memory(DatabaseOptions::default()).unwrap();
+        let path = PathBuf::from("synthetic/file.txt");
+        db.conn.execute("INSERT INTO roots(id,path,display_path,max_depth,exclude_hidden,enabled) VALUES(1,?1,'synthetic',1,0,1)", [encode_native_path(Path::new("synthetic"))]).unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO sessions(id,root_id,state,files_written) VALUES(1,1,'running',0)",
+                [],
+            )
+            .unwrap();
+        db.conn.execute("INSERT INTO files(id,path,display_path,filename,display_filename,search_filename,size,kind,hidden,read_only) VALUES(1,?1,'synthetic/file.txt',?2,'file.txt','file.txt',1,'file',0,0)", params![encode_native_path(&path),encode_native_path(Path::new("file.txt"))]).unwrap();
+        db.conn
+            .execute("INSERT INTO memberships VALUES(1,1,1)", [])
+            .unwrap();
+        db.conn
+            .execute("INSERT INTO semantic_generations VALUES(1,1)", [])
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO semantic_file_state VALUES(1,'invalidated',1,0)",
+                [],
+            )
+            .unwrap();
+        let mut file = FileMetadata {
+            path: path.clone(),
+            file_name: "file.txt".into(),
+            extension: Some("txt".into()),
+            parent: Some(PathBuf::from("synthetic")),
+            size: 1,
+            file_type: recalldesk_indexer::FileKind::RegularFile,
+            created: None,
+            modified: None,
+            accessed: None,
+            hidden: false,
+            read_only: false,
+            origin_root: PathBuf::from("synthetic"),
+        };
+        db.write_batch(1, 1, &[file.clone()]).unwrap();
+        assert_eq!(
+            db.conn
+                .query_row(
+                    "SELECT generation FROM semantic_generations WHERE file_id=1",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+        file.size = 2;
+        db.conn.execute_batch("CREATE TRIGGER fail_file BEFORE UPDATE ON files BEGIN SELECT RAISE(ABORT,'injected file failure'); END").unwrap();
+        assert!(db.write_batch(1, 1, &[file.clone()]).is_err());
+        assert_eq!(
+            db.conn
+                .query_row(
+                    "SELECT generation FROM semantic_generations WHERE file_id=1",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.conn
+                .query_row("SELECT size FROM files WHERE id=1", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        db.conn.execute_batch("DROP TRIGGER fail_file").unwrap();
+        db.write_batch(1, 1, &[file]).unwrap();
+        assert_eq!(
+            db.conn
+                .query_row(
+                    "SELECT generation FROM semantic_generations WHERE file_id=1",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            db.conn
+                .query_row("SELECT size FROM files WHERE id=1", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+    }
 
     #[test]
     fn prototype_database_keeps_temp_work_in_memory_and_caps_pages() {

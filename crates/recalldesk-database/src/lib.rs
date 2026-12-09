@@ -9,6 +9,7 @@ mod migrations;
 mod path;
 mod query;
 mod resource_budget;
+mod semantic_events;
 #[cfg(test)]
 mod semantic_publication;
 pub mod vector_codec;
