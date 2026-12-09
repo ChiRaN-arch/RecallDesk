@@ -2,8 +2,8 @@
 
 **Status: architecture plus M6.C.2 tokenizer/single-container foundation,
 M6.C.3 structure-aware planner, M6.C.4 identity/invalidation contracts, and
-M6.C.5 resource-limit/cancellation validation, and M6.C.6 contained synthetic
-inference integration.** M6.B is complete within
+M6.C.5 resource-limit/cancellation validation, M6.C.6 contained synthetic
+inference integration, and M6.C.7 final synthetic acceptance.** M6.B is complete within
 prototype scope.
 The selected identity is the pinned quantized
 `sentence-transformers/all-MiniLM-L6-v2` artifact, with a strict 128-token
@@ -352,6 +352,9 @@ inference is involved.
    persistence or inference boundaries.
 5. **M6.C.6 contained synthetic integration:** complete within the test-hook
    boundary described below. M6.D publication remains a separate milestone.
+6. **M6.C.7 final acceptance:** complete for bounded synthetic/debug scope;
+   [measurements and decisions](M6_C7_ACCEPTANCE.md) record quality, memory,
+   result capacity and the M6.D handoff.
 
 Module ownership: `recalldesk-extractor` owns extraction fidelity and source
 coordinates; `recalldesk-inference` owns tokenization, token validation and

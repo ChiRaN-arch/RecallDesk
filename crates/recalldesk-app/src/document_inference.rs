@@ -956,6 +956,246 @@ mod tests {
     }
 
     #[test]
+    fn retained_result_budget_fits_exactly_1024_records_and_rejects_1025() {
+        assert_eq!(MAX_RESULTS_BYTES / RECORD_BYTES, MAX_OUTPUT_CHUNKS);
+        for count in [1024, 1025] {
+            let case = extraction(
+                (1..=count)
+                    .map(|number| {
+                        segment(SegmentKind::Page, SourceLocation::Page { number }, "body")
+                    })
+                    .collect(),
+            );
+            let mut engine = FakeEngine::default();
+            let (result, ledger) = run(
+                &case,
+                DocumentChunkConfig::default(),
+                &mut engine,
+                &mut AcceptValidated,
+                &Cancellation::default(),
+            );
+            if count == 1024 {
+                let result = result.unwrap();
+                assert_eq!(result.records.len(), 1024);
+                assert_eq!(
+                    ledger
+                        .snapshot()
+                        .unwrap()
+                        .current
+                        .get(ResourceCategory::RetainedResults)
+                        .0,
+                    MAX_RESULTS_BYTES as u64
+                );
+                drop(result);
+            } else {
+                assert!(result.is_err());
+                assert!(engine.aborted);
+            }
+            assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
+        }
+    }
+
+    #[test]
+    fn representative_structure_quality_and_source_coverage() {
+        let first = "alpha beta gamma. ".repeat(60);
+        let second = "delta epsilon zeta. ".repeat(45);
+        let cases = [
+            (
+                "TXT",
+                extraction(vec![
+                    segment(
+                        SegmentKind::Line,
+                        SourceLocation::LineRange { start: 1, end: 1 },
+                        &first,
+                    ),
+                    segment(
+                        SegmentKind::Line,
+                        SourceLocation::LineRange { start: 2, end: 2 },
+                        &second,
+                    ),
+                ]),
+            ),
+            (
+                "PDF",
+                extraction(vec![
+                    segment(
+                        SegmentKind::Page,
+                        SourceLocation::Page { number: 1 },
+                        &first,
+                    ),
+                    segment(
+                        SegmentKind::Page,
+                        SourceLocation::Page { number: 2 },
+                        &second,
+                    ),
+                ]),
+            ),
+            (
+                "DOCX",
+                extraction(vec![
+                    segment(
+                        SegmentKind::Paragraph,
+                        SourceLocation::Heading { index: 1, level: 1 },
+                        "Synthetic heading",
+                    ),
+                    segment(
+                        SegmentKind::Paragraph,
+                        SourceLocation::Paragraph { index: 2 },
+                        &first,
+                    ),
+                    segment(
+                        SegmentKind::Paragraph,
+                        SourceLocation::Paragraph { index: 3 },
+                        &second,
+                    ),
+                ]),
+            ),
+            (
+                "XLSX",
+                extraction(vec![
+                    segment(
+                        SegmentKind::Cell,
+                        SourceLocation::SpreadsheetCell {
+                            worksheet_id: WorksheetId(1),
+                            row: 1,
+                            column: 1,
+                            value_kind: SpreadsheetValueKind::InlineString,
+                            role: SpreadsheetContentRole::Value,
+                        },
+                        &first,
+                    ),
+                    segment(
+                        SegmentKind::Cell,
+                        SourceLocation::SpreadsheetCell {
+                            worksheet_id: WorksheetId(1),
+                            row: 2,
+                            column: 1,
+                            value_kind: SpreadsheetValueKind::InlineString,
+                            role: SpreadsheetContentRole::Value,
+                        },
+                        &second,
+                    ),
+                ]),
+            ),
+            (
+                "PPTX",
+                extraction(vec![
+                    segment(
+                        SegmentKind::Paragraph,
+                        SourceLocation::PresentationText {
+                            slide_id: PresentationSlideId(1),
+                            shape_id: 2,
+                            ancestors: vec![1],
+                            paragraph: 1,
+                            title_kind: PresentationTitleKind::None,
+                            role: PresentationContentRole::SlideText,
+                        },
+                        &first,
+                    ),
+                    segment(
+                        SegmentKind::Paragraph,
+                        SourceLocation::PresentationText {
+                            slide_id: PresentationSlideId(2),
+                            shape_id: 2,
+                            ancestors: vec![1],
+                            paragraph: 1,
+                            title_kind: PresentationTitleKind::None,
+                            role: PresentationContentRole::SlideText,
+                        },
+                        &second,
+                    ),
+                ]),
+            ),
+        ];
+        let ledger = ResourceLedger::new(Default::default()).unwrap();
+        let tokenizer = recalldesk_inference::tokenizer::synthetic_test_tokenizer(&ledger).unwrap();
+        for (format, case) in cases {
+            let mut zero_body_positions = 0;
+            for overlap in [0, 16] {
+                let mut chunks = Vec::new();
+                let summary = plan_document(
+                    &tokenizer,
+                    &case,
+                    DocumentChunkConfig {
+                        overlap_content_tokens: overlap,
+                    },
+                    &Cancellation::default(),
+                    |chunk| {
+                        chunks.push(chunk);
+                        Ok(())
+                    },
+                )
+                .unwrap();
+                assert_eq!(summary.emitted_chunks, chunks.len());
+                let mut covered = 0usize;
+                let mut total = 0usize;
+                let mut fragmented = 0usize;
+                for segment in &case.segments {
+                    let scalars = segment.text.chars().collect::<Vec<_>>();
+                    let mut marks = vec![false; scalars.len()];
+                    let mut fragments = 0;
+                    for chunk in &chunks {
+                        let mut matched = false;
+                        for span in chunk
+                            .source_spans
+                            .iter()
+                            .filter(|span| span.location == segment.location)
+                        {
+                            assert!(span.scalar_range.end <= marks.len());
+                            let source_piece = scalars[span.scalar_range.clone()]
+                                .iter()
+                                .collect::<String>();
+                            assert!(
+                                chunk.text.contains(&source_piece),
+                                "{format} span text absent from chunk"
+                            );
+                            marks[span.scalar_range.clone()].fill(true);
+                            matched = true;
+                        }
+                        fragments += usize::from(matched);
+                    }
+                    fragmented += usize::from(fragments > 1);
+                    assert!(
+                        marks.iter().all(|marked| *marked),
+                        "{format} omitted scalar source positions"
+                    );
+                    for (scalar, marked) in scalars.iter().zip(marks) {
+                        if !scalar.is_whitespace() {
+                            total += 1;
+                            covered += usize::from(marked);
+                        }
+                    }
+                }
+                assert_eq!(
+                    covered, total,
+                    "{format} overlap={overlap} omitted source text"
+                );
+                let mut complete_positions = 0usize;
+                let mut body_positions = 0usize;
+                for chunk in &chunks {
+                    let input = complete_input(chunk).unwrap();
+                    let ids = tokenizer.encode(&input, &Cancellation::default()).unwrap();
+                    assert!(ids.len() <= 128);
+                    complete_positions += ids.len();
+                    body_positions += chunk.token_ids.len() - 2;
+                }
+                if overlap == 0 {
+                    zero_body_positions = body_positions;
+                }
+                let extra_body_positions = body_positions.saturating_sub(zero_body_positions);
+                eprintln!(
+                    "C7QUALITY format={format} overlap={overlap} chunks={} complete_positions={} utilization_percent={:.2} covered_nonspace={covered}/{total} fragmented_atoms={fragmented} extra_body_positions={extra_body_positions}",
+                    chunks.len(),
+                    complete_positions,
+                    100.0 * complete_positions as f64 / (128 * chunks.len()) as f64
+                );
+            }
+        }
+        drop(tokenizer);
+        assert_eq!(ledger.snapshot().unwrap().current_total.0, 0);
+    }
+
+    #[test]
     fn public_boundary_revalidates_original_request_and_source_association() {
         use recalldesk_extractor::{
             DetectedEncoding, DocumentFormat, SourceLanguage, TextMetadata,
@@ -1527,5 +1767,156 @@ mod tests {
             "M6.C.6 crash ledger high_water={} final={}",
             snapshot.high_water_total.0, snapshot.current_total.0
         );
+    }
+
+    #[test]
+    #[ignore = "requires the already acquired verified MiniLM package and ORT runtime"]
+    fn acquired_c7_samples_parent_and_worker_memory() {
+        use recalldesk_inference::{Artifact, ArtifactStream, OfflineArtifactSource};
+        use std::{fs::File, path::PathBuf, process::Command};
+        struct LocalSource(PathBuf);
+        impl OfflineArtifactSource for LocalSource {
+            fn open(&self, artifact: &Artifact) -> Result<ArtifactStream, InferenceError> {
+                Ok(ArtifactStream {
+                    name: artifact.name.clone(),
+                    reader: Box::new(
+                        File::open(self.0.join(&artifact.name))
+                            .map_err(|_| InferenceError::ArtifactRejected)?,
+                    ),
+                })
+            }
+        }
+        struct SampledEngine<'a> {
+            inner: ContainedMiniLmEngine<'a>,
+            samples: Vec<[u64; 4]>,
+            requests: usize,
+        }
+        impl DocumentEmbeddingEngine for SampledEngine<'_> {
+            fn infer(
+                &mut self,
+                request: InferenceRequest<'_>,
+                cancellation: &Cancellation,
+            ) -> Result<InferenceResponse, DocumentInferenceError> {
+                let response = self.inner.infer(request, cancellation)?;
+                if [0, 4, 8].contains(&self.requests) {
+                    let worker = self
+                        .inner
+                        .worker
+                        .as_ref()
+                        .ok_or(DocumentInferenceError::InvalidInput)?;
+                    let script = format!(
+                        "$p=Get-Process -Id {}; $w=Get-Process -Id {}; Write-Output \"$($p.WorkingSet64),$($p.PrivateMemorySize64),$($w.WorkingSet64),$($w.PrivateMemorySize64)\"",
+                        std::process::id(),
+                        worker.worker_pid()
+                    );
+                    let output = Command::new("powershell.exe")
+                        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                        .output()
+                        .map_err(|_| DocumentInferenceError::InvalidInput)?;
+                    if !output.status.success() {
+                        return Err(DocumentInferenceError::InvalidInput);
+                    }
+                    let values = String::from_utf8(output.stdout)
+                        .map_err(|_| DocumentInferenceError::InvalidInput)?;
+                    let parsed = values
+                        .trim()
+                        .split(',')
+                        .map(str::parse::<u64>)
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|_| DocumentInferenceError::InvalidInput)?;
+                    let sample: [u64; 4] = parsed
+                        .try_into()
+                        .map_err(|_| DocumentInferenceError::InvalidInput)?;
+                    self.samples.push(sample);
+                }
+                self.requests += 1;
+                Ok(response)
+            }
+            fn abort(&mut self) -> Result<(), DocumentInferenceError> {
+                self.inner.close()
+            }
+        }
+        let ledger = ResourceLedger::new(Default::default()).unwrap();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/model-acquisition/sentence-transformers--all-MiniLM-L6-v2");
+        let package =
+            minilm::prepare(&LocalSource(root), &ledger, &Cancellation::default()).unwrap();
+        let tokenizer =
+            MiniLmTokenizer::from_verified(&package, &ledger, &Cancellation::default()).unwrap();
+        let mut case = extraction(
+            (1..=9)
+                .map(|number| {
+                    segment(
+                        SegmentKind::Page,
+                        SourceLocation::Page { number },
+                        "Alpha beta gamma. Delta epsilon zeta.",
+                    )
+                })
+                .collect(),
+        );
+        case.parser_identity = None;
+        case.text_metadata = Some(recalldesk_extractor::TextMetadata {
+            encoding: recalldesk_extractor::DetectedEncoding::Utf8,
+            language: recalldesk_extractor::SourceLanguage::PlainText,
+        });
+        case.pdf_metadata = Some(recalldesk_extractor::PdfMetadata {
+            total_pages: 9,
+            processed_pages: 9,
+            pages_with_text: 9,
+            pages_without_text: 0,
+            encrypted: false,
+        });
+        let observed = observation(SOURCE);
+        let request = ExtractionRequest {
+            job_id: JobId(1),
+            source: observed.source_identity(),
+            format_hint: recalldesk_extractor::DocumentFormat::Pdf,
+            filename_hint: Some("synthetic.pdf".into()),
+            bytes: SOURCE.to_vec(),
+        };
+        let mut engine = SampledEngine {
+            inner: ContainedMiniLmEngine::new(&package, &ledger),
+            samples: Vec::new(),
+            requests: 0,
+        };
+        let result = infer_synthetic_document(
+            DocumentInferenceInput {
+                manifest: package.manifest(),
+                tokenizer: &tokenizer,
+                ledger: &ledger,
+                request: &request,
+                budget: &ResourceBudget::default(),
+                evidence: SyntheticSourceEvidence {
+                    bytes: SOURCE,
+                    observation: &observed,
+                },
+                extraction: &case,
+                extraction_revision: "synthetic-parser/1",
+                config: DocumentChunkConfig::default(),
+            },
+            &mut engine,
+            &mut AcceptValidated,
+            &Cancellation::default(),
+        )
+        .unwrap();
+        assert_eq!(result.records.len(), 9);
+        assert_eq!(engine.samples.len(), 3);
+        for (index, sample) in engine.samples.iter().enumerate() {
+            eprintln!(
+                "C7MEM sample={index} parent_working_set={} parent_private={} worker_working_set={} worker_private={}",
+                sample[0], sample[1], sample[2], sample[3]
+            );
+        }
+        drop(result);
+        engine.inner.close().unwrap();
+        drop(engine);
+        drop(tokenizer);
+        drop(package);
+        let snapshot = ledger.snapshot().unwrap();
+        eprintln!(
+            "C7MEM managed_high_water={} managed_final={}",
+            snapshot.high_water_total.0, snapshot.current_total.0
+        );
+        assert_eq!(snapshot.current_total.0, 0);
     }
 }
