@@ -28,6 +28,23 @@ fn fixture() -> (Connection, Arc<ValidatedDocument>, DocumentResult) {
     (c, d, r)
 }
 
+#[test]
+fn migration_six_cannot_use_a_live_legacy_claim_to_publish_or_allocate() {
+    let (mut c, d, r) = fixture();
+    let token = claim(&mut c, d.clone(), &CancellationToken::default()).unwrap();
+    publish_ok(&mut c, &token, &r).unwrap();
+    migrations::migrate_semantic_evidence(&mut c).unwrap();
+    assert!(matches!(
+        claim(&mut c, d, &CancellationToken::default()),
+        Err(PublicationError::UnsupportedSchema(6))
+    ));
+    assert_eq!(
+        publish_ok(&mut c, &token, &r),
+        Err(PublicationError::UnsupportedSchema(6))
+    );
+    assert_eq!(scalar(&c, "SELECT count(*) FROM semantic_receipts"), 0);
+}
+
 // The only receipt constructor: fixed, known synthetic extraction/identity
 // evidence. These constants are assertions of this trusted fixture, not hashes
 // of personal bytes and not an extraction-fidelity proof.

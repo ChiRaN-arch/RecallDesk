@@ -6,10 +6,11 @@ M6.D.6.B audits the durable semantic evidence gap and proposes an additive
 migration 6 with versioned receipts, bounded deterministic identity/provenance
 reconstruction and database-owned claim/invalidation barriers. See the
 [field-level evidence audit](M6D6_EVIDENCE_AUDIT.md) and
-[schema, transaction lifecycle and D.6.C acceptance plan](M6D6_LIFECYCLE.md).
-Migration 5 remains historical and unchanged; legacy unverifiable vectors stay
-ineligible. This is documentation only: event wiring, schema implementation and
-restart acceptance remain D.6.C work, with production persistence still gated.
+[schema, transaction lifecycle and acceptance plan](M6D6_LIFECYCLE.md).
+M6.D.6.C implements migration 6's four evidence/lifecycle sidecars and SQL guards;
+migrations 1–5 remain unchanged and legacy unverifiable vectors stay ineligible.
+Durable decoding/reconstruction is deferred to D.6.D, authority-event wiring to
+D.6.E. Production semantic persistence remains disabled.
 
 The [V1.0 product scope](PRD.md) extends authorized search across supported text, image, audio and video content. M5 owns full-text retrieval; M6 owns local embeddings and hybrid retrieval; M8 and M9 own media-specific observations; M10 owns project-level context. M7 presents these capabilities through a universal quick-search launcher, intelligent previews and bounded natural-language filters. M11 consumes their authorized signals for file relationships, versions, collections, offline-drive history, observed activity and local ranking. Each result must retain source identity, observation/provenance, coverage and limit state. Derived similarity, versions and activity are evidence-based suggestions, not proof of current file state.
 

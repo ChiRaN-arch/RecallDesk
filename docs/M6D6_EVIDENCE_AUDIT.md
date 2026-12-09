@@ -1,7 +1,9 @@
 # M6.D.6.B durable semantic evidence audit
 
 Architecture proposal, 2026-12-09. No migration or runtime implementation is
-included. [Lifecycle, transactions and acceptance](M6D6_LIFECYCLE.md) are the
+included in this B audit. M6.D.6.C subsequently implements the forward schema;
+its independent review and DDL deviations are recorded in the
+[lifecycle, transactions and acceptance contract](M6D6_LIFECYCLE.md). These are the
 companion contract. Migration 5 and its laboratory behavior remain historical.
 
 ## Scope and evidence sources

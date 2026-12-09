@@ -218,7 +218,7 @@ impl Database {
         conn.busy_timeout(options.busy_timeout)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if !(0..=5).contains(&version) {
+        if !(0..=6).contains(&version) {
             return Err(Error::UnsupportedSchema(version));
         }
         let application_id: i64 =
@@ -293,13 +293,14 @@ impl Database {
                 tx.pragma_update(None, "application_id", APPLICATION_ID)?;
                 tx.commit()?;
             }
-            1..=5 => {}
+            1..=6 => {}
             v => return Err(Error::UnsupportedSchema(v)),
         }
         crate::migrations::migrate_search(&mut conn)?;
         crate::migrations::migrate_content(&mut conn)?;
         crate::migrations::migrate_content_claims(&mut conn)?;
         crate::migrations::migrate_semantic(&mut conn)?;
+        crate::migrations::migrate_semantic_evidence(&mut conn)?;
         crate::content::check_integrity(&conn)?;
         crate::query::register_functions(&conn)?;
         // The lock ensures another instance using this API cannot own a live session.

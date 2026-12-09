@@ -1,6 +1,9 @@
 use crate::Result;
 use rusqlite::Connection;
 
+mod semantic_evidence;
+pub(crate) use semantic_evidence::migrate_semantic_evidence;
+
 // Additive and inert: no semantic mutation API is enabled by this migration.
 pub(crate) fn migrate_semantic(conn: &mut Connection) -> Result<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;

@@ -21,6 +21,7 @@ const WRITE_DURATION: Duration = Duration::from_millis(250);
 
 #[derive(Debug, PartialEq, Eq)]
 enum PublicationError {
+    UnsupportedSchema(i64),
     Cancelled,
     ResourceLimit,
     StaleOrUnauthorized,
@@ -52,6 +53,16 @@ impl From<rusqlite::Error> for PublicationError {
     }
 }
 type Result<T> = std::result::Result<T, PublicationError>;
+
+// D.4/D.5/D.6.A remain migration-5 laboratories. They must not bypass v6
+// receipt/policy barriers while durable reconstruction/event wiring is absent.
+fn require_legacy_lab_schema(c: &Connection) -> Result<()> {
+    let version: i64 = c.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version != 5 {
+        return Err(PublicationError::UnsupportedSchema(version));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Observation {
@@ -323,6 +334,7 @@ fn claim(
     document: Arc<ValidatedDocument>,
     cancel: &CancellationToken,
 ) -> Result<Claim> {
+    require_legacy_lab_schema(c)?;
     receipt_limits(&document)?;
     bounded_write(c, cancel, |tx, _| {
         let o = &document.observation;
@@ -424,6 +436,7 @@ fn publish(
     cancel: &CancellationToken,
     mut boundary: impl FnMut(Boundary, &Connection) -> Result<()>,
 ) -> Result<usize> {
+    require_legacy_lab_schema(c)?;
     let bytes = validate_result(&claim.document, result, cancel)?;
     bounded_write(c, cancel, |tx, start| {
         let d = &claim.document;

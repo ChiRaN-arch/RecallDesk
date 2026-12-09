@@ -374,6 +374,22 @@ separately gated. The D.6.C acceptance matrix includes restart, crash, transacti
 identity/provenance corruption, concurrency, historical migration and resource
 checks; none is claimed executed by this documentation change.
 
+### M6.D.6.C forward evidence migration
+
+Migration 6 implements the four sidecars; the [C review and deviations](M6D6_LIFECYCLE.md#m6d6c-implemented-schema-and-independent-review)
+supersede B's draft SQL where noted. Keep historical migrations 1–5 unchanged.
+Generation writes consume values strictly above global high-water and advance
+authority in the same statement; do not reserve a value then allow its reuse.
+Initialize from retained counters, mark legacy state invalidated and mint no
+receipts. Reject old laboratory capabilities on version 6. SQL guards enforce
+local shapes, phase transitions, publication cardinality and chunk uniqueness;
+canonical framing checks are not full decoding or receipt validation.
+Aggregate resource admission, durable identity replay and authoritative event
+wiring remain later service work. D.6.D owns reconstruction; D.6.E owns event
+integration/recovery. Production semantic persistence/inference remain disabled.
+
+### M6.D.3 vector representation
+
 M6.D.3 adds the reusable `recalldesk_database::vector_codec` module without
 changing migration 5. Encoding accepts exactly 384 finite Float32 components;
 decoding accepts exactly 1536 bytes with schema version 1, `f32le`, and dimension

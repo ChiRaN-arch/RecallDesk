@@ -14,6 +14,7 @@ fn invalidate(
     delete: bool,
     cancel: &CancellationToken,
 ) -> Result<i64> {
+    super::require_legacy_lab_schema(c)?;
     bounded_write(c, cancel, |tx, _| {
         let exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM files WHERE id=?1)",
@@ -42,6 +43,7 @@ fn invalidate(
 /// Invalidate a bounded set of files authorized by a root. This is suitable for
 /// disable/revoke events; callers must invoke it before restoring authorization.
 fn invalidate_root(c: &mut Connection, root: i64, cancel: &CancellationToken) -> Result<usize> {
+    super::require_legacy_lab_schema(c)?;
     bounded_write(c, cancel, |tx, start| {
         let count: i64 = tx.query_row(
             "SELECT count(*) FROM memberships WHERE root_id=?1",
@@ -84,6 +86,9 @@ fn reconstruct(
     compatibility: &str,
     max_chunks: usize,
 ) -> Result<Recovery> {
+    if c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? != 5 {
+        return Ok(Recovery::RejectedUnverifiable);
+    }
     let set: Option<(i64, i64, i64, i64, String, i64)> = c.query_row(
         "SELECT s.id,s.root_id,s.session_id,s.observation_id,s.compatibility_identity,s.source_claim_generation
          FROM embedding_sets s JOIN semantic_generations g ON g.file_id=s.file_id AND g.generation=s.source_claim_generation
@@ -116,6 +121,25 @@ fn reconstruct(
 mod tests {
     use super::*;
     use crate::semantic_publication::semantic_search::tests::{connection, publish_values, unit};
+
+    #[test]
+    fn migration_six_cannot_use_legacy_lifecycle_or_reconstruction_probes() {
+        let mut c = connection();
+        publish_values(&mut c, 1, &[unit(0, 1.0)]);
+        crate::migrations::migrate_semantic_evidence(&mut c).unwrap();
+        assert_eq!(
+            invalidate(&mut c, 1, true, &CancellationToken::default()),
+            Err(E::UnsupportedSchema(6))
+        );
+        assert_eq!(
+            invalidate_root(&mut c, 1, &CancellationToken::default()),
+            Err(E::UnsupportedSchema(6))
+        );
+        assert_eq!(
+            reconstruct(&c, 1, &"ab".repeat(32), 1024).unwrap(),
+            Recovery::RejectedUnverifiable
+        );
+    }
 
     #[test]
     fn invalidation_supersedes_claim_and_is_idempotent_with_logical_delete() {

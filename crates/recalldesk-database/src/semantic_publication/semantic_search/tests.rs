@@ -104,6 +104,17 @@ fn error(result: Result<ExactResults>) -> SearchError {
 }
 
 #[test]
+fn migration_six_rejects_legacy_search_even_with_live_receipt() {
+    let mut c = connection();
+    let token = publish_values(&mut c, 1, &[unit(0, 1.0)]);
+    crate::migrations::migrate_semantic_evidence(&mut c).unwrap();
+    assert_eq!(
+        error(run(&mut c, &[&token], &unit(0, 1.0), Limits::default())),
+        SearchError::InvalidRequest
+    );
+}
+
+#[test]
 fn identical_orthogonal_opposite_and_near_unit_measured_norms() {
     let mut c = connection();
     let token = publish_values(

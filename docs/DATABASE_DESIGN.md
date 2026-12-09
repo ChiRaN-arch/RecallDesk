@@ -12,17 +12,18 @@ The direct dependency is `rusqlite` with bundled SQLite; it avoids a system SQLi
 
 ## Schema and migrations
 
-For the later semantic lane, migration 5 is the implemented historical schema.
-The documentation-only [M6.D.6.B audit](M6D6_EVIDENCE_AUDIT.md) identifies missing
-durable receipt evidence; its [proposed migration 6](M6D6_LIFECYCLE.md) adds four
-sidecars without rewriting discovery, content, FTS5 or migration 5. The proposal
-specifies a database-wide nonreused generation allocator, policy epoch, per-file
-invalidation state and versioned set/chunk evidence. Supported authority changes
-must invalidate in the same transaction. Legacy semantic rows receive no invented
-evidence and stay ineligible. Implementation/version-dispatch changes and actual
-restart acceptance are deferred to D.6.C; private managed storage remains a
-prerequisite for any future production persistence. The historical description
-below is not an assertion that this proposed migration is already installed.
+The [M6.D.6.B audit](M6D6_EVIDENCE_AUDIT.md) identified missing durable semantic
+evidence. [M6.D.6.C migration 6](M6D6_LIFECYCLE.md) now adds four sidecars without
+rewriting discovery, content, FTS5 or migrations 1–5. Version dispatch accepts 6;
+one transaction validates legacy authority, creates evidence/state, seeds the
+retained maximum generation, and records version 6. SQL generation writes must
+exceed the singleton high-water mark and atomically advance it, preventing v6
+reuse after deletion. Legacy rows receive conservative invalidated state and no
+invented receipts; policy starts NULL. The old semantic laboratory APIs reject
+version 6. Full decoding/reconstruction is D.6.D and atomic authority-event wiring
+is D.6.E; no production semantic writer/reader is enabled. Private managed storage
+and explicit enablement remain prerequisites for future production persistence.
+The description below retains earlier metadata-schema history.
 
 `PRAGMA user_version` and `schema_migrations` track the historical M2 initial migration (version 1) and the M3 filename-index migration (version 2). `PRAGMA application_id=0x52444332` identifies RecallDesk metadata databases. Identity and migration tracking are checked before changing journal mode on an existing database. Schema creation, application identity and the initial version update share a transaction. Migration 2 creates the two filename indexes and records its version transactionally, preserving metadata. A newer version, a foreign application ID, or a non-empty unversioned database is rejected. Pre-review experimental version-1 databases without this application ID are also rejected without automatic adoption or deletion. There are no fictional historical migrations or automatic downgrades. Application IDs identify a format, not authenticity.
 

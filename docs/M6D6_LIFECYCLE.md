@@ -1,9 +1,159 @@
 # M6.D.6 semantic lifecycle and durable evidence architecture
 
-M6.D.6.A provides private synthetic lifecycle probes. M6.D.6.B is this audit and
-design, dated 2026-12-09. **Migration 6 is proposed, not implemented.** No runtime,
-inference, production persistence, automatic indexing or frontend API is enabled.
+M6.D.6.A provides private synthetic lifecycle probes. M6.D.6.B is the audit and
+design dated 2026-12-09. **M6.D.6.C implements the forward schema migration only.**
+Durable reconstruction is D.6.D; lifecycle event wiring is D.6.E. No semantic
+writer/reader API, inference, production semantic persistence, automatic indexing
+or frontend API is enabled.
 The [field-level evidence matrix](M6D6_EVIDENCE_AUDIT.md) is part of this contract.
+
+## M6.D.6.C implemented schema and independent review
+
+The authoritative implemented DDL is
+[semantic_evidence_schema.sql](../crates/recalldesk-database/src/semantic_evidence_schema.sql);
+the transactional forward migration is
+[migrations/semantic_evidence.rs](../crates/recalldesk-database/src/migrations/semantic_evidence.rs).
+Database initialization now upgrades through version 6; migrations 1–5, their
+SQL/objects and historical fixture remain unchanged. All four proposed table
+layouts and the recovery index are retained. No source text, vector payload or
+native path is copied into sidecars.
+
+Independent review found four defects in the B draft: global authority did not
+constrain per-file generation writes/reuse; phase labels did not enforce state
+transitions; deterministic chunk IDs lacked per-set uniqueness; and per-blob
+size checks did not establish valid framing or aggregate admission. The following
+deliberate deviations address representable SQL invariants:
+
+- Generation insert/update must supply an integer **strictly greater than** the
+  singleton high-water mark. AFTER triggers advance that mark in the same SQL
+  statement. This replaces the draft's reserve-control-then-write protocol,
+  which cannot distinguish an unused reservation from a deleted/reused value
+  with the approved columns. Gaps are safe. Later services must compute the next
+  value with checked arithmetic under BEGIN IMMEDIATE; no allocator API is added.
+- Singleton update/delete/replace guards preserve monotonic control. REPLACE
+  needs its own insert guard: SQLite's implicit deletes do not always run delete
+  triggers when recursive triggers are disabled. State replacement/reset and
+  chunk-evidence replacement are also rejected.
+- State writes enforce existing parent, current generation/high-water bounds,
+  nondecreasing watermark/epoch, invalidated watermark=generation, and
+  claimed/published watermark<generation under current non-NULL policy.
+  Initial published state and invalidated→published are forbidden. Published→
+  claimed requires an older receipted set and a newer generation. Published
+  state requires one set, a receipt, expected contiguous chunk count and all
+  chunk sidecars. Staging rows are not evidence of completed validation.
+- Receipts require a current claimed generation/policy and one receipt per file.
+  Chunk sidecars require an attached receipt/current claim, ordinal below the
+  expected count, and a unique deterministic chunk ID **within that set**.
+  PK/FK constraints retain one sidecar per parent. Set/chunk/evidence updates are
+  immutable after attachment; direct removal of current published child evidence
+  is rejected. Normal parent-deletion cascades remain supported.
+- Descriptor and revision evidence must be BLOBs with the exact v1 canonical
+  magic/schema/domain prefix, at least one payload byte, and the proposed upper
+  bounds (64 KiB / 2 MiB). New chunk evidence requires the semantic provenance
+  prefix and at most 16 KiB. This is **framing validation only**: arbitrary bytes
+  after the prefix are not a decoded or trusted receipt. Full tagged/nested
+  decoding, UTF-8/enum/reference checks and identity replay belong to D.6.D.
+
+Migration uses one BEGIN IMMEDIATE transaction: validate retained legacy
+generation types/ranges, stored-set generation≤current counter, and foreign keys;
+create sidecars; seed control from max retained generation (0 for none); insert
+invalidated state with each retained counter as its watermark; install forward
+guards; insert migration record 6 and set user_version=6; commit. Zero and equal
+legacy counters across files are grandfathered, not renumbered. i64::MAX is a
+valid exhausted baseline; subsequent overflow cannot be promoted to REAL or wrap.
+The singleton survives file/generation deletion, so version-6 values cannot be
+reused when IDs are recreated. Reopen does not reseed or reset control/state.
+
+Deleted migration-5 counter history cannot be reconstructed. The cutover therefore
+rejects **all** old receipt/capability paths, rather than claiming the retained
+maximum proves anything about erased history. Existing D.4/D.5/D.6.A laboratory
+entry points now accept schema 5 only; a live old receipt cannot authorize a v6
+read/write. Legacy sets/chunks are preserved, no receipt/chunk-evidence rows are
+backfilled, and the initial policy is NULL. Production semantic processing remains
+disabled. Bounded derived-row cleanup or explicit authorized reindexing remains
+the future policy; no source is opened during migration.
+
+SQL checks on state writes are not deferred transaction-wide assertions: changing
+a generation can temporarily leave the old file state behind. Parent deletion
+can remove a publication while its surviving file-state row still says published.
+Missing receipts or inconsistent state must always reject eligibility. D.6.E
+must atomically finish generation/state/authority changes and invalidate before
+such deletions; this migration does not wire discovery/content/root events.
+No supported version-6 semantic service is exposed in the meantime.
+
+Per-blob SQL ceilings do not enforce D.4's 2 MiB aggregate capacity budget,
+20,000-vector admission or the process/shared-ledger reservations. Those remain
+mandatory service checks, as do authoritative source authorization, exact count
+against independent planning, typed metadata fidelity, digest/input/vector
+validation and final transaction guards. D.6.D/E must not mistake SQL publication
+shape for a validated receipt. Hashes still do not authenticate hostile database
+edits or prove source-to-extraction fidelity. Existing memory-only desktop storage,
+private-storage gates and resource limits are unchanged.
+
+Focused tests in
+[migration tests](../crates/recalldesk-database/src/migrations/semantic_evidence/tests.rs)
+exercise fresh/historical upgrades, real disposable reopen, populated v5 rows,
+max/zero/duplicate counters, reuse/rollback, injected migration failure, shape/
+phase/epoch/count/uniqueness constraints, cascades and discovery/content/FTS
+preservation. Frame-only test blobs are explicitly synthetic schema fixtures,
+not valid decoded receipt evidence. D.6.D must reject their incomplete payloads.
+
+### M6.D.6.C verification (2026-12-09)
+
+All commands ran sequentially with process-local CARGO_BUILD_JOBS=1,
+CARGO_INCREMENTAL=0, CARGO_PROFILE_DEV_DEBUG=0 and CARGO_PROFILE_TEST_DEBUG=0.
+No global Cargo configuration, dependencies or lockfiles changed.
+
+| Check | Result |
+| --- | --- |
+| Focused migration-6 tests | 15 passed, including exact valid-prefix size boundaries |
+| Publication/search/lifecycle laboratory regressions | 37 passed, 1 opt-in benchmark ignored |
+| Vector codec regressions | 4 passed |
+| Database and fulltext complete test run | 130 passed, 4 ignored; includes FTS5 preservation, owned-fixture abrupt recovery and on-disk content-write rejection |
+| Strict Clippy | Both crates, all targets, -D warnings: passed |
+| Formatting | cargo fmt --all -- --check: passed |
+| Diff checks | git diff --check and git diff --cached --check: passed |
+
+Reproduce the substantive checks in PowerShell:
+
+~~~powershell
+$env:CARGO_BUILD_JOBS='1'
+$env:CARGO_INCREMENTAL='0'
+$env:CARGO_PROFILE_DEV_DEBUG='0'
+$env:CARGO_PROFILE_TEST_DEBUG='0'
+cargo test -p recalldesk-database migrations::semantic_evidence -- --test-threads=1
+cargo test -p recalldesk-database semantic_publication -- --test-threads=1
+cargo test -p recalldesk-database vector_codec -- --test-threads=1
+cargo test -p recalldesk-database -p recalldesk-fulltext -- --test-threads=1
+cargo clippy -p recalldesk-database -p recalldesk-fulltext --all-targets -- -D warnings
+cargo fmt --all -- --check
+git diff --check
+git diff --cached --check
+~~~
+
+Exact files changed for C (all paths relative to the repository):
+
+- crates/recalldesk-database/src/semantic_evidence_schema.sql (new)
+- crates/recalldesk-database/src/migrations/semantic_evidence.rs (new)
+- crates/recalldesk-database/src/migrations/semantic_evidence/tests.rs (new)
+- crates/recalldesk-database/src/migrations.rs (new module/dispatch export only)
+- crates/recalldesk-database/src/database.rs (version acceptance/forward call)
+- crates/recalldesk-database/src/content.rs (current-version test expectation only)
+- crates/recalldesk-database/tests/search_migration.rs (current-version test expectation)
+- crates/recalldesk-database/src/semantic_publication.rs (laboratory version gate)
+- crates/recalldesk-database/src/semantic_publication/tests.rs
+- crates/recalldesk-database/src/semantic_publication/semantic_search.rs (laboratory version gate)
+- crates/recalldesk-database/src/semantic_publication/semantic_search/tests.rs
+- crates/recalldesk-database/src/semantic_publication/semantic_lifecycle.rs (laboratory gate/tests)
+- docs/M6D6_LIFECYCLE.md
+- docs/M6D6_EVIDENCE_AUDIT.md
+- docs/DECISIONS.md
+- docs/ARCHITECTURE.md
+- docs/DATABASE_DESIGN.md
+
+Pre-existing ROADMAP edits and untracked benchmark directories are outside this
+change and were left intact. No personal documents, models, production semantic
+persistence, cargo clean, commits, pushes or other Git mutations were involved.
 
 ## Existing D.6.A behavior and acceptance gap
 
@@ -27,10 +177,10 @@ Migration 5 cannot durably represent complete publication and invalidation
 evidence safely by itself. Preserve it byte-for-byte. The additive design below
 keeps its vector/content rows and adds only evidence and lifecycle authority.
 
-## Proposed migration 6: exact schema
+## M6.D.6.B proposed schema (historical design baseline)
 
-The following DDL is a specification in documentation, **not an executable
-migration file**. Four sidecar tables suffice. Existing tables, indexes, FTS5
+The following DDL retains the B design for review history; the C implementation
+and deviations above supersede it. Four sidecar tables suffice. Existing tables, indexes, FTS5
 objects, migration functions and historical rows are not rewritten. INTEGER
 ranges below use SQLite's signed 64-bit limit; every increment must also use a
 checked upper-bound predicate. Receipt v1 pins revision/chunk/fingerprint/
@@ -355,7 +505,7 @@ Hashing/replay occurs outside the write lock in a pinned read snapshot. Recheck
 its captured semantic generation and policy epoch when claiming/publishing.
 This is safe only after **every** supported source/content/authorization
 mutation advances a barrier in its own transaction, including replacements
-that reuse observation/size/timestamp/parser values. D.6.C must not enable this
+that reuse observation/size/timestamp/parser values. D.6.D/E must not enable this
 optimistic binding before that wiring exists. Keep bounded snapshot values for
 final native/source comparisons; the persisted path hash is for reopen, not a
 replacement for native identity checks. Database-controlled mutations must not
@@ -402,7 +552,7 @@ authorized by this design.
 
 ## Integration plan and historical compatibility
 
-| Boundary | Required D.6.C integration |
+| Boundary | Integration contract (schema dispatch is C; remaining services are D/E) |
 | --- | --- |
 | Initialization / migration dispatch | Preserve migrations 1–5; accept version 6 only after transactional creation, validation, schema_migrations(6,applied_ms) and user_version=6 commit. Fresh DB runs historical sequence then 6; reopen idempotent; future versions reject. Update current-version validation only during implementation |
 | Discovery database.rs::write_batch | Invalidate within existing batch transaction before size/mtime/native-identity or membership-session replacement. A new session changes receipt authority even when metadata matches. Untouched membership need not invalidate. Failed/partial scans do not infer deletion |
@@ -474,7 +624,7 @@ backups or storage-device remnants.
 Fixed new chunk evidence is three digests (96 bytes) plus integer key/SQLite
 overhead: 1,920,000 digest bytes at 20,000 vectors. Receipt digests/counts/keys,
 metadata, indexes/pages and descriptor add to the existing 30,720,000 vector
-bytes. Measure DB/WAL/page/CPU costs in D.6.C; no new latency/RSS claim here.
+bytes. Measure end-to-end DB/WAL/page/CPU costs in D.6.D/E; no new latency/RSS claim here.
 
 Keep D.4's aggregate 2 MiB receipt/result admission, 1–1024 chunks, 32 MiB source,
 4096 extraction rows, 16 KiB per chunk provenance, 64 KiB native path and bounded
@@ -488,14 +638,13 @@ make recovery pass. Keep D.5's 20,000-vector scan, K≤100, evidence/memory/work
 cancellation limits and explicitly charge reconstruction work. Prior D.5 timings
 exclude replay and do not establish durable-search performance.
 
-## Acceptance tests required for D.6.C
+## Full lifecycle acceptance matrix (C schema; D/E reconstruction and integration)
 
-These are planned tests, **not executed evidence** for this architecture task.
-Documentation verification checked local audit/lifecycle links and diff whitespace.
-The proposed SQL was syntax/shape checked in a disposable in-memory SQLite
-connection: four tables, one index and two triggers; eight malformed control/
-rollback cases rejected. This wrote no database or migration file and is not
-migration, lifecycle or backend acceptance evidence.
+The B architecture defined this full matrix. C's executed schema coverage is
+listed in the verification table above; full reconstruction/event/crash lifecycle
+coverage remains required for D/E. B's earlier documentation-only SQL smoke check
+is historical design evidence, superseded by C's actual migration tests; it did
+not establish durable receipt or lifecycle acceptance.
 
 | Area | Required cases and assertions |
 | --- | --- |
@@ -515,13 +664,12 @@ migration, lifecycle or backend acceptance evidence.
 | Limits | Per-file/global/epoch boundary values; high-water survives deletion/reused IDs; >20,000-root/VM/deadline exhaustion uses atomic epoch fallback or rollback; no partial authority success |
 | Privacy/regression | No stored extra source/body/heading/token copies; bounded malformed decoding/cancellation/replay/ledger cleanup; measure evidence/DB/WAL overhead; metadata/FTS/native authorization/fixture isolation pass; mocked frontend tests are separate evidence |
 
-## D.6.C readiness
+## D.6.D readiness
 
-**Ready for D.6.C implementation and independent review in synthetic scope.**
-The evidence gap, four-table schema, replay contract, legacy policy and atomic
-integration boundaries are specified. D.6.C must implement the migration,
-trusted typed adapter/decoders, event wiring and tests together before claiming
-restart reconstruction or D.6 acceptance. Do not enable optimistic binding before
-mutation barriers are complete. D.6 and M6.D.7 remain blocked until those checks
-pass; production persistence and actual inference integration retain separate
-authorization/trust gates.
+**Migration 6 is ready as the schema foundation for D.6.D.** Full durable
+reconstruction/typed decoding and identity replay are D.6.D; atomic authority-event
+wiring and interrupted-claim recovery are D.6.E. The lifecycle acceptance matrix
+above spans those later tasks and is not satisfied by migration tests alone.
+Do not enable optimistic binding before all mutation barriers are complete.
+D.6 and M6.D.7 remain blocked until reconstruction and event integration pass;
+production persistence/inference retain separate authorization and trust gates.

@@ -241,6 +241,7 @@ fn search(
     cancel: &CancellationToken,
     mut boundary: impl FnMut(Boundary) -> Result<()>,
 ) -> Result<ExactResults> {
+    super::require_legacy_lab_schema(c).map_err(|_| SearchError::InvalidRequest)?;
     let start = Instant::now();
     check(cancel, start, limits.duration)?;
     vector_codec::validate(query).map_err(SearchError::Query)?;
