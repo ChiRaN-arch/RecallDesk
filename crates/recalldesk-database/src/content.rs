@@ -1406,6 +1406,29 @@ mod tests {
             &CancellationToken::default(),
         )
         .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO semantic_generations(file_id,generation) VALUES(1,1)",
+                [],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO semantic_file_state VALUES(1,'invalidated',1,0)",
+                [],
+            )
+            .unwrap();
+        let semantic_before: (i64, i64, i64) = db
+            .conn
+            .query_row(
+                "SELECT g.generation,f.invalidated_through,p.generation_high_water
+             FROM semantic_generations g
+             JOIN semantic_file_state f ON f.file_id=g.file_id
+             CROSS JOIN semantic_control p WHERE g.file_id=1 AND p.id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
         db.conn.execute_batch("CREATE TRIGGER deny_new BEFORE INSERT ON content_segments WHEN new.text='new token' BEGIN SELECT RAISE(ABORT,'synthetic failure'); END;").unwrap();
         assert!(
             db.replace_synthetic_content(
@@ -1417,6 +1440,18 @@ mod tests {
         );
         assert_eq!(hits(&mut db, "old").len(), 1);
         assert!(hits(&mut db, "new").is_empty());
+        let semantic_after: (i64, i64, i64) = db
+            .conn
+            .query_row(
+                "SELECT g.generation,f.invalidated_through,p.generation_high_water
+             FROM semantic_generations g
+             JOIN semantic_file_state f ON f.file_id=g.file_id
+             CROSS JOIN semantic_control p WHERE g.file_id=1 AND p.id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(semantic_after, semantic_before);
         let duplicate=db.conn.execute("INSERT INTO content_sources(file_id,root_id,session_id,observation_id,source_size,state,parser_identity,warning_summary) VALUES(1,1,1,2,10,'completed','x','')",[]);
         assert!(duplicate.is_err());
         check_integrity(&db.conn).unwrap();

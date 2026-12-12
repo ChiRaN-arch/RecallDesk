@@ -13,4 +13,10 @@ rusqlite = { version = "0.43", default-features = false, features = ["bundled", 
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+recalldesk-app = { path = "../recalldesk-app" }
+recalldesk-extractor = { path = "../recalldesk-extractor" }
+recalldesk-inference = { path = "../recalldesk-inference", features = ["test-hooks"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "=0.11.3"
 tempfile = "3"

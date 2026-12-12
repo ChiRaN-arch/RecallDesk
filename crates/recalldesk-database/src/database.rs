@@ -1068,6 +1068,138 @@ mod tests {
     }
 
     #[test]
+    fn discovery_failure_rolls_back_content_fts_and_semantic_invalidation_together() {
+        let mut db =
+            Database::open_synthetic_content_in_memory_limited(DatabaseOptions::default(), 32_768)
+                .unwrap();
+        let path = PathBuf::from("synthetic/file.txt");
+        db.conn
+            .execute(
+                "INSERT INTO roots(id,path,display_path,max_depth,exclude_hidden,enabled)
+             VALUES(1,?1,'synthetic',1,0,1)",
+                [encode_native_path(Path::new("synthetic"))],
+            )
+            .unwrap();
+        db.conn
+            .execute_batch(
+                "INSERT INTO sessions(id,root_id,state,files_written) VALUES(1,1,'completed',1);
+             INSERT INTO sessions(id,root_id,state,files_written) VALUES(2,1,'running',0);",
+            )
+            .unwrap();
+        db.conn.execute(
+            "INSERT INTO files(id,path,display_path,filename,display_filename,search_filename,size,kind,hidden,read_only)
+             VALUES(1,?1,'synthetic/file.txt',?2,'file.txt','file.txt',1,'file',0,0)",
+            params![
+                encode_native_path(&path),
+                encode_native_path(Path::new("file.txt"))
+            ],
+        ).unwrap();
+        db.conn.execute_batch(
+            "INSERT INTO memberships VALUES(1,1,1);
+             INSERT INTO content_claims VALUES(1,1);
+             INSERT INTO content_sources(file_id,root_id,session_id,observation_id,source_size,state,parser_identity,warning_summary)
+               VALUES(1,1,1,1,1,'completed','synthetic-parser','');
+             INSERT INTO content_segments(source_id,ordinal,text,location_kind,location_data,location_version)
+               VALUES(1,0,'oldtoken','line',x'01',1);
+             INSERT INTO semantic_generations VALUES(1,1);
+             INSERT INTO semantic_file_state VALUES(1,'invalidated',1,0);
+             CREATE TRIGGER fail_membership_update BEFORE UPDATE ON memberships
+               BEGIN SELECT RAISE(ABORT,'injected membership update failure'); END;",
+        ).unwrap();
+        let file = FileMetadata {
+            path,
+            file_name: "file.txt".into(),
+            extension: Some("txt".into()),
+            parent: Some(PathBuf::from("synthetic")),
+            size: 2,
+            file_type: recalldesk_indexer::FileKind::RegularFile,
+            created: None,
+            modified: None,
+            accessed: None,
+            hidden: false,
+            read_only: false,
+            origin_root: PathBuf::from("synthetic"),
+        };
+        assert!(db.write_batch(1, 2, std::slice::from_ref(&file)).is_err());
+
+        assert_eq!(
+            db.conn
+                .query_row("SELECT size FROM files WHERE id=1", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.conn
+                .query_row(
+                    "SELECT last_session_id FROM memberships WHERE root_id=1 AND file_id=1",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.conn
+                .query_row(
+                    "SELECT generation FROM content_claims WHERE file_id=1",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.conn
+                .query_row(
+                    "SELECT count(*) FROM content_sources WHERE file_id=1",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.conn
+                .query_row(
+                    "SELECT count(*) FROM content_segments_fts WHERE content_segments_fts MATCH 'oldtoken'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.conn
+                .query_row(
+                    "SELECT count(*) FROM content_segments_fts WHERE content_segments_fts MATCH 'newtoken'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.conn
+                .query_row(
+                    "SELECT g.generation,f.phase,f.invalidated_through,p.generation_high_water
+                     FROM semantic_generations g JOIN semantic_file_state f ON f.file_id=g.file_id
+                     CROSS JOIN semantic_control p WHERE g.file_id=1 AND p.id=1",
+                    [],
+                    |r| Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                    )),
+                )
+                .unwrap(),
+            (1, "invalidated".to_owned(), 1, 1)
+        );
+        crate::content::check_integrity(&db.conn).unwrap();
+    }
+
+    #[test]
     fn prototype_database_keeps_temp_work_in_memory_and_caps_pages() {
         let db = Database::open_in_memory_limited(DatabaseOptions::default(), 32_768).unwrap();
         assert_eq!(

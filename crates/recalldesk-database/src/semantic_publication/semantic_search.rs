@@ -76,7 +76,7 @@ impl Default for Limits {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Coverage {
+pub(super) enum Coverage {
     LastObserved,
 }
 
@@ -149,10 +149,10 @@ impl Ord for Candidate {
     }
 }
 
-fn norm_squared(v: &[f32]) -> f64 {
+pub(super) fn norm_squared(v: &[f32]) -> f64 {
     v.iter().map(|x| f64::from(*x).powi(2)).sum()
 }
-fn cosine(query: &[f32], qnorm: f64, stored: &[f32]) -> f64 {
+pub(super) fn cosine(query: &[f32], qnorm: f64, stored: &[f32]) -> f64 {
     let mut dot = 0.0;
     let mut norm = 0.0;
     for (&q, &v) in query.iter().zip(stored) {

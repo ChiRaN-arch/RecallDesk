@@ -2719,8 +2719,14 @@ dependencies = [
 name = "recalldesk-database"
 version = "0.1.0-dev"
 dependencies = [
+ "recalldesk-app",
+ "recalldesk-extractor",
  "recalldesk-indexer",
+ "recalldesk-inference",
  "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
  "tempfile",
  "windows-sys 0.61.2",
 ]

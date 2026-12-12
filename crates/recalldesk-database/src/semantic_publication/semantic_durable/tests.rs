@@ -401,6 +401,48 @@ fn stale_generations_epochs_and_source_authorization_reject() {
 }
 
 #[test]
+fn compatibility_reversal_does_not_resurrect_old_receipts_or_claims() {
+    let (mut c, policy_a, header) = setup();
+    let old = make_claim(&mut c, &policy_a, &header);
+    publish_ok(&mut c, &policy_a, &old);
+
+    let mut policy_b = policy();
+    policy_b
+        .model
+        .identity
+        .immutable_revision
+        .push_str("-alternate");
+    policy_b.descriptor = Descriptor::new(&policy_b.model, policy_b.config)
+        .encode()
+        .unwrap();
+    policy_b.compatibility = compatibility(&policy_b.model, policy_b.config).unwrap();
+    policy_b
+        .install(&mut c, &CancellationToken::default())
+        .unwrap();
+    assert!(read(&mut c, &policy_b).is_err());
+
+    policy_a
+        .install(&mut c, &CancellationToken::default())
+        .unwrap();
+    assert!(read(&mut c, &policy_a).is_err());
+    assert!(
+        publish(
+            &mut c,
+            &old,
+            &vectors(&old),
+            &policy_a,
+            &CancellationToken::default(),
+            |_| Ok(())
+        )
+        .is_err()
+    );
+
+    let fresh = make_claim(&mut c, &policy_a, &header);
+    publish_ok(&mut c, &policy_a, &fresh);
+    assert!(read(&mut c, &policy_a).is_ok());
+}
+
+#[test]
 fn legacy_migration_five_rows_never_gain_receipts() {
     let mut c = Connection::open_in_memory().unwrap();
     super::super::tests::initialize(&mut c);
@@ -691,6 +733,64 @@ fn separate_connection_revocation_preserves_only_the_pinned_old_snapshot() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn separate_connections_publish_and_revoke_while_search_keeps_one_old_snapshot() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("publish-revoke-search.sqlite");
+    let mut writer = Connection::open(&path).unwrap();
+    writer.pragma_update(None, "journal_mode", "WAL").unwrap();
+    let header = initialize(&mut writer);
+    let policy = policy();
+    policy
+        .install(&mut writer, &CancellationToken::default())
+        .unwrap();
+    let first = make_claim(&mut writer, &policy, &header);
+    publish_ok(&mut writer, &policy, &first);
+
+    let mut reader = Connection::open(&path).unwrap();
+    let mut revoker = Connection::open(&path).unwrap();
+    let before = read(&mut reader, &policy).unwrap();
+    let mut replacement = None;
+    let during = search(
+        &mut reader,
+        &policy,
+        &query(),
+        10,
+        128 * 1024 * 1024,
+        &CancellationToken::default(),
+        |boundary| {
+            if boundary == Boundary::Snapshot {
+                let claim = make_claim(&mut writer, &policy, &header);
+                publish_ok(&mut writer, &policy, &claim);
+                let tx = revoker.transaction().unwrap();
+                crate::semantic_events::invalidate_root(&tx, 1).unwrap();
+                tx.execute("UPDATE roots SET enabled=0 WHERE id=1", [])
+                    .unwrap();
+                tx.commit().unwrap();
+                replacement = Some(claim);
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+
+    assert_eq!(during, before);
+    assert!(read(&mut reader, &policy).map_or(true, |result| result.hits.is_empty()));
+    for claim in [Some(&first), replacement.as_ref()].into_iter().flatten() {
+        assert!(
+            publish(
+                &mut writer,
+                claim,
+                &vectors(claim),
+                &policy,
+                &CancellationToken::default(),
+                |_| Ok(())
+            )
+            .is_err()
+        );
+    }
 }
 
 #[test]
@@ -1019,4 +1119,79 @@ fn unsupported_profiles_and_oversized_per_record_evidence_are_not_adopted() {
     let mut overflowing = encoding::frame(b"semantic-revision-evidence", b"{}");
     overflowing[60..68].copy_from_slice(&u64::MAX.to_le_bytes());
     assert!(Header::decode(&overflowing).is_err());
+}
+
+#[test]
+fn rich_format_metadata_is_rejected_instead_of_adopted_as_inline_text() {
+    let (mut c, p, header) = setup();
+    for rich in [
+        {
+            let mut h = header.clone();
+            h.pdf_metadata = Some(PdfMetadata {
+                total_pages: 1,
+                processed_pages: 1,
+                pages_with_text: 1,
+                pages_without_text: 0,
+                encrypted: false,
+            });
+            h
+        },
+        {
+            let mut h = header.clone();
+            h.parts.push(DocumentPartMetadata {
+                id: DocumentPartId(1),
+                kind: DocumentPartKind::Header,
+                package_part: "word/header1.xml".into(),
+                associations: vec![],
+            });
+            h
+        },
+        {
+            let mut h = header.clone();
+            h.worksheets.push(WorksheetMetadata {
+                id: WorksheetId(1),
+                name: "Sheet1".into(),
+                workbook_ordinal: 0,
+                package_part: "xl/worksheets/sheet1.xml".into(),
+            });
+            h
+        },
+        {
+            let mut h = header.clone();
+            h.slides.push(PresentationSlideMetadata {
+                id: PresentationSlideId(1),
+                presentation_ordinal: 0,
+                package_part: "ppt/slides/slide1.xml".into(),
+                notes_part: None,
+            });
+            h
+        },
+    ] {
+        assert_eq!(rich.encode(), Err(PublicationError::InvalidDocument));
+        let mut extraction = rich.extraction(1);
+        extraction.segments = rich
+            .kinds
+            .iter()
+            .enumerate()
+            .map(|(ordinal, kind)| TextSegment {
+                kind: *kind,
+                location: SourceLocation::Paragraph {
+                    index: ordinal as u32 + 1,
+                },
+                text: "inline".into(),
+            })
+            .collect();
+        extraction.pdf_metadata = rich.pdf_metadata.clone();
+        extraction.document_parts = rich.parts.clone();
+        extraction.worksheets = rich.worksheets.clone();
+        extraction.presentation_slides = rich.slides.clone();
+        assert_eq!(
+            Header::from_extraction(&extraction, "synthetic-extraction/1"),
+            Err(PublicationError::InvalidDocument)
+        );
+    }
+
+    let inline = make_claim(&mut c, &p, &header);
+    publish_ok(&mut c, &p, &inline);
+    assert!(read(&mut c, &p).is_ok());
 }

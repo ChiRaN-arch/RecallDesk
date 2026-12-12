@@ -506,3 +506,6 @@ mod semantic_search;
 
 // M6.D.6 lifecycle operations remain private to synthetic database tests.
 mod semantic_lifecycle;
+
+// Migration-6 durable evidence is deliberately private and test-only.
+mod semantic_durable;
